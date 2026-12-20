@@ -28,12 +28,15 @@ def pump(seconds=0.2):
         time.sleep(0.01)
 
 
+def press(ic, keyval, state=0):
+    if not ic.process_key_event(keyval, 0, state):
+        raise RuntimeError(f"engine did not handle key {keyval:#x} with modifiers {state:#x}")
+    pump()
+
+
 def type_keys(ic, keys):
     for ch in keys:
-        keyval = ord(ch)
-        if not ic.process_key_event(keyval, 0, 0):
-            raise RuntimeError(f"engine did not handle key {ch!r}")
-        pump()
+        press(ic, ord(ch))
 
 
 def main():
@@ -45,6 +48,14 @@ def main():
     if not wait_for_engine(bus, "sora"):
         print("Sora engine is not registered", file=sys.stderr)
         return 1
+
+    if "--wait-for-owner" in sys.argv:
+        deadline = time.monotonic() + 120
+        while not bus.name_has_owner("org.imecore.IBus"):
+            if time.monotonic() >= deadline:
+                print("Sora engine failed to register on the bus", file=sys.stderr)
+                return 1
+            time.sleep(0.25)
 
     committed = []
     preedit = []
@@ -237,6 +248,58 @@ def main():
         return 1
 
     ic.process_key_event(IBus.KEY_Escape, 0, 0)
+    # Correct the middle of the preedit and commit it with punctuation.
+    type_keys(ic, "niho")
+    press(ic, IBus.KEY_Left)
+    type_keys(ic, "a,")
+    if committed[-1:] != ["你好，"]:
+        print(f"edited punctuation commit = {committed!r}", file=sys.stderr)
+        return 1
+
+    type_keys(ic, "nihao")
+    second = lookup[-1][1]
+    press(ic, IBus.KEY_Down)
+    press(ic, IBus.KEY_space)
+    if committed[-1:] != [second]:
+        print(f"highlighted commit = {committed!r}, want {second}", file=sys.stderr)
+        return 1
+
+    ic.process_key_event(IBus.KEY_Shift_L, 0, 0)
+    ic.process_key_event(IBus.KEY_Shift_L, 0, int(IBus.ModifierType.RELEASE_MASK))
+    if ic.process_key_event(ord("a"), 0, 0):
+        print("Shift tap did not switch to direct input", file=sys.stderr)
+        return 1
+    ic.process_key_event(IBus.KEY_Shift_L, 0, 0)
+    ic.process_key_event(IBus.KEY_Shift_L, 0, int(IBus.ModifierType.RELEASE_MASK))
+    type_keys(ic, "nihao ")
+    if committed[-1:] != ["你好"]:
+        print("Shift tap did not restore pinyin", file=sys.stderr)
+        return 1
+
+    shift = int(IBus.ModifierType.SHIFT_MASK)
+    ctrl = int(IBus.ModifierType.CONTROL_MASK)
+    ic.process_key_event(IBus.KEY_Shift_L, 0, 0)
+    press(ic, IBus.KEY_space, shift)
+    ic.process_key_event(IBus.KEY_Shift_L, 0, shift | int(IBus.ModifierType.RELEASE_MASK))
+    press(ic, ord("7"))
+    if committed[-1:] != ["７"]:
+        print("Shift+Space switched language or failed to set width", file=sys.stderr)
+        return 1
+    press(ic, IBus.KEY_space, shift)
+    press(ic, IBus.KEY_period, ctrl)
+    if ic.process_key_event(IBus.KEY_comma, 0, 0):
+        print("ASCII punctuation was intercepted", file=sys.stderr)
+        return 1
+    press(ic, IBus.KEY_period, ctrl)
+    for ch in "OpenAI ":
+        if ic.process_key_event(ord(ch), 0, 0):
+            print("English token was intercepted", file=sys.stderr)
+            return 1
+    type_keys(ic, "nihao ")
+    if committed[-1:] != ["你好"]:
+        print("pinyin did not resume after English", file=sys.stderr)
+        return 1
+
     surrounding["text"] = "今天天气很好"
     push_surrounding()
     ic.focus_out()

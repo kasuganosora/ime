@@ -1,40 +1,45 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-BUILD="$ROOT/build"
-IBUS_BUILD="$BUILD/ibus"
-COMPONENT_DIR="$IBUS_BUILD/component"
-
-make -C "$ROOT" shared
-cmake -S "$ROOT/wrappers/ibus" -B "$IBUS_BUILD"
-cmake --build "$IBUS_BUILD"
-
-mkdir -p "$COMPONENT_DIR"
-cp "$IBUS_BUILD/imecore.xml" "$COMPONENT_DIR/imecore.xml"
-
-export IMECORE_DATA_DIR="$ROOT/dicts"
-export IBUS_COMPONENT_PATH="$COMPONENT_DIR:/usr/share/ibus/component"
-export GTK_IM_MODULE=ibus
-export XMODIFIERS=@im=ibus
-
-if ! ibus address >/dev/null 2>&1; then
-  if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
-    eval "$(dbus-launch --sh-syntax)"
-  fi
-  ibus-daemon -drx --panel disable --config disable >/tmp/imecore-ibus-daemon.log 2>&1 || true
-  for _ in $(seq 1 50); do
-    if ibus address >/dev/null 2>&1; then
-      break
-    fi
-    sleep 0.1
-  done
+cd "$(dirname "$0")/../.."
+if [[ ! -x build/ibus/ibus-engine-imecore || ! -f build/ibus/imecore.xml ]]; then
+  make ibus
 fi
 
-if ! ibus address >/dev/null 2>&1; then
-  echo "ibus-daemon did not start" >&2
-  cat /tmp/imecore-ibus-daemon.log >&2 || true
-  exit 1
+# Give the test its own bus, input method and user dictionary. Never change
+# the active engine or the user's learned words in an existing desktop session.
+runtime=$(mktemp -d)
+trap 'rm -rf -- "$runtime"' EXIT
+unset DISPLAY WAYLAND_DISPLAY
+export XDG_RUNTIME_DIR="$runtime" XDG_CONFIG_HOME="$runtime/config"
+export XDG_DATA_HOME="$runtime/data" XDG_CACHE_HOME="$runtime/cache"
+export GSETTINGS_BACKEND=memory
+export IMECORE_DATA_DIR="$PWD/dicts" IMECORE_USER_DICT="$runtime/user.dict"
+export IBUS_COMPONENT_PATH="$runtime/components" IBUS_ADDRESS="unix:path=$runtime/bus"
+mkdir "$IBUS_COMPONENT_PATH"
+cp build/ibus/imecore.xml "$IBUS_COMPONENT_PATH/"
+python=python3
+if ! "$python" -c 'import gi; gi.require_version("IBus", "1.0")' 2>/dev/null; then
+  python=/usr/bin/python3
 fi
 
-python3 "$ROOT/wrappers/ibus/verify_ibus.py"
+dbus-run-session -- bash -eu -s -- "$python" <<'SESSION'
+ibus-daemon --single --emoji-extension=disable --cache=none --address="$IBUS_ADDRESS" &
+daemon=$!
+cleanup() {
+  if [[ -n "${engine:-}" ]]; then kill "$engine" 2>/dev/null || true; fi
+  kill "$daemon" 2>/dev/null || true
+  wait
+}
+trap cleanup EXIT
+for i in {1..80}; do
+  if ibus list-engine 2>/dev/null | grep -q sora; then break; fi
+  kill -0 "$daemon"
+  sleep 0.1
+done
+# Loading the dictionaries can exceed the daemon's SetGlobalEngine timeout.
+# Start the engine ourselves and wait for it to own the component name.
+build/ibus/ibus-engine-imecore --ibus &
+engine=$!
+"$1" wrappers/ibus/verify_ibus.py --wait-for-owner
+SESSION

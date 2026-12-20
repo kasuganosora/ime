@@ -68,27 +68,31 @@ func internSyl(s string) string {
 
 // Dict 保存系统词库与细胞词库的只读索引（Finalize 后并发只读安全）。
 type Dict struct {
-	byKey        map[string][]Entry
-	byLastPrefix map[string][]Entry
-	bySylPrefix  map[string][]Entry
-	byWord       map[string]bool
-	byWordBest   map[string]Entry
-	phrasePrefix map[string][]string
-	bigram       *Bigram
-	hasSys       bool
-	dirtySort    bool
-	maxSyl       int
-	nEntry       int
+	byKey          map[string][]Entry
+	byLastPrefix   map[string][]Entry
+	bySylPrefix    map[string][]Entry
+	byWord         map[string]bool
+	byWordBest     map[string]Entry
+	phrasePrefix   map[string][]string
+	byInitials     map[string][]Entry
+	byInitialsPref map[string][]Entry
+	bigram         *Bigram
+	hasSys         bool
+	dirtySort      bool
+	maxSyl         int
+	nEntry         int
 }
 
 func NewDict() *Dict {
 	return &Dict{
-		byKey:        make(map[string][]Entry),
-		byLastPrefix: make(map[string][]Entry),
-		bySylPrefix:  make(map[string][]Entry),
-		byWord:       make(map[string]bool),
-		byWordBest:   make(map[string]Entry),
-		phrasePrefix: make(map[string][]string),
+		byKey:          make(map[string][]Entry),
+		byLastPrefix:   make(map[string][]Entry),
+		bySylPrefix:    make(map[string][]Entry),
+		byWord:         make(map[string]bool),
+		byWordBest:     make(map[string]Entry),
+		phrasePrefix:   make(map[string][]string),
+		byInitials:     make(map[string][]Entry),
+		byInitialsPref: make(map[string][]Entry),
 	}
 }
 
@@ -145,6 +149,7 @@ func (d *Dict) Finalize() {
 		d.dirtySort = false
 	}
 	d.rebuildPhrasePrefix()
+	d.rebuildInitials()
 }
 
 func (d *Dict) rebuildPhrasePrefix() {

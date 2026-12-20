@@ -80,8 +80,10 @@ func TestAssociateWithoutHostContextUnchangedByEmptySetContext(t *testing.T) {
 	if !res.Done || res.Committed != "今天" {
 		t.Fatalf("commit 今天 = %+v", res)
 	}
-	got := assocWords(sess.AllCandidates(), 8)
-	if strings.Join(got, " ") != strings.Join(base, " ") {
-		t.Fatalf("empty host context changed association: got %v want %v", got, base)
+	if st := sess.State(); st.Associating || st.Composing || len(sess.AllCandidates()) != 0 {
+		t.Fatalf("commit should end without association, got %+v", st)
+	}
+	if len(base) == 0 {
+		t.Fatal("Associate(今天) returned no candidates")
 	}
 }

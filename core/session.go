@@ -6,7 +6,7 @@ package imecore
 //   1. 用户逐键输入：PushKey('n') -> PushKey('i') -> ...，外层读取 State() 渲染 Preedit 与当前页候选；
 //   2. 分页：PageNext() / PagePrev()；
 //   3. 选词：SelectOnPage(0..pageSize-1) 或 Select(globalIdx)
-//      - 覆盖全串 → 自动学习整词，返回 {Committed: "你好", Done: true, Handled: true}；若开启联想则进入 associating；
+//      - 覆盖全串 → 自动学习整词，返回 {Committed: "你好", Done: true, Handled: true}，会话结束，不再继续联想；
 //      - 部分前缀 → 追加到 CommittedPrefix，剩余按键自动携带前词做 bigram 语境重算，返回 Done: false；
 //   4. 退格：Backspace() 先删剩余按键，再撤销上一次部分选词，全部为空时返回 false 交由宿主应用处理；
 //   5. 原始提交/取消：CommitRaw()（Enter）/ Reset()（Esc）。
@@ -56,6 +56,7 @@ type Session struct {
 	appID       string
 	preceding   string
 	associating bool
+	assocQuiet  bool
 	assocPrev   string
 	assocPrev2  string
 }
@@ -80,6 +81,7 @@ func (s *Session) PushKey(ch byte) bool {
 		return true
 	}
 	s.associating = false
+	s.assocQuiet = false
 	s.rawKeys += string(ch)
 	s.refreshLocked()
 	return true
@@ -94,6 +96,7 @@ func (s *Session) SetInput(keys string) {
 	defer s.mu.Unlock()
 	s.committed = nil
 	s.associating = false
+	s.assocQuiet = false
 	s.assocPrev = ""
 	s.assocPrev2 = ""
 	s.rawKeys = normalizeKeys(keys)
@@ -109,6 +112,7 @@ func (s *Session) Backspace() bool {
 	defer s.mu.Unlock()
 	if s.associating {
 		s.associating = false
+		s.assocQuiet = true
 		s.assocPrev = ""
 		s.assocPrev2 = ""
 		s.cands = nil
@@ -142,6 +146,7 @@ func (s *Session) Reset() {
 	s.cands = nil
 	s.page = 0
 	s.associating = false
+	s.assocQuiet = false
 	s.assocPrev = ""
 	s.assocPrev2 = ""
 }
@@ -155,6 +160,7 @@ func (s *Session) CommitRaw() string {
 	defer s.mu.Unlock()
 	if s.associating {
 		s.associating = false
+		s.assocQuiet = true
 		s.assocPrev = ""
 		s.assocPrev2 = ""
 		s.cands = nil
@@ -249,22 +255,18 @@ func (s *Session) selectLocked(idx int) SelectResult {
 		if s.engine != nil && finalWord != "" && len(allSyls) > 0 && !hasRaw {
 			s.engine.Learn(finalWord, allSyls)
 		}
-		s.assocPrev2 = ""
-		if len(s.committed) >= 2 {
-			s.assocPrev2 = s.committed[len(s.committed)-2].word
-		} else if s.engine != nil {
-			s.assocPrev2, _ = s.engine.ContextWords(s.preceding)
-		}
 		s.committed = nil
 		s.cands = nil
 		s.page = 0
-		s.assocPrev = lastWord
+		s.associating = false
+		s.assocQuiet = true
+		s.assocPrev = ""
+		s.assocPrev2 = ""
 		if s.preceding == "" {
 			s.preceding = lastWord
 		} else if !strings.HasSuffix(s.preceding, finalWord) {
 			s.preceding += finalWord
 		}
-		s.refreshAssocLocked()
 		return SelectResult{Handled: true, Done: true, Committed: finalWord}
 	}
 
@@ -342,6 +344,11 @@ func (s *Session) SetContext(appID, precedingText string) {
 	s.preceding = precedingText
 	if s.rawKeys != "" || len(s.committed) > 0 {
 		s.refreshLocked()
+		return
+	}
+	// A finished commit stays quiet. Wrappers re-inject the new preceding
+	// text after commit, and that must not reopen association.
+	if s.assocQuiet {
 		return
 	}
 	if s.associating || s.preceding != "" {

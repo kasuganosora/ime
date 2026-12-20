@@ -645,7 +645,7 @@ func convertInternal(keys, prevWord string, contextLen int, dict *Dict, user *Us
 	}
 	segmentations := SegmentSyllables(syls, cfg.EnableFuzzy)
 	if len(segmentations) == 0 {
-		return nil
+		return convertAbbreviations(syls, dict, user, cfg)
 	}
 
 	hasSys := dict != nil && dict.hasSys

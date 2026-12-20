@@ -243,31 +243,28 @@ func TestSessionDoesNotLearnWhenAnyPartIsRaw(t *testing.T) {
 	}
 }
 
-func TestSessionAssociationAfterCommit(t *testing.T) {
+func TestSessionCommitEndsWithoutAssociation(t *testing.T) {
 	eng := loadRealEngine(t)
-	assoc := eng.Associate("今天")
-	if len(assoc) == 0 {
-		t.Fatal("Associate(今天) returned no candidates")
-	}
-
 	sess := eng.NewSession()
-	sess.SetInput("jintian")
+	sess.SetContext("imecore-test", "")
+	for _, ch := range "nihaoa" {
+		if !sess.PushKey(byte(ch)) {
+			t.Fatalf("PushKey(%q) returned false", ch)
+		}
+	}
 	res := sess.SelectOnPage(0)
-	if !res.Done || res.Committed != "今天" {
-		t.Fatalf("commit 今天 = %+v", res)
+	if !res.Done || res.Committed != "你好啊" {
+		t.Fatalf("commit 你好啊 = %+v", res)
 	}
 	st := sess.State()
-	if !st.Associating || !st.Composing || len(st.Candidates) == 0 {
-		t.Fatalf("expected association after commit, got %+v", st)
+	if st.Associating || st.Composing || len(st.Candidates) != 0 {
+		t.Fatalf("commit should end the session, got %+v", st)
 	}
 
-	next := sess.SelectOnPage(0)
-	if !next.Done || next.Committed == "" {
-		t.Fatalf("association select = %+v", next)
-	}
+	sess.SetContext("imecore-test", "你好啊")
 	st = sess.State()
-	if !st.Associating {
-		t.Fatalf("expected chained association, got %+v", st)
+	if st.Associating || st.Composing || len(st.Candidates) != 0 {
+		t.Fatalf("host context after commit reopened association: %+v", st)
 	}
 
 	if !sess.PushKey('n') {

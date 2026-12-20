@@ -111,6 +111,31 @@ private:
     imecore::Session session_;
 };
 
+bool password_field(InputContext *ic) {
+    if (ic == nullptr) {
+        return false;
+    }
+    const auto flags = ic->capabilityFlags();
+    return flags.testAny(CapabilityFlag::PasswordOrSensitive) ||
+           flags.test(CapabilityFlag::Disable);
+}
+
+bool text_input_focused(InputContext *ic) {
+    if (ic == nullptr || !ic->hasFocus() || ic->frontendName() == "dummy") {
+        return false;
+    }
+    // XIM focuses the context on the first key, including games that never
+    // entered a text field. A real XIM field reports a cursor rectangle.
+    if (ic->frontendName() == "xim") {
+        const auto &rect = ic->cursorRect();
+        if (rect.left() == 0 && rect.top() == 0 && rect.right() == 0 &&
+            rect.bottom() == 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
 class ImeCoreEngine : public InputMethodEngineV2 {
 public:
     explicit ImeCoreEngine(Instance *instance)
@@ -141,6 +166,11 @@ public:
     void activate(const InputMethodEntry &, InputContextEvent &event) override {
         auto *ic = event.inputContext();
         auto *state = ic->propertyFor(&factory_);
+        if (!text_input_focused(ic) || directInput(ic)) {
+            state->session().reset();
+            updateUI(ic);
+            return;
+        }
         state->session().set_context(ic->program(), preceding_text(ic));
         updateUI(ic);
     }
@@ -171,8 +201,29 @@ public:
         }
         auto *ic = event.inputContext();
         auto &sess = ic->propertyFor(&factory_)->session();
-        sess.set_context(ic->program(), preceding_text(ic));
+        if (!text_input_focused(ic)) {
+            if (sess.state().composing) {
+                sess.reset();
+                updateUI(ic);
+            }
+            return;
+        }
         const auto key = event.key();
+        if (key.check(FcitxKey_space, KeyState::Ctrl)) {
+            direct_ = !direct_;
+            sess.reset();
+            updateUI(ic);
+            event.filterAndAccept();
+            return;
+        }
+        if (directInput(ic)) {
+            if (sess.state().composing) {
+                sess.reset();
+                updateUI(ic);
+            }
+            return;
+        }
+        sess.set_context(ic->program(), preceding_text(ic));
         const auto st = sess.state();
 
         if (key.check(FcitxKey_BackSpace)) {
@@ -251,9 +302,18 @@ public:
     }
 
 private:
+    bool directInput(InputContext *ic) const {
+        return direct_ || password_field(ic);
+    }
+
     void updateUI(InputContext *ic) {
         auto &panel = ic->inputPanel();
         panel.reset();
+        if (directInput(ic)) {
+            ic->updatePreedit();
+            ic->updateUserInterface(UserInterfaceComponent::InputPanel);
+            return;
+        }
         const auto st = ic->propertyFor(&factory_)->session().state();
         if (st.composing) {
             Text preedit(st.associating ? "" : st.preedit);
@@ -284,6 +344,7 @@ private:
     imecore::Engine engine_;
     std::string userDictPath_;
     FactoryFor<ImeCoreState> factory_;
+    bool direct_ = false;
 };
 
 void ImeCoreCandidateWord::select(InputContext *ic) const {

@@ -20,16 +20,20 @@ def wait_for_engine(bus, name, timeout=8.0):
     return False
 
 
+def pump(seconds=0.2):
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        while GLib.MainContext.default().pending():
+            GLib.MainContext.default().iteration(False)
+        time.sleep(0.01)
+
+
 def type_keys(ic, keys):
     for ch in keys:
         keyval = ord(ch)
         if not ic.process_key_event(keyval, 0, 0):
             raise RuntimeError(f"engine did not handle key {ch!r}")
-        deadline = time.time() + 0.2
-        while time.time() < deadline:
-            while GLib.MainContext.default().pending():
-                GLib.MainContext.default().iteration(False)
-            time.sleep(0.01)
+        pump()
 
 
 def main():
@@ -186,25 +190,50 @@ def main():
     if committed[-1:] != ["你好"]:
         print(f"partial completion = {committed!r}, want 你好", file=sys.stderr)
         return 1
-
-    if not lookup or not lookup[-1]:
-        print("missing association candidates after commit", file=sys.stderr)
+    if lookup and lookup[-1]:
+        print(f"association remained after commit, got {lookup[-1]!r}", file=sys.stderr)
         return 1
-    assoc0 = list(lookup[-1])
-    ic.process_key_event(IBus.KEY_equal, 0, 0)
-    deadline = time.time() + 0.2
-    while time.time() < deadline:
-        while GLib.MainContext.default().pending():
-            GLib.MainContext.default().iteration(False)
-        time.sleep(0.01)
-    ic.process_key_event(IBus.KEY_equal, 0, 0)
-    deadline = time.time() + 0.2
-    while time.time() < deadline:
-        while GLib.MainContext.default().pending():
-            GLib.MainContext.default().iteration(False)
-        time.sleep(0.01)
-    if not lookup or lookup[-1] == assoc0 or not lookup[-1]:
-        print(f"association paging = {lookup[-1:]!r}, want a later association page", file=sys.stderr)
+
+    if not ic.process_key_event(IBus.KEY_space, 0, int(IBus.ModifierType.CONTROL_MASK)):
+        print("engine did not handle Ctrl+Space", file=sys.stderr)
+        return 1
+    pump()
+    committed.clear()
+    preedit.clear()
+    if ic.process_key_event(ord("n"), 0, 0):
+        print("direct mode still handled pinyin keys", file=sys.stderr)
+        return 1
+    pump()
+    if committed or (preedit and preedit[-1]):
+        print(f"direct mode produced input {committed!r} {preedit[-1:]!r}", file=sys.stderr)
+        return 1
+    if not ic.process_key_event(IBus.KEY_space, 0, int(IBus.ModifierType.CONTROL_MASK)):
+        print("engine did not handle the second Ctrl+Space", file=sys.stderr)
+        return 1
+    pump()
+    type_keys(ic, "nihao")
+    type_keys(ic, " ")
+    if committed[-1:] != ["你好"]:
+        print(f"pinyin mode after Ctrl+Space = {committed!r}, want 你好", file=sys.stderr)
+        return 1
+
+    ic.set_content_type(int(IBus.InputPurpose.PASSWORD), int(IBus.InputHints.NONE))
+    pump()
+    committed.clear()
+    preedit.clear()
+    if ic.process_key_event(ord("n"), 0, 0):
+        print("password field still handled pinyin keys", file=sys.stderr)
+        return 1
+    pump()
+    if committed or (preedit and preedit[-1]):
+        print(f"password field produced input {committed!r} {preedit[-1:]!r}", file=sys.stderr)
+        return 1
+    ic.set_content_type(int(IBus.InputPurpose.FREE_FORM), int(IBus.InputHints.NONE))
+    pump()
+    type_keys(ic, "nihao")
+    type_keys(ic, " ")
+    if committed[-1:] != ["你好"]:
+        print(f"pinyin mode after password field = {committed!r}, want 你好", file=sys.stderr)
         return 1
 
     ic.process_key_event(IBus.KEY_Escape, 0, 0)
@@ -226,8 +255,18 @@ def main():
         print("idle host context did not show association candidates", file=sys.stderr)
         return 1
 
-    print("ibus verify: committed", " / ".join(committed) if committed else "ok")
+    preedit.clear()
+    lookup.clear()
     ic.focus_out()
+    pump()
+    if preedit and preedit[-1]:
+        print(f"preedit remained after focus left the input box, got {preedit[-1]!r}", file=sys.stderr)
+        return 1
+    if lookup and lookup[-1]:
+        print(f"candidates remained after focus left the input box, got {lookup[-1]!r}", file=sys.stderr)
+        return 1
+
+    print("ibus verify: committed", " / ".join(committed) if committed else "ok")
     return 0
 
 

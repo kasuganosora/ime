@@ -15,6 +15,9 @@ struct _IBusImecoreEngine {
     ime_session_t session;
     gchar *preceding;
     gchar *client;
+    guint purpose;
+    guint hints;
+    gboolean focused;
 };
 
 struct _IBusImecoreEngineClass {
@@ -25,6 +28,7 @@ G_DEFINE_TYPE(IBusImecoreEngine, ibus_imecore_engine, IBUS_TYPE_ENGINE)
 
 static ime_engine_t g_engine = IME_INVALID_HANDLE;
 static gchar *g_user_dict = NULL;
+static gboolean g_direct = FALSE;
 
 static gboolean data_dir_ready(const gchar *dir) {
     if (dir == NULL || dir[0] == '\0') {
@@ -86,6 +90,8 @@ static gboolean dict_ready(void) {
     return g_engine != IME_INVALID_HANDLE;
 }
 
+static void hide_ui(IBusEngine *engine);
+
 gboolean ibus_imecore_engine_setup(void) {
     if (dict_ready()) {
         return TRUE;
@@ -131,6 +137,25 @@ void ibus_imecore_engine_teardown(void) {
     }
 }
 
+static gboolean password_field(IBusImecoreEngine *engine) {
+    return engine->purpose == IBUS_INPUT_PURPOSE_PASSWORD ||
+           engine->purpose == IBUS_INPUT_PURPOSE_PIN;
+}
+
+static gboolean direct_input(IBusImecoreEngine *engine) {
+    return g_direct || password_field(engine);
+}
+
+static gboolean text_input_focused(IBusImecoreEngine *engine) {
+    if (!engine->focused) {
+        return FALSE;
+    }
+    if (engine->client != NULL && g_str_has_prefix(engine->client, "fake")) {
+        return FALSE;
+    }
+    return TRUE;
+}
+
 static void refresh_context(IBusImecoreEngine *engine) {
     if (engine->session == IME_INVALID_HANDLE) {
         return;
@@ -140,6 +165,13 @@ static void refresh_context(IBusImecoreEngine *engine) {
     ime_session_set_context(engine->session, app, prev);
 }
 
+static void enter_direct(IBusImecoreEngine *engine) {
+    if (engine->session != IME_INVALID_HANDLE) {
+        ime_session_reset(engine->session);
+    }
+    hide_ui(IBUS_ENGINE(engine));
+}
+
 static void hide_ui(IBusEngine *engine) {
     ibus_engine_hide_preedit_text(engine);
     ibus_engine_hide_lookup_table(engine);
@@ -147,7 +179,7 @@ static void hide_ui(IBusEngine *engine) {
 
 static void update_ui(IBusImecoreEngine *engine) {
     IBusEngine *ibus = IBUS_ENGINE(engine);
-    if (engine->session == IME_INVALID_HANDLE) {
+    if (engine->session == IME_INVALID_HANDLE || direct_input(engine)) {
         hide_ui(ibus);
         return;
     }
@@ -259,6 +291,26 @@ static gboolean ibus_imecore_engine_process_key_event(IBusEngine *ibus,
     if ((state & IBUS_RELEASE_MASK) != 0) {
         return FALSE;
     }
+    if (!text_input_focused(engine)) {
+        if (session_composing(engine)) {
+            enter_direct(engine);
+        }
+        return FALSE;
+    }
+
+    if (keyval == IBUS_KEY_space &&
+        (state & IBUS_CONTROL_MASK) != 0 &&
+        (state & (IBUS_SHIFT_MASK | IBUS_MOD1_MASK | IBUS_SUPER_MASK)) == 0) {
+        g_direct = !g_direct;
+        enter_direct(engine);
+        return TRUE;
+    }
+    if (direct_input(engine)) {
+        if (session_composing(engine)) {
+            enter_direct(engine);
+        }
+        return FALSE;
+    }
     if ((state & (IBUS_CONTROL_MASK | IBUS_MOD1_MASK | IBUS_SUPER_MASK)) != 0) {
         return FALSE;
     }
@@ -330,13 +382,19 @@ static void ibus_imecore_engine_enable(IBusEngine *ibus) {
 
 static void ibus_imecore_engine_focus_in(IBusEngine *ibus) {
     IBusImecoreEngine *engine = (IBusImecoreEngine *)ibus;
+    engine->focused = TRUE;
     ibus_engine_get_surrounding_text(ibus, NULL, NULL, NULL);
+    if (direct_input(engine)) {
+        enter_direct(engine);
+        return;
+    }
     refresh_context(engine);
     update_ui(engine);
 }
 
 static void ibus_imecore_engine_focus_out(IBusEngine *ibus) {
     IBusImecoreEngine *engine = (IBusImecoreEngine *)ibus;
+    engine->focused = FALSE;
     if (engine->session != IME_INVALID_HANDLE) {
         ime_session_reset(engine->session);
     }
@@ -352,6 +410,8 @@ static void ibus_imecore_engine_reset(IBusEngine *ibus) {
 }
 
 static void ibus_imecore_engine_disable(IBusEngine *ibus) {
+    IBusImecoreEngine *engine = (IBusImecoreEngine *)ibus;
+    engine->focused = FALSE;
     ibus_imecore_engine_reset(ibus);
     hide_ui(ibus);
 }
@@ -391,6 +451,24 @@ static void ibus_imecore_engine_set_surrounding_text(IBusEngine *ibus,
     (void)anchor_pos;
     IBusImecoreEngine *engine = (IBusImecoreEngine *)ibus;
     take_surrounding(engine, text, cursor_index);
+    if (direct_input(engine)) {
+        enter_direct(engine);
+        return;
+    }
+    refresh_context(engine);
+    update_ui(engine);
+}
+
+static void ibus_imecore_engine_set_content_type(IBusEngine *ibus,
+                                                guint purpose,
+                                                guint hints) {
+    IBusImecoreEngine *engine = (IBusImecoreEngine *)ibus;
+    engine->purpose = purpose;
+    engine->hints = hints;
+    if (direct_input(engine)) {
+        enter_direct(engine);
+        return;
+    }
     refresh_context(engine);
     update_ui(engine);
 }
@@ -409,6 +487,9 @@ static void ibus_imecore_engine_init(IBusImecoreEngine *engine) {
     engine->session = IME_INVALID_HANDLE;
     engine->preceding = NULL;
     engine->client = g_strdup("ibus");
+    engine->purpose = IBUS_INPUT_PURPOSE_FREE_FORM;
+    engine->hints = IBUS_INPUT_HINT_NONE;
+    engine->focused = FALSE;
     if (dict_ready()) {
         engine->session = ime_session_new(g_engine);
     }
@@ -439,6 +520,7 @@ static void ibus_imecore_engine_class_init(IBusImecoreEngineClass *klass) {
     engine_class->page_down = ibus_imecore_engine_page_down;
     engine_class->candidate_clicked = ibus_imecore_engine_candidate_clicked;
     engine_class->set_surrounding_text = ibus_imecore_engine_set_surrounding_text;
+    engine_class->set_content_type = ibus_imecore_engine_set_content_type;
     engine_class->focus_in_id = ibus_imecore_engine_focus_in_id;
     object_class->finalize = ibus_imecore_engine_finalize;
 }

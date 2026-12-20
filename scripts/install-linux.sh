@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build and install the imecore Fcitx5 addon and IBus engine.
+# Build and install the Sora Fcitx5 addon and IBus engine.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -12,9 +12,9 @@ usage() {
   cat <<'EOF'
 Usage: ./scripts/install-linux.sh [--uninstall]
 
-Build imecore and install both Linux input methods:
-  - Fcitx5 addon
-  - IBus engine
+Build Sora and install both Linux input methods:
+  - Fcitx5
+  - IBus
 
 Environment:
   PREFIX   install prefix (default: /usr)
@@ -123,28 +123,32 @@ enable_imes() {
   local profile="${XDG_CONFIG_HOME:-$HOME/.config}/fcitx5/profile"
   if need_cmd fcitx5; then
     mkdir -p "$(dirname "$profile")"
+    if [[ -f "$profile" ]]; then
+      sed -i 's/^Name=imecore$/Name=sora/' "$profile"
+      sed -i 's/^DefaultIM=imecore$/DefaultIM=sora/' "$profile"
+    fi
     if [[ ! -f "$profile" ]]; then
       cat >"$profile" <<'EOF'
 [Groups/0]
 Name=Default
 Default Layout=us
-DefaultIM=imecore
+DefaultIM=sora
 
 [Groups/0/Items/0]
 Name=keyboard-us
 Layout=
 
 [Groups/0/Items/1]
-Name=imecore
+Name=sora
 Layout=
 EOF
-    elif ! grep -q '^Name=imecore$' "$profile"; then
+    elif ! grep -q '^Name=sora$' "$profile"; then
       local next
       next="$(grep -c '^\[Groups/0/Items/' "$profile" || true)"
       cat >>"$profile" <<EOF
 
 [Groups/0/Items/${next}]
-Name=imecore
+Name=sora
 Layout=
 EOF
     fi
@@ -153,11 +157,11 @@ EOF
   if need_cmd gsettings; then
     local current
     current="$(gsettings get org.freedesktop.ibus.general preload-engines 2>/dev/null || true)"
-    if [[ -n "$current" && "$current" != *"'imecore'"* ]]; then
+    if [[ -n "$current" && "$current" != *"'sora'"* ]]; then
       if [[ "$current" == "@as []" || "$current" == "[]" ]]; then
-        gsettings set org.freedesktop.ibus.general preload-engines "['imecore']" >/dev/null 2>&1 || true
+        gsettings set org.freedesktop.ibus.general preload-engines "['sora']" >/dev/null 2>&1 || true
       else
-        gsettings set org.freedesktop.ibus.general preload-engines "${current%]}, 'imecore']" >/dev/null 2>&1 || true
+        gsettings set org.freedesktop.ibus.general preload-engines "${current%]}, 'sora']" >/dev/null 2>&1 || true
       fi
     fi
   fi
@@ -178,17 +182,17 @@ reload_imes() {
 print_enable_help() {
   cat <<EOF
 
-Installed Fcitx5 and IBus frontends for imecore.
+Installed Sora for Fcitx5 and IBus.
 
 Enable Fcitx5:
   1. Restart Fcitx5, or log out and back in.
-  2. Open fcitx5-configtool and add imecore.
-  3. Switch to imecore, then type pinyin such as nihao.
+  2. Open fcitx5-configtool and add Sora.
+  3. Switch to Sora, then type pinyin such as nihao.
 
 Enable IBus:
   1. Restart IBus: ibus restart
-  2. Open ibus-setup, add Chinese -> imecore Pinyin.
-  3. Switch to imecore, then type pinyin such as nihao.
+  2. Open ibus-setup and add Sora.
+  3. Switch to Sora, then type pinyin such as nihao.
 
 Dictionaries: ${PREFIX}/share/imecore
 User dictionary: \$XDG_DATA_HOME/imecore/user.dict or ~/.local/share/imecore/user.dict
@@ -204,7 +208,7 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
     as_root ldconfig
   fi
   reload_imes
-  echo "uninstalled imecore Linux input methods"
+  echo "uninstalled Sora Linux input methods"
   exit 0
 fi
 

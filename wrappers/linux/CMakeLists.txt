@@ -44,4 +44,5 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/imecore-addon.conf"
         DESTINATION "${IMECORE_FCITX_PKGDATADIR}/addon"
         RENAME imecore.conf)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/imecore.conf"
-        DESTINATION "${IMECORE_FCITX_PKGDATADIR}/inputmethod")
+        DESTINATION "${IMECORE_FCITX_PKGDATADIR}/inputmethod"
+        RENAME sora.conf)

@@ -36,7 +36,7 @@ int main(int argc, char **argv) {
 
     IBusFactory *factory = ibus_factory_new(ibus_bus_get_connection(bus));
     g_object_ref_sink(factory);
-    ibus_factory_add_engine(factory, "imecore", IBUS_TYPE_IMECORE_ENGINE);
+    ibus_factory_add_engine(factory, "sora", IBUS_TYPE_IMECORE_ENGINE);
     if (!ibus_bus_request_name(bus, "org.imecore.IBus", 0)) {
         g_printerr("imecore: failed to request bus name\n");
         ibus_imecore_engine_teardown();

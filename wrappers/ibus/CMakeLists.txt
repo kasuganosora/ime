@@ -33,4 +33,4 @@ configure_file(imecore.xml.in imecore-install.xml @ONLY)
 install(TARGETS ibus-engine-imecore RUNTIME DESTINATION "${CMAKE_INSTALL_LIBEXECDIR}")
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/imecore-install.xml"
         DESTINATION "${CMAKE_INSTALL_DATADIR}/ibus/component"
-        RENAME imecore.xml)
+        RENAME sora.xml)

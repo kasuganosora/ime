@@ -117,17 +117,21 @@ install:
 		dicts/imecore_assoc.bin dicts/imecore_assoc_rank.bin "$(DESTDIR)$(DATADIR)/imecore/"
 	DESTDIR="$(DESTDIR)" cmake --install "$(BUILD_DIR)/fcitx5" --prefix "$(PREFIX)"
 	DESTDIR="$(DESTDIR)" cmake --install "$(BUILD_DIR)/ibus" --prefix "$(PREFIX)"
-	@echo "Installed imecore Fcitx5 addon and IBus engine under $(DESTDIR)$(PREFIX)"
+	rm -f "$(DESTDIR)$(DATADIR)/fcitx5/inputmethod/imecore.conf"
+	rm -f "$(DESTDIR)$(DATADIR)/ibus/component/imecore.xml"
+	@echo "Installed Sora Fcitx5 addon and IBus engine under $(DESTDIR)$(PREFIX)"
 
 uninstall:
 	rm -f "$(DESTDIR)$(LIBDIR)/libimecore.so" "$(DESTDIR)$(PREFIX)/lib/libimecore.so"
 	rm -f "$(DESTDIR)$(LIBDIR)/fcitx5/libimecore-fcitx5.so"
 	rm -f "$(DESTDIR)$(DATADIR)/fcitx5/addon/imecore.conf"
 	rm -f "$(DESTDIR)$(DATADIR)/fcitx5/inputmethod/imecore.conf"
+	rm -f "$(DESTDIR)$(DATADIR)/fcitx5/inputmethod/sora.conf"
 	rm -f "$(DESTDIR)$(LIBEXECDIR)/ibus-engine-imecore"
 	rm -f "$(DESTDIR)$(DATADIR)/ibus/component/imecore.xml"
+	rm -f "$(DESTDIR)$(DATADIR)/ibus/component/sora.xml"
 	rm -rf "$(DESTDIR)$(DATADIR)/imecore"
-	@echo "Removed imecore Fcitx5 addon and IBus engine from $(DESTDIR)$(PREFIX)"
+	@echo "Removed Sora Fcitx5 addon and IBus engine from $(DESTDIR)$(PREFIX)"
 
 test-ibus: ibus
 	wrappers/ibus/verify_ibus.sh

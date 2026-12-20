@@ -38,8 +38,8 @@ def main():
     if not bus.is_connected():
         print("not connected to ibus", file=sys.stderr)
         return 1
-    if not wait_for_engine(bus, "imecore"):
-        print("imecore engine is not registered", file=sys.stderr)
+    if not wait_for_engine(bus, "sora"):
+        print("Sora engine is not registered", file=sys.stderr)
         return 1
 
     committed = []
@@ -75,23 +75,23 @@ def main():
         ),
     )
     ic.connect("hide-lookup-table", lambda _ic: lookup.append([]))
-    if not bus.set_global_engine("imecore"):
-        print("failed to select imecore as the global engine", file=sys.stderr)
+    if not bus.set_global_engine("sora"):
+        print("failed to select Sora as the global engine", file=sys.stderr)
         return 1
     ic.focus_in()
-    ic.set_engine("imecore")
+    ic.set_engine("sora")
 
     deadline = time.time() + 5.0
     engine = None
     while time.time() < deadline:
         engine = ic.get_engine()
-        if engine is not None and engine.get_name() == "imecore":
+        if engine is not None and engine.get_name() == "sora":
             break
         while GLib.MainContext.default().pending():
             GLib.MainContext.default().iteration(False)
         time.sleep(0.05)
     else:
-        print("failed to activate imecore", file=sys.stderr)
+        print("failed to activate Sora", file=sys.stderr)
         return 1
 
     # Drop any leftover composition from a previous input context.
@@ -213,7 +213,7 @@ def main():
     ic.focus_out()
     lookup.clear()
     ic.focus_in()
-    ic.set_engine("imecore")
+    ic.set_engine("sora")
     push_surrounding()
     deadline = time.time() + 1.0
     while time.time() < deadline:

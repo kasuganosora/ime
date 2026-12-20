@@ -1,24 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
 <component>
     <name>org.imecore.IBus</name>
-    <description>imecore IBus component</description>
+    <description>Sora IBus component</description>
     <exec>@ENGINE_EXEC@ --ibus</exec>
     <version>@IMECORE_VERSION@</version>
-    <author>imecore</author>
+    <author>Sora</author>
     <license>GPL-3.0</license>
     <homepage>https://github.com/kasuganosora/ime</homepage>
     <textdomain>imecore</textdomain>
     <engines>
         <engine>
-            <name>imecore</name>
+            <name>sora</name>
             <language>zh_CN</language>
             <license>GPL-3.0</license>
-            <author>imecore</author>
+            <author>Sora</author>
             <layout>default</layout>
-            <longname>imecore Pinyin</longname>
-            <description>Open-source Pinyin engine</description>
+            <longname>Sora</longname>
+            <description>Sora Pinyin</description>
             <rank>80</rank>
-            <symbol>拼</symbol>
+            <symbol>Sora</symbol>
         </engine>
     </engines>
 </component>

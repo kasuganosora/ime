@@ -1,0 +1,7 @@
+[Addon]
+Name=imecore
+Category=InputMethod
+Library=libimecore-fcitx5
+Type=SharedLibrary
+Version=@IMECORE_VERSION@
+OnDemand=True

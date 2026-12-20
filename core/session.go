@@ -332,8 +332,14 @@ func (s *Session) SetContext(appID, precedingText string) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	precedingText = strings.TrimSpace(precedingText)
+	// Wrappers re-inject host context on every key. An unchanged context must
+	// keep the current candidate page so paging and later-page selection work.
+	if s.appID == appID && s.preceding == precedingText {
+		return
+	}
 	s.appID = appID
-	s.preceding = strings.TrimSpace(precedingText)
+	s.preceding = precedingText
 	if s.rawKeys != "" || len(s.committed) > 0 {
 		s.refreshLocked()
 		return

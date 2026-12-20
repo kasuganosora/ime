@@ -35,6 +35,8 @@ jobs:
       - name: Check Linux IME artifacts
         run: |
           test -f build/libimecore.so
-          test -f build/fcitx5/imecore.so
+          test -f build/fcitx5/libimecore-fcitx5.so
+          test -f build/fcitx5/imecore-addon.conf
+          test -f build/fcitx5/imecore.conf
           test -x build/ibus/ibus-engine-imecore
           test -f build/ibus/imecore.xml

@@ -41,7 +41,9 @@ sudo apt-get install -y libfcitx5core-dev extra-cmake-modules
 make fcitx5
 ```
 
-产物是 `build/fcitx5/imecore.so`。
+产物是 `build/fcitx5/libimecore-fcitx5.so`，以及 Fcitx5 加载所需的 `imecore-addon.conf` 和 `imecore.conf`。安装后插件库在 `lib/fcitx5/`，配置在 `share/fcitx5/addon/` 和 `share/fcitx5/inputmethod/`。
+
+两套前端都会读取光标前文做重排和联想，并在上屏后给出下一词。用户词默认写到 `$XDG_DATA_HOME/imecore/user.dict`，未设置时用 `~/.local/share/imecore/user.dict`。`IMECORE_USER_DICT` 可以改这个路径。
 
 ## Linux IBus
 

@@ -44,6 +44,8 @@ def main():
 
     committed = []
     preedit = []
+    lookup = []
+    surrounding = {"text": ""}
 
     ic = bus.create_input_context("imecore-verify")
     ic.set_capabilities(
@@ -52,11 +54,27 @@ def main():
         | int(IBus.Capabilite.FOCUS)
         | int(IBus.Capabilite.SURROUNDING_TEXT)
     )
+
+    def push_surrounding():
+        text = surrounding["text"]
+        ic.set_surrounding_text(IBus.Text.new_from_string(text), len(text), len(text))
+
+    ic.connect("require-surrounding-text", lambda _ic: push_surrounding())
     ic.connect("commit-text", lambda _ic, text: committed.append(text.get_text()))
     ic.connect(
         "update-preedit-text",
         lambda _ic, text, _cursor, visible: preedit.append(text.get_text() if visible else ""),
     )
+    ic.connect("hide-preedit-text", lambda _ic: preedit.append(""))
+    ic.connect(
+        "update-lookup-table",
+        lambda _ic, table, visible: lookup.append(
+            [table.get_candidate(i).get_text() for i in range(table.get_number_of_candidates())]
+            if visible
+            else []
+        ),
+    )
+    ic.connect("hide-lookup-table", lambda _ic: lookup.append([]))
     if not bus.set_global_engine("imecore"):
         print("failed to select imecore as the global engine", file=sys.stderr)
         return 1
@@ -107,7 +125,108 @@ def main():
         print(f"beijingdaxue commit = {committed!r}, want 北京大学", file=sys.stderr)
         return 1
 
-    print("ibus verify: committed", " / ".join(committed))
+    ic.process_key_event(IBus.KEY_Escape, 0, 0)
+    type_keys(ic, "nihao")
+    if not lookup or "你好" not in lookup[-1]:
+        print(f"missing nihao candidates, got {lookup[-1:]!r}", file=sys.stderr)
+        return 1
+    page0 = list(lookup[-1])
+    if not ic.process_key_event(IBus.KEY_equal, 0, 0):
+        print("engine did not handle page key", file=sys.stderr)
+        return 1
+    deadline = time.time() + 0.2
+    while time.time() < deadline:
+        while GLib.MainContext.default().pending():
+            GLib.MainContext.default().iteration(False)
+        time.sleep(0.01)
+    if not lookup or lookup[-1] == page0 or not lookup[-1]:
+        print(f"page 2 candidates = {lookup[-1:]!r}, want a different page", file=sys.stderr)
+        return 1
+    page1 = list(lookup[-1])
+    if not ic.process_key_event(IBus.KEY_equal, 0, 0):
+        print("engine did not handle second page key", file=sys.stderr)
+        return 1
+    deadline = time.time() + 0.2
+    while time.time() < deadline:
+        while GLib.MainContext.default().pending():
+            GLib.MainContext.default().iteration(False)
+        time.sleep(0.01)
+    if not lookup or lookup[-1] == page1 or not lookup[-1]:
+        print(f"page 3 candidates = {lookup[-1:]!r}, want a third page", file=sys.stderr)
+        return 1
+    later = lookup[-1][0]
+    committed.clear()
+    type_keys(ic, "1")
+    if committed[-1:] != [later]:
+        print(f"later-page select = {committed!r}, want {later}", file=sys.stderr)
+        return 1
+
+    ic.process_key_event(IBus.KEY_Escape, 0, 0)
+    type_keys(ic, "nihao")
+    for _ in range(3):
+        ic.process_key_event(IBus.KEY_equal, 0, 0)
+        deadline = time.time() + 0.2
+        while time.time() < deadline:
+            while GLib.MainContext.default().pending():
+                GLib.MainContext.default().iteration(False)
+            time.sleep(0.01)
+    if not lookup or "你" not in lookup[-1]:
+        print(f"partial candidate 你 missing on last page, got {lookup[-1:]!r}", file=sys.stderr)
+        return 1
+    partial_index = lookup[-1].index("你") + 1
+    committed.clear()
+    type_keys(ic, str(partial_index))
+    if committed:
+        print(f"partial select committed {committed!r}, want remaining composition", file=sys.stderr)
+        return 1
+    if not preedit or "你" not in preedit[-1] or "hao" not in preedit[-1]:
+        print(f"partial preedit = {preedit[-1:]!r}, want 你 and remaining hao", file=sys.stderr)
+        return 1
+    type_keys(ic, " ")
+    if committed[-1:] != ["你好"]:
+        print(f"partial completion = {committed!r}, want 你好", file=sys.stderr)
+        return 1
+
+    if not lookup or not lookup[-1]:
+        print("missing association candidates after commit", file=sys.stderr)
+        return 1
+    assoc0 = list(lookup[-1])
+    ic.process_key_event(IBus.KEY_equal, 0, 0)
+    deadline = time.time() + 0.2
+    while time.time() < deadline:
+        while GLib.MainContext.default().pending():
+            GLib.MainContext.default().iteration(False)
+        time.sleep(0.01)
+    ic.process_key_event(IBus.KEY_equal, 0, 0)
+    deadline = time.time() + 0.2
+    while time.time() < deadline:
+        while GLib.MainContext.default().pending():
+            GLib.MainContext.default().iteration(False)
+        time.sleep(0.01)
+    if not lookup or lookup[-1] == assoc0 or not lookup[-1]:
+        print(f"association paging = {lookup[-1:]!r}, want a later association page", file=sys.stderr)
+        return 1
+
+    ic.process_key_event(IBus.KEY_Escape, 0, 0)
+    surrounding["text"] = "今天天气很好"
+    push_surrounding()
+    ic.focus_out()
+    lookup.clear()
+    ic.focus_in()
+    ic.set_engine("imecore")
+    push_surrounding()
+    deadline = time.time() + 1.0
+    while time.time() < deadline:
+        while GLib.MainContext.default().pending():
+            GLib.MainContext.default().iteration(False)
+        if lookup and lookup[-1]:
+            break
+        time.sleep(0.01)
+    if not lookup or not lookup[-1]:
+        print("idle host context did not show association candidates", file=sys.stderr)
+        return 1
+
+    print("ibus verify: committed", " / ".join(committed) if committed else "ok")
     ic.focus_out()
     return 0
 

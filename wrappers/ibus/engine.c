@@ -31,6 +31,22 @@ static const gchar *env_or(const gchar *name, const gchar *fallback) {
     return (value != NULL && value[0] != '\0') ? value : fallback;
 }
 
+static gchar *default_user_dict_path(void) {
+    const gchar *override = g_getenv("IMECORE_USER_DICT");
+    if (override != NULL && override[0] != '\0') {
+        return g_strdup(override);
+    }
+    const gchar *xdg = g_getenv("XDG_DATA_HOME");
+    if (xdg != NULL && xdg[0] != '\0') {
+        return g_build_filename(xdg, "imecore", "user.dict", NULL);
+    }
+    const gchar *home = g_get_home_dir();
+    if (home != NULL && home[0] != '\0') {
+        return g_build_filename(home, ".local", "share", "imecore", "user.dict", NULL);
+    }
+    return NULL;
+}
+
 static gboolean dict_ready(void) {
     return g_engine != IME_INVALID_HANDLE;
 }
@@ -58,9 +74,8 @@ gboolean ibus_imecore_engine_setup(void) {
         return FALSE;
     }
 
-    const gchar *user_dict = g_getenv("IMECORE_USER_DICT");
-    if (user_dict != NULL && user_dict[0] != '\0') {
-        g_user_dict = g_strdup(user_dict);
+    g_user_dict = default_user_dict_path();
+    if (g_user_dict != NULL) {
         int32_t loaded = 0;
         ime_engine_load_user_dict(g_engine, g_user_dict, &loaded);
     }
@@ -211,6 +226,7 @@ static gboolean ibus_imecore_engine_process_key_event(IBusEngine *ibus,
         return FALSE;
     }
 
+    ibus_engine_get_surrounding_text(ibus, NULL, NULL, NULL);
     refresh_context(engine);
     gboolean composing = session_composing(engine);
 
@@ -279,6 +295,7 @@ static void ibus_imecore_engine_focus_in(IBusEngine *ibus) {
     IBusImecoreEngine *engine = (IBusImecoreEngine *)ibus;
     ibus_engine_get_surrounding_text(ibus, NULL, NULL, NULL);
     refresh_context(engine);
+    update_ui(engine);
 }
 
 static void ibus_imecore_engine_focus_out(IBusEngine *ibus) {
@@ -338,6 +355,7 @@ static void ibus_imecore_engine_set_surrounding_text(IBusEngine *ibus,
     IBusImecoreEngine *engine = (IBusImecoreEngine *)ibus;
     take_surrounding(engine, text, cursor_index);
     refresh_context(engine);
+    update_ui(engine);
 }
 
 static void ibus_imecore_engine_focus_in_id(IBusEngine *ibus,

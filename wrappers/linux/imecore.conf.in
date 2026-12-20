@@ -1,0 +1,7 @@
+[InputMethod]
+Name=imecore
+Icon=imecore
+Label=拼
+LangCode=zh_CN
+Addon=imecore
+Configurable=False

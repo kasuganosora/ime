@@ -25,6 +25,20 @@ std::string env_or_default(const char *name, const char *fallback) {
     return (v != nullptr && *v != '\0') ? std::string(v) : std::string(fallback);
 }
 
+std::string default_user_dict_path() {
+    if (const char *override = std::getenv("IMECORE_USER_DICT");
+        override != nullptr && *override != '\0') {
+        return override;
+    }
+    if (const char *xdg = std::getenv("XDG_DATA_HOME"); xdg != nullptr && *xdg != '\0') {
+        return std::string(xdg) + "/imecore/user.dict";
+    }
+    if (const char *home = std::getenv("HOME"); home != nullptr && *home != '\0') {
+        return std::string(home) + "/.local/share/imecore/user.dict";
+    }
+    return {};
+}
+
 std::string preceding_text(InputContext *ic) {
     if (ic == nullptr || !ic->capabilityFlags().test(CapabilityFlag::SurroundingText)) {
         return {};
@@ -78,7 +92,7 @@ public:
           engine_(imecore::Config::defaults()),
           factory_([this](InputContext &) { return new ImeCoreState(engine_); }) {
         const std::string dataDir = env_or_default("IMECORE_DATA_DIR", "/usr/share/imecore");
-        userDictPath_ = env_or_default("IMECORE_USER_DICT", "");
+        userDictPath_ = default_user_dict_path();
         engine_.load_data_dir(dataDir);
         if (!userDictPath_.empty()) {
             try {
@@ -102,6 +116,7 @@ public:
         auto *ic = event.inputContext();
         auto *state = ic->propertyFor(&factory_);
         state->session().set_context(ic->program(), preceding_text(ic));
+        updateUI(ic);
     }
 
     void deactivate(const InputMethodEntry &entry, InputContextEvent &event) override {

@@ -300,3 +300,30 @@ func TestUserDictRejectsControlDelimiters(t *testing.T) {
 		t.Fatalf("LoadFile = (%d, %v), want (1, nil)", n, err)
 	}
 }
+
+func TestSetContextKeepsPageWhenUnchanged(t *testing.T) {
+	eng := testSessionEngine()
+	sess := eng.NewSession()
+	sess.SetPageSize(2)
+	sess.SetContext("imecore-test", "前文")
+	sess.SetInput("nihao")
+	if !sess.PageNext() {
+		t.Fatal("expected a second candidate page")
+	}
+	page1 := sess.State()
+	if page1.Page != 1 || len(page1.Candidates) == 0 {
+		t.Fatalf("after PageNext state = %+v", page1)
+	}
+
+	sess.SetContext("imecore-test", "前文")
+	kept := sess.State()
+	if kept.Page != 1 || kept.Candidates[0].Word != page1.Candidates[0].Word {
+		t.Fatalf("unchanged context reset page: got %+v want page 1 starting with %s", kept, page1.Candidates[0].Word)
+	}
+
+	sess.SetContext("imecore-test", "新的前文")
+	changed := sess.State()
+	if changed.Page != 0 {
+		t.Fatalf("changed context should refresh from page 0, got %+v", changed)
+	}
+}

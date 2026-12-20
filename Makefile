@@ -70,7 +70,7 @@ test: test-go test-c test-cpp cli
 fcitx5: shared
 	cmake -S wrappers/linux -B $(BUILD_DIR)/fcitx5
 	cmake --build $(BUILD_DIR)/fcitx5
-	@echo "Built $(BUILD_DIR)/fcitx5/imecore.so"
+	@echo "Built $(BUILD_DIR)/fcitx5/libimecore-fcitx5.so"
 
 ibus: shared
 	cmake -S wrappers/ibus -B $(BUILD_DIR)/ibus

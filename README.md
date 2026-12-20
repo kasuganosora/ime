@@ -62,6 +62,16 @@ sudo ldconfig
 
 选过的词会记到用户词库。默认路径是 `$XDG_DATA_HOME/imecore/user.dict`，未设置时是 `~/.local/share/imecore/user.dict`。可以用 `IMECORE_USER_DICT` 改这个路径。
 
+## 更新
+
+已经安装过的话，在仓库目录执行：
+
+```bash
+./scripts/update-linux.sh
+```
+
+脚本会在工作区干净时把当前 `master` 快进到最新提交，重新编译并覆盖安装。用户词库会保留。如果当前不在 `master`，脚本只重新编译当前目录，不切换分支。
+
 ## 卸载
 
 ```bash

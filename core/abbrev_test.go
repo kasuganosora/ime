@@ -12,6 +12,12 @@ func TestInitialAbbreviations(t *testing.T) {
 		{"wcnm", []string{"我操你妈", "我草泥马"}},
 		{"bjdx", []string{"北京大学"}},
 		{"nh", []string{"你好"}},
+		{"srf", []string{"输入法"}},
+		{"sruf", []string{"输入法"}},
+		{"shrfa", []string{"输入法"}},
+		{"zly", []string{"张靓颖"}},
+		{"zhly", []string{"张靓颖"}},
+		{"nhao", []string{"你好"}},
 	}
 	for _, tc := range cases {
 		cands := eng.Convert(tc.keys)
@@ -32,6 +38,44 @@ func TestInitialAbbreviations(t *testing.T) {
 		}
 	}
 
+	if got := eng.Convert("nihao"); len(got) == 0 || got[0].Word != "你好" {
+		t.Fatalf("full pinyin nihao changed: %+v", got)
+	}
+}
+
+func TestMixedAbbreviationMatchesReadings(t *testing.T) {
+	eng := NewEngine(DefaultConfig())
+	eng.AddWord("输入法", []string{"shu", "ru", "fa"}, 100, SourceSys)
+	eng.AddWord("张靓颖", []string{"zhang", "liang", "ying"}, 90, SourceSys)
+	eng.AddWord("你好", []string{"ni", "hao"}, 80, SourceSys)
+	eng.AddWord("我草泥马", []string{"wo", "cao", "ni", "ma"}, 70, SourceSys)
+
+	cases := []struct {
+		keys string
+		want string
+	}{
+		{"srf", "输入法"},
+		{"sruf", "输入法"},
+		{"shrfa", "输入法"},
+		{"zly", "张靓颖"},
+		{"zhly", "张靓颖"},
+		{"wcnm", "我草泥马"},
+		{"nhao", "你好"},
+	}
+	for _, tc := range cases {
+		cands := eng.Convert(tc.keys)
+		if len(cands) == 0 || cands[0].Word != tc.want {
+			t.Fatalf("Convert(%q) = %v, want %s", tc.keys, abbrevWords(cands, 4), tc.want)
+		}
+		if cands[0].Pinyin == "" {
+			t.Fatalf("Convert(%q) candidate has empty reading", tc.keys)
+		}
+	}
+
+	// 混拼只接受读音前缀对得上的词，不能靠把简拼展开成别的全拼来凑。
+	if got := eng.Convert("sruf"); len(got) != 1 || got[0].Word != "输入法" {
+		t.Fatalf("Convert(sruf) = %v, want only 输入法", abbrevWords(got, 4))
+	}
 	if got := eng.Convert("nihao"); len(got) == 0 || got[0].Word != "你好" {
 		t.Fatalf("full pinyin nihao changed: %+v", got)
 	}

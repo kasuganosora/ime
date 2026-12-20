@@ -356,3 +356,35 @@ func TestKeyboardCorrectionUsesContextBeforeTruncation(t *testing.T) {
 func candidateHas(cands []Candidate, word string) bool {
 	return candidateRank(cands, word) > 0
 }
+
+func TestCorrectRepeatedKeysBoundariesAndSentenceTails(t *testing.T) {
+	eng := loadRealEngineWithMLP(t)
+	useKeyboardTestConfig(t, eng, nil)
+	for _, tc := range []struct {
+		keys, want string
+		maxRank    int
+	}{
+		{"ni'hoa", "你好", 3},
+		{"nihaoo", "你好", 2},
+		{"xiexiee", "谢谢", 2},
+		{"zhong'guoo", "中国", 2},
+		{"woxiangchifna", "我想吃饭", 1},
+		{"woxiangqushangahi", "我想去上海", 1},
+	} {
+		got := eng.Convert(tc.keys)
+		rank := candidateRank(got, tc.want)
+		if rank < 1 || rank > tc.maxRank {
+			t.Errorf("%s: %s rank %d, got %v", tc.keys, tc.want, rank, abbrevWords(got, 6))
+			continue
+		}
+		c := got[rank-1]
+		if !c.Full || c.ConsumedChars != len(tc.keys) || candidateRank(got[rank:], tc.want) != 0 {
+			t.Errorf("%s: expected unique complete correction, got %+v", tc.keys, c)
+		}
+	}
+	for _, c := range eng.Convert("xi'an") {
+		if c.correction && c.Pinyin == "xian" {
+			t.Fatal("correction removed an explicit syllable boundary")
+		}
+	}
+}

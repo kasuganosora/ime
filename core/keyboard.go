@@ -22,8 +22,7 @@ var keyNeighbors = [256]string{
 }
 
 // correctionKind 记录候选来自哪一种单键编辑。代价以 ime 负代价 Viterbi 的
-// 同一量纲表示，初始值是在自带词典的错键/正常输入回归集上校准的；这些是
-// ime 自己的校准值，不是搜狗反汇编中的原始常数。
+// 同一量纲表示，初始值用内置词典上的错键和正常输入样例校准。
 type correctionKind uint8
 
 const (
@@ -31,6 +30,7 @@ const (
 	correctionNeighbor
 	correctionTranspose
 	correctionExtraKey   // 原串多按了一键，纠正时删去
+	correctionRepeat     // 相邻相同按键多按一次
 	correctionMissingKey // 原串漏按了一键，纠正时补上
 )
 
@@ -42,6 +42,8 @@ func (k correctionKind) penalty() float64 {
 		return 1.10
 	case correctionMissingKey:
 		return 1.20
+	case correctionRepeat:
+		return 0.8
 	case correctionExtraKey:
 		return 1.35
 	default:
@@ -54,7 +56,6 @@ const (
 	maxKeyboardConvert        = 3  // 最多对多少条有希望的编辑串做完整解码
 	maxKeyboardContextConvert = 8  // 有前文时多检查一些，交给 bigram 重排发现搭配型纠错
 	maxKeyboardSegs           = 8  // 只检查前几个完整切分的词条以估计纠错希望
-	maxKeyboardHits           = 6  // 每个切分最多取多少个高词频词条来估计希望
 	maxKeyboardPerEdit        = 4  // 每条编辑串最多接纳多少个完整对齐候选
 	maxKeyboardKeep           = 16 // 最多保留多少条去重后的纠错候选供排序/上下文使用
 	maxKeyboardShown          = 3  // 正常路径仍有候选时，最多提前展示多少条纠错词
@@ -77,7 +78,10 @@ func isKeyboardInput(keys string) bool {
 		return false
 	}
 	for i := 0; i < len(keys); i++ {
-		if keys[i] < 'a' || keys[i] > 'z' {
+		if keys[i] >= 'a' && keys[i] <= 'z' {
+			continue
+		}
+		if keys[i] != '\'' || i == 0 || i+1 == len(keys) || keys[i-1] == '\'' {
 			return false
 		}
 	}
@@ -117,11 +121,17 @@ func shouldTryTypoCorrection(normal []Candidate, keys string) bool {
 		return true
 	}
 	if !top.Full || !top.Aligned {
-		// 首选是按整词补全/延伸出来的候选，通常只是还在输入过程的中间态。
-		// 此时应优先保持低延迟；等输入形成完整音节串或原样不可解时再纠错。
-		// 仅当补全本身已有一定得分时跳过：shenem→“神恶魔”这类低分、
-		// 未对齐的偶然拼词仍应进入纠错检查。
-		if !top.Full || top.rankScore >= 2.0 {
+		// 完整词的补全通常是输入中间态，只检查低分的偶然拼词。
+		if !top.Full {
+			if top.ConsumedChars < 0 || top.ConsumedChars >= len(keys) {
+				return false
+			}
+			// A valid unfinished syllable is still being typed. A broken
+			// tail after a decoded prefix may instead contain a transposition.
+			tail := strings.TrimLeft(keys[top.ConsumedChars:], "'")
+			return len(tail) >= 2 && !sylPrefix[tail]
+		}
+		if top.rankScore >= 2.0 {
 			return false
 		}
 	}
@@ -156,7 +166,7 @@ func keyboardCorrections(normal []Candidate, keys, prevWord string, contextLen i
 	// 记录代价最低的操作，避免“先枚举到的先得”。
 	byEdited := make(map[string]correctionKind, len(keys)*20)
 	register := func(edited string, kind correctionKind) {
-		if edited == "" || edited == keys {
+		if edited == keys || !isKeyboardInput(edited) {
 			return
 		}
 		old, ok := byEdited[edited]
@@ -176,7 +186,7 @@ func keyboardCorrections(normal []Candidate, keys, prevWord string, contextLen i
 		buf[i] = orig
 	}
 	for i := 0; i+1 < len(buf); i++ {
-		if buf[i] == buf[i+1] {
+		if buf[i] == buf[i+1] || buf[i] == '\'' || buf[i+1] == '\'' {
 			continue
 		}
 		buf[i], buf[i+1] = buf[i+1], buf[i]
@@ -184,7 +194,14 @@ func keyboardCorrections(normal []Candidate, keys, prevWord string, contextLen i
 		buf[i], buf[i+1] = buf[i+1], buf[i]
 	}
 	for i := 0; i < len(keys); i++ {
-		register(keys[:i]+keys[i+1:], correctionExtraKey)
+		if keys[i] == '\'' {
+			continue
+		}
+		kind := correctionExtraKey
+		if i > 0 && keys[i-1] == keys[i] {
+			kind = correctionRepeat
+		}
+		register(keys[:i]+keys[i+1:], kind)
 	}
 	for i := 0; i <= len(keys); i++ {
 		for ch := byte('a'); ch <= 'z'; ch++ {
@@ -192,23 +209,12 @@ func keyboardCorrections(normal []Candidate, keys, prevWord string, contextLen i
 		}
 	}
 
-	edits := make([]correctionEdit, 0, len(byEdited))
-	for edited, kind := range byEdited {
-		edits = append(edits, correctionEdit{keys: edited, kind: kind})
-	}
-	sort.Slice(edits, func(i, j int) bool {
-		pi, pj := edits[i].kind.penalty(), edits[j].kind.penalty()
-		if pi != pj {
-			return pi < pj
-		}
-		return edits[i].keys < edits[j].keys
-	})
-
 	// 先用“编辑后是否能完整对齐到词条”做便宜的候选筛选，只保留有希望的编辑串。
 	// 这一步只决定哪些串值得完整解码，最终排序完全由统一路径分决定。
 	promises := make([]correctionPromise, 0, 32)
-	for _, edit := range edits {
-		if score := correctionPromiseScore(edit.keys, dict, user, cfg); score > 0 {
+	for edited, kind := range byEdited {
+		edit := correctionEdit{keys: edited, kind: kind}
+		if score := correctionPromiseScore(edit, dict, user, cfg); score > 0 {
 			promises = append(promises, correctionPromise{edit: edit, score: score})
 		}
 	}
@@ -225,7 +231,7 @@ func keyboardCorrections(normal []Candidate, keys, prevWord string, contextLen i
 
 	normalWords := make(map[string]bool, len(normal)+maxKeyboardKeep)
 	for _, c := range normal {
-		normalWords[c.Word] = true
+		normalWords[c.Word] = c.Full
 	}
 	seenCorrections := make(map[string]int, maxKeyboardKeep)
 	var corrections []Candidate
@@ -249,7 +255,9 @@ func keyboardCorrections(normal []Candidate, keys, prevWord string, contextLen i
 			if cand.Word == "" || !cand.Full || !cand.Aligned || cand.fromAbbrev {
 				continue
 			}
-			if normalWords[cand.Word] {
+			// A repeated final key often leaves the intended word in
+			// the prefix list. Let its full correction consume that key.
+			if full, exists := normalWords[cand.Word]; exists && (full || edit.kind != correctionRepeat) {
 				continue
 			}
 			if cand.rankScore == 0 {
@@ -299,8 +307,8 @@ func betterCorrection(a, b Candidate) bool {
 
 // correctionPromiseScore 只用于决定优先完整解码哪些编辑串。它不是最终
 // 候选分；旧实现直接把这个单字词频分当 Score，正是跨量纲排序的来源。
-func correctionPromiseScore(edit string, dict *Dict, user *UserDict, cfg Config) float64 {
-	segs := SegmentSyllables(edit, cfg.EnableFuzzy)
+func correctionPromiseScore(edit correctionEdit, dict *Dict, user *UserDict, cfg Config) float64 {
+	segs := SegmentSyllables(edit.keys, cfg.EnableFuzzy)
 	if len(segs) == 0 {
 		return 0
 	}
@@ -312,44 +320,31 @@ func correctionPromiseScore(edit string, dict *Dict, user *UserDict, cfg Config)
 		if seg.Partial || len(seg.Syls) == 0 {
 			continue
 		}
-		for _, ent := range exactEntries(seg.Syls, dict, user) {
-			if s := entryDisplayScore(ent); s > best {
-				best = s
-			}
+		best = max(best, bestEntryScore(seg.Syls, dict, user))
+		n := len(seg.Syls)
+		if n > 4 {
+			best = max(best, bestEntryScore(seg.Syls[n-3:], dict, user))
 		}
-		// 长句未必整串都是一个词条。末三音节能成词同样说明这条编辑值得
-		// 完整解码；是否采纳仍由整句 Viterbi 分决定。
-		if len(seg.Syls) > 4 {
-			for _, ent := range exactEntries(seg.Syls[len(seg.Syls)-3:], dict, user) {
-				if s := entryDisplayScore(ent); s > best {
-					best = s
-				}
-			}
+		// A swapped pair can break a word at the end of a sentence even
+		// when the whole sentence and the last three syllables are absent.
+		if n > 2 && edit.kind == correctionTranspose {
+			best = max(best, bestEntryScore(seg.Syls[n-2:], dict, user))
 		}
 	}
 	return best
 }
 
-func exactEntries(syls []string, dict *Dict, user *UserDict) []Entry {
-	var out []Entry
-	if user != nil {
-		out = append(out, user.Lookup(syls, false)...)
+// Only the maximum is needed for pruning. Avoid copying and sorting entire
+// homophone lists for every proposed edit.
+func bestEntryScore(syls []string, dict *Dict, user *UserDict) float64 {
+	var best float64
+	for _, ent := range dict.LookupExact(syls) {
+		best = max(best, entryDisplayScore(ent))
 	}
-	if dict != nil {
-		out = append(out, dict.LookupExact(syls)...)
+	for _, ent := range user.Lookup(syls, false) {
+		best = max(best, entryDisplayScore(ent))
 	}
-	if len(out) <= maxKeyboardHits {
-		return out
-	}
-	out = append([]Entry(nil), out...)
-	sort.SliceStable(out, func(i, j int) bool {
-		si, sj := entryDisplayScore(out[i]), entryDisplayScore(out[j])
-		if si != sj {
-			return si > sj
-		}
-		return out[i].Word < out[j].Word
-	})
-	return out[:maxKeyboardHits]
+	return best
 }
 
 func entryDisplayScore(ent Entry) float64 {
@@ -377,7 +372,7 @@ func mergeCorrectionCandidates(normal, corrections []Candidate, cfg Config, show
 	filtered := make([]Candidate, 0, len(corrections))
 	seen := make(map[string]bool, len(normal)+len(corrections))
 	for _, c := range normal {
-		seen[c.Word] = true
+		seen[c.Word] = c.Full
 	}
 	for _, c := range corrections {
 		if c.Word == "" || seen[c.Word] {
@@ -402,11 +397,23 @@ func mergeCorrectionCandidates(normal, corrections []Candidate, cfg Config, show
 		corrections = corrections[:maxKeyboardInvalid]
 	}
 
+	// Replace a matching partial entry only if its complete correction
+	// survived the display budget. Keep a genuine full reading intact.
+	for _, c := range corrections {
+		for i, n := range normal {
+			if !n.Full && n.Word == c.Word {
+				normal = append(normal[:i:i], normal[i+1:]...)
+				break
+			}
+		}
+	}
+
 	// PreferCorrection 只让最有把握的一处整句纠错越过有效的原样首选：
 	// 必须不是简拼回退、词长至少两字、并且路径分领先 literal 达到校准后的
 	// 最小优势。其余纠错仍排在原样首选之后，避免单字/偶然成词篡改首选。
 	lead := -1
-	if cfg.PreferCorrection && len(normal) > 0 && !normal[0].fromAbbrev {
+	// A prefix with an undecodable tail is not a complete literal reading.
+	if len(normal) > 0 && !normal[0].fromAbbrev && (cfg.PreferCorrection || !normal[0].Full) {
 		for i, c := range corrections {
 			if len([]rune(c.Word)) >= 2 && c.rankScore >= normal[0].rankScore+correctionLeadMargin {
 				lead = i

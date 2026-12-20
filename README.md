@@ -32,35 +32,71 @@ C ABI 使用 `ime_engine_load_data_dir`。Linux / Windows 包装层在数据目�
 
 ## Linux 输入法
 
-Linux 上有两套前端：Fcitx5 和 IBus。GitHub Actions 的 `Linux IME` 工作流只编译这两套。
+Linux 上有两套前端：Fcitx5 和 IBus。GitHub Actions 的 `Linux IME` 工作流会编译这两套，并检查安装布局。
 
-安装 Fcitx5 开发包后编译插件：
+### 一键安装
 
-```bash
-sudo apt-get install -y libfcitx5core-dev extra-cmake-modules
-make fcitx5
-```
-
-产物是 `build/fcitx5/libimecore-fcitx5.so`，以及 Fcitx5 加载所需的 `imecore-addon.conf` 和 `imecore.conf`。安装后插件库在 `lib/fcitx5/`，配置在 `share/fcitx5/addon/` 和 `share/fcitx5/inputmethod/`。
-
-两套前端都会读取光标前文做重排和联想，并在上屏后给出下一词。用户词默认写到 `$XDG_DATA_HOME/imecore/user.dict`，未设置时用 `~/.local/share/imecore/user.dict`。`IMECORE_USER_DICT` 可以改这个路径。
-
-## Linux IBus
-
-安装 IBus 开发包后编译引擎：
+在仓库根目录执行：
 
 ```bash
-sudo apt-get install -y ibus libibus-1.0-dev
-make ibus
+./scripts/install-linux.sh
 ```
 
-本地验证会启动 IBus，并通过真实输入上下文输入 `nihao`、`zhongguo`、`beijingdaxue`：
+脚本会安装编译依赖和 Fcitx5、IBus 运行环境，编译核心库与两套前端，再把文件装到系统目录。默认前缀是 `/usr`，需要时会调用 `sudo`。
+
+脚本会尽量把 `imecore` 加进当前用户的 Fcitx5 配置和 IBus 预加载引擎。如果切换列表里还没有它：
+
+1. Fcitx5：重启 Fcitx5，打开 `fcitx5-configtool`，添加 `imecore`。
+2. IBus：执行 `ibus restart`，打开 `ibus-setup`，添加「Chinese → imecore Pinyin」。
+
+卸载：
+
+```bash
+./scripts/install-linux.sh --uninstall
+```
+
+用户词库会保留在 `$XDG_DATA_HOME/imecore/user.dict`，未设置时是 `~/.local/share/imecore/user.dict`。
+
+### 手动安装
+
+Ubuntu / Debian 先装依赖：
+
+```bash
+sudo apt-get install -y --no-install-recommends \
+  build-essential cmake pkg-config golang-go \
+  libibus-1.0-dev ibus \
+  libfcitx5core-dev extra-cmake-modules fcitx5
+```
+
+然后编译并安装：
+
+```bash
+make linux
+sudo make install
+sudo ldconfig
+```
+
+`PREFIX` 可以改安装前缀，默认 `/usr`。只编译某一套前端时用 `make fcitx5` 或 `make ibus`。
+
+安装后的主要路径：
+
+| 路径 | 作用 |
+|------|------|
+| `/usr/lib/*/libimecore.so` 或 `/usr/lib/libimecore.so` | 核心库 |
+| `/usr/share/imecore/` | 预编译词典 |
+| `/usr/lib/*/fcitx5/libimecore-fcitx5.so` | Fcitx5 插件 |
+| `/usr/share/fcitx5/addon/imecore.conf` | Fcitx5 插件描述 |
+| `/usr/share/fcitx5/inputmethod/imecore.conf` | Fcitx5 输入法描述 |
+| `/usr/libexec/ibus-engine-imecore` | IBus 引擎 |
+| `/usr/share/ibus/component/imecore.xml` | IBus 组件描述 |
+
+两套前端都会读取光标前文做重排和联想，并在上屏后给出下一词。词典目录按这个顺序查找：`IMECORE_DATA_DIR`、`/usr/share/imecore`、`/usr/local/share/imecore`、用户数据目录。用户词默认写到 `$XDG_DATA_HOME/imecore/user.dict`，未设置时用 `~/.local/share/imecore/user.dict`。`IMECORE_USER_DICT` 可以改这个路径。
+
+本地验证 IBus 会启动守护进程，并通过真实输入上下文输入 `nihao`、`zhongguo`、`beijingdaxue`：
 
 ```bash
 make test-ibus
 ```
-
-引擎进程读取 `IMECORE_DATA_DIR`，未设置时加载 `/usr/share/imecore`。组件文件是 `build/ibus/imecore.xml`，引擎名是 `imecore`。
 
 ## 重新编译词典
 

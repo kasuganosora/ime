@@ -24,10 +24,32 @@ CLI_BIN := $(BUILD_DIR)/imecore-cli
 C_TEST_BIN := $(BUILD_DIR)/smoke_test
 CPP_TEST_BIN := $(BUILD_DIR)/wrapper_test
 
-CC ?= gcc
-CXX ?= g++
+# GNU make sets CC=cc by default; only keep a caller override.
+ifeq ($(origin CC),default)
+    CC := gcc
+endif
+ifeq ($(origin CXX),default)
+    CXX := g++
+endif
+PREFIX ?= /usr
+MULTIARCH := $(shell dpkg-architecture -qDEB_HOST_MULTIARCH 2>/dev/null)
+ifeq ($(MULTIARCH),)
+    MULTIARCH := $(shell gcc -print-multiarch 2>/dev/null)
+endif
+ifeq ($(PREFIX),/usr)
+    ifneq ($(MULTIARCH),)
+        LIBDIR ?= $(PREFIX)/lib/$(MULTIARCH)
+    else
+        LIBDIR ?= $(PREFIX)/lib
+    endif
+else
+    LIBDIR ?= $(PREFIX)/lib
+endif
+LIBEXECDIR ?= $(PREFIX)/libexec
+DATADIR ?= $(PREFIX)/share
+DESTDIR ?=
 
-.PHONY: all shared static cli test test-go test-c test-cpp fcitx5 ibus linux test-ibus clean
+.PHONY: all shared static cli test test-go test-c test-cpp fcitx5 ibus linux test-ibus install uninstall clean
 
 all: shared cli
 
@@ -68,16 +90,44 @@ test: test-go test-c test-cpp cli
 	$(CLI_BIN) nihao zhongguo beijingdaxue rengongzhineng
 
 fcitx5: shared
-	cmake -S wrappers/linux -B $(BUILD_DIR)/fcitx5
+	cmake -S wrappers/linux -B $(BUILD_DIR)/fcitx5 \
+		-DCMAKE_CXX_COMPILER=$(CXX) \
+		-DCMAKE_INSTALL_PREFIX=$(PREFIX) \
+		-DIMECORE_INSTALL_LIBDIR=$(LIBDIR)
 	cmake --build $(BUILD_DIR)/fcitx5
 	@echo "Built $(BUILD_DIR)/fcitx5/libimecore-fcitx5.so"
 
 ibus: shared
-	cmake -S wrappers/ibus -B $(BUILD_DIR)/ibus
+	cmake -S wrappers/ibus -B $(BUILD_DIR)/ibus \
+		-DCMAKE_C_COMPILER=$(CC) \
+		-DCMAKE_INSTALL_PREFIX=$(PREFIX) \
+		-DIMECORE_INSTALL_LIBDIR=$(LIBDIR)
 	cmake --build $(BUILD_DIR)/ibus
 	@echo "Built $(BUILD_DIR)/ibus/ibus-engine-imecore"
 
 linux: fcitx5 ibus
+
+install:
+	@test -f "$(BUILD_DIR)/libimecore.so" || { echo "run make linux first" >&2; exit 1; }
+	@test -f "$(BUILD_DIR)/fcitx5/libimecore-fcitx5.so" || { echo "run make linux first" >&2; exit 1; }
+	@test -x "$(BUILD_DIR)/ibus/ibus-engine-imecore" || { echo "run make linux first" >&2; exit 1; }
+	install -d "$(DESTDIR)$(LIBDIR)" "$(DESTDIR)$(DATADIR)/imecore"
+	install -m 755 "$(BUILD_DIR)/libimecore.so" "$(DESTDIR)$(LIBDIR)/libimecore.so"
+	install -m 644 dicts/imecore_dict.bin dicts/imecore_bigram.bin dicts/imecore_rerank.bin \
+		dicts/imecore_assoc.bin dicts/imecore_assoc_rank.bin "$(DESTDIR)$(DATADIR)/imecore/"
+	DESTDIR="$(DESTDIR)" cmake --install "$(BUILD_DIR)/fcitx5" --prefix "$(PREFIX)"
+	DESTDIR="$(DESTDIR)" cmake --install "$(BUILD_DIR)/ibus" --prefix "$(PREFIX)"
+	@echo "Installed imecore Fcitx5 addon and IBus engine under $(DESTDIR)$(PREFIX)"
+
+uninstall:
+	rm -f "$(DESTDIR)$(LIBDIR)/libimecore.so" "$(DESTDIR)$(PREFIX)/lib/libimecore.so"
+	rm -f "$(DESTDIR)$(LIBDIR)/fcitx5/libimecore-fcitx5.so"
+	rm -f "$(DESTDIR)$(DATADIR)/fcitx5/addon/imecore.conf"
+	rm -f "$(DESTDIR)$(DATADIR)/fcitx5/inputmethod/imecore.conf"
+	rm -f "$(DESTDIR)$(LIBEXECDIR)/ibus-engine-imecore"
+	rm -f "$(DESTDIR)$(DATADIR)/ibus/component/imecore.xml"
+	rm -rf "$(DESTDIR)$(DATADIR)/imecore"
+	@echo "Removed imecore Fcitx5 addon and IBus engine from $(DESTDIR)$(PREFIX)"
 
 test-ibus: ibus
 	wrappers/ibus/verify_ibus.sh

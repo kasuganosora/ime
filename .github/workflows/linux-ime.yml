@@ -40,3 +40,17 @@ jobs:
           test -f build/fcitx5/imecore.conf
           test -x build/ibus/ibus-engine-imecore
           test -f build/ibus/imecore.xml
+
+      - name: Check Linux IME install layout
+        run: |
+          stage="$PWD/build/stage"
+          make install DESTDIR="$stage" PREFIX=/usr
+          test -f "$stage/usr/share/imecore/imecore_dict.bin"
+          test -f "$stage/usr/lib/x86_64-linux-gnu/libimecore.so"
+          test -f "$stage/usr/lib/x86_64-linux-gnu/fcitx5/libimecore-fcitx5.so"
+          test -f "$stage/usr/share/fcitx5/addon/imecore.conf"
+          test -f "$stage/usr/share/fcitx5/inputmethod/imecore.conf"
+          test -x "$stage/usr/libexec/ibus-engine-imecore"
+          test -f "$stage/usr/share/ibus/component/imecore.xml"
+          grep -F '/usr/libexec/ibus-engine-imecore' "$stage/usr/share/ibus/component/imecore.xml"
+          ! grep -F "$PWD/build" "$stage/usr/share/ibus/component/imecore.xml"

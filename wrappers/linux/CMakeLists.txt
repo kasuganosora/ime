@@ -11,6 +11,7 @@ set(IMECORE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../..")
 set(IMECORE_INCLUDE_DIR "${IMECORE_ROOT}/include")
 set(IMECORE_CPP_DIR "${IMECORE_ROOT}/wrappers/cpp")
 set(IMECORE_LIB_DIR "${IMECORE_ROOT}/build" CACHE PATH "Directory containing libimecore.so")
+set(IMECORE_INSTALL_LIBDIR "${CMAKE_INSTALL_FULL_LIBDIR}" CACHE PATH "Directory for the installed libimecore.so")
 set(IMECORE_VERSION "1.0.0")
 
 if(DEFINED FCITX_INSTALL_ADDONDIR)
@@ -32,7 +33,8 @@ target_link_libraries(imecore-fcitx5 PRIVATE Fcitx5::Core "${IMECORE_LIBRARY}")
 set_target_properties(imecore-fcitx5 PROPERTIES
     OUTPUT_NAME "imecore-fcitx5"
     BUILD_RPATH "${IMECORE_LIB_DIR}"
-    INSTALL_RPATH "${IMECORE_LIB_DIR}")
+    INSTALL_RPATH "${IMECORE_INSTALL_LIBDIR}"
+    INSTALL_RPATH_USE_LINK_PATH FALSE)
 
 configure_file(imecore-addon.conf.in imecore-addon.conf @ONLY)
 configure_file(imecore.conf.in imecore.conf @ONLY)

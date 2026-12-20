@@ -10,6 +10,7 @@
 #include <fcitx-utils/key.h>
 
 #include <cstdlib>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -20,9 +21,34 @@ namespace fcitx {
 
 namespace {
 
-std::string env_or_default(const char *name, const char *fallback) {
-    const char *v = std::getenv(name);
-    return (v != nullptr && *v != '\0') ? std::string(v) : std::string(fallback);
+bool data_dir_ready(const std::string &dir) {
+    std::error_code ec;
+    return std::filesystem::is_regular_file(std::filesystem::path(dir) / "imecore_dict.bin", ec);
+}
+
+std::string default_data_dir() {
+    if (const char *override = std::getenv("IMECORE_DATA_DIR");
+        override != nullptr && *override != '\0') {
+        return override;
+    }
+    const char *candidates[] = {"/usr/share/imecore", "/usr/local/share/imecore"};
+    for (const char *dir : candidates) {
+        if (data_dir_ready(dir)) {
+            return dir;
+        }
+    }
+    if (const char *xdg = std::getenv("XDG_DATA_HOME"); xdg != nullptr && *xdg != '\0') {
+        std::string dir = std::string(xdg) + "/imecore";
+        if (data_dir_ready(dir)) {
+            return dir;
+        }
+    } else if (const char *home = std::getenv("HOME"); home != nullptr && *home != '\0') {
+        std::string dir = std::string(home) + "/.local/share/imecore";
+        if (data_dir_ready(dir)) {
+            return dir;
+        }
+    }
+    return "/usr/share/imecore";
 }
 
 std::string default_user_dict_path() {
@@ -91,7 +117,7 @@ public:
         : instance_(instance),
           engine_(imecore::Config::defaults()),
           factory_([this](InputContext &) { return new ImeCoreState(engine_); }) {
-        const std::string dataDir = env_or_default("IMECORE_DATA_DIR", "/usr/share/imecore");
+        const std::string dataDir = default_data_dir();
         userDictPath_ = default_user_dict_path();
         engine_.load_data_dir(dataDir);
         if (!userDictPath_.empty()) {

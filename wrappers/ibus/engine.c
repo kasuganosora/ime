@@ -26,9 +26,44 @@ G_DEFINE_TYPE(IBusImecoreEngine, ibus_imecore_engine, IBUS_TYPE_ENGINE)
 static ime_engine_t g_engine = IME_INVALID_HANDLE;
 static gchar *g_user_dict = NULL;
 
-static const gchar *env_or(const gchar *name, const gchar *fallback) {
-    const gchar *value = g_getenv(name);
-    return (value != NULL && value[0] != '\0') ? value : fallback;
+static gboolean data_dir_ready(const gchar *dir) {
+    if (dir == NULL || dir[0] == '\0') {
+        return FALSE;
+    }
+    gchar *dict = g_build_filename(dir, "imecore_dict.bin", NULL);
+    gboolean ready = g_file_test(dict, G_FILE_TEST_IS_REGULAR);
+    g_free(dict);
+    return ready;
+}
+
+static gchar *default_data_dir(void) {
+    const gchar *override = g_getenv("IMECORE_DATA_DIR");
+    if (override != NULL && override[0] != '\0') {
+        return g_strdup(override);
+    }
+
+    const gchar *system_dirs[] = {"/usr/share/imecore", "/usr/local/share/imecore", NULL};
+    for (int i = 0; system_dirs[i] != NULL; i++) {
+        if (data_dir_ready(system_dirs[i])) {
+            return g_strdup(system_dirs[i]);
+        }
+    }
+
+    const gchar *xdg = g_getenv("XDG_DATA_HOME");
+    gchar *user_dir = NULL;
+    if (xdg != NULL && xdg[0] != '\0') {
+        user_dir = g_build_filename(xdg, "imecore", NULL);
+    } else {
+        const gchar *home = g_get_home_dir();
+        if (home != NULL && home[0] != '\0') {
+            user_dir = g_build_filename(home, ".local", "share", "imecore", NULL);
+        }
+    }
+    if (user_dir != NULL && data_dir_ready(user_dir)) {
+        return user_dir;
+    }
+    g_free(user_dir);
+    return g_strdup("/usr/share/imecore");
 }
 
 static gchar *default_user_dict_path(void) {
@@ -63,16 +98,18 @@ gboolean ibus_imecore_engine_setup(void) {
         return FALSE;
     }
 
-    const gchar *data_dir = env_or("IMECORE_DATA_DIR", "/usr/share/imecore");
+    gchar *data_dir = default_data_dir();
     int32_t count = 0;
     if (ime_engine_load_data_dir(g_engine, data_dir, &count) != IME_OK || count <= 0) {
         gchar buf[256] = {0};
         ime_last_error(buf, sizeof(buf));
         g_printerr("imecore: failed to load data dir %s: %s\n", data_dir, buf);
+        g_free(data_dir);
         ime_engine_free(g_engine);
         g_engine = IME_INVALID_HANDLE;
         return FALSE;
     }
+    g_free(data_dir);
 
     g_user_dict = default_user_dict_path();
     if (g_user_dict != NULL) {

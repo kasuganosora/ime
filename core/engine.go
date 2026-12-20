@@ -341,7 +341,6 @@ func (e *Engine) associateWithContextLocked(prev2, prevWord string) []Candidate 
 		limit = 20
 	}
 	tryWords := assocLookupKeys(prevWord)
-	seen := make(map[string]bool)
 	type scored struct {
 		cand Candidate
 		cost float64
@@ -352,6 +351,11 @@ func (e *Engine) associateWithContextLocked(prev2, prevWord string) []Candidate 
 		if word == "" {
 			return
 		}
+		// Only boost attested continuations. A few previous selections can
+		// break close ties, but cannot bridge the table/fallback score gap.
+		if count := e.user.WordCount(word); count > 0 {
+			score += 100 * float64(min(count, 4))
+		}
 		if i, ok := index[word]; ok {
 			if score > ranked[i].cand.Score {
 				ranked[i].cand.Score = score
@@ -359,7 +363,6 @@ func (e *Engine) associateWithContextLocked(prev2, prevWord string) []Candidate 
 			}
 			return
 		}
-		seen[word] = true
 		index[word] = len(ranked)
 		ranked = append(ranked, scored{
 			cand: Candidate{

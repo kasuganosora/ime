@@ -87,3 +87,26 @@ func TestAssociateWithoutHostContextUnchangedByEmptySetContext(t *testing.T) {
 		t.Fatal("Associate(今天) returned no candidates")
 	}
 }
+
+func TestFocusRestoresAssociationAndBoundariesClearIt(t *testing.T) {
+	s := loadDictsEngine(t).NewSession()
+	const text = "今天天气很好"
+	for i := 0; i < 2; i++ {
+		s.SetContext("editor", text)
+		if st := s.State(); !st.Associating || len(st.Candidates) == 0 {
+			t.Fatalf("focus %d: no association for %q", i, text)
+		}
+		s.Reset()
+	}
+	for _, boundary := range []string{"", "。", "，", " ", "\n", "！"} {
+		s.SetContext("editor", text)
+		after := text + boundary
+		if boundary == "" {
+			after = ""
+		}
+		s.SetContext("editor", after)
+		if st := s.State(); st.Composing || len(st.Candidates) != 0 {
+			t.Errorf("stale candidates after %q: %+v", after, st)
+		}
+	}
+}

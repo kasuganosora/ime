@@ -165,3 +165,22 @@ func TestAssociateIndependentEval(t *testing.T) {
 		t.Fatalf("association top-8 hit %d/%d, want >= 80%%", hit5, len(items))
 	}
 }
+
+func TestAssociationLearnsWithinAttestedCandidates(t *testing.T) {
+	base := loadDictsEngine(t)
+	// Share the immutable dictionary but keep the feedback local to this test.
+	e := NewEngine(DefaultConfig())
+	e.dict, e.assoc = base.dict, base.assoc
+	before := e.Associate("天气")
+	if candidateRank(before, "变化") < 2 {
+		t.Fatalf("expected 变化 below the first suggestion: %v", assocWords(before, 5))
+	}
+	for i := 0; i < 10; i++ {
+		e.LearnPinyin("变化", "bian hua")
+		e.LearnPinyin("自定义测试短语", "zi ding yi ce shi duan yu")
+	}
+	after := e.Associate("天气")
+	if after[0].Word != "变化" || candidateRank(after, "自定义测试短语") != 0 {
+		t.Fatalf("unexpected personalized results: %v", assocWords(after, 5))
+	}
+}

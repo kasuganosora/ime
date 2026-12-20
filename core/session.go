@@ -14,6 +14,7 @@ package imecore
 import (
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 type committedPart struct {
@@ -141,6 +142,9 @@ func (s *Session) Reset() {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Focus can return to the very same app and text. Forget the previous
+	// context so the next SetContext can rebuild the idle candidates.
+	s.appID, s.preceding = "", ""
 	s.rawKeys = ""
 	s.committed = nil
 	s.cands = nil
@@ -334,7 +338,11 @@ func (s *Session) SetContext(appID, precedingText string) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	precedingText = strings.TrimSpace(precedingText)
+	// A separator or an empty field ends the active clause. Never reuse
+	// the tail from a different position in the document.
+	if last, _ := utf8.DecodeLastRuneInString(precedingText); isContextBreak(last) {
+		precedingText = ""
+	}
 	// Wrappers re-inject host context on every key. An unchanged context must
 	// keep the current candidate page so paging and later-page selection work.
 	if s.appID == appID && s.preceding == precedingText {
@@ -351,10 +359,8 @@ func (s *Session) SetContext(appID, precedingText string) {
 	if s.assocQuiet {
 		return
 	}
-	if s.associating || s.preceding != "" {
-		s.assocPrev2, s.assocPrev = s.assocContextLocked()
-		s.refreshAssocLocked()
-	}
+	s.assocPrev2, s.assocPrev = s.engine.ContextWords(s.preceding)
+	s.refreshAssocLocked()
 }
 
 // AllCandidates 返回当前会话全部候选的副本。
@@ -438,24 +444,6 @@ func (s *Session) convertContextLocked() string {
 		return s.preceding + s.committedPrefixLocked()
 	}
 	return s.preceding
-}
-
-func (s *Session) assocContextLocked() (prev2, prev1 string) {
-	if len(s.committed) > 0 {
-		prev1 = s.committed[len(s.committed)-1].word
-		if len(s.committed) >= 2 {
-			prev2 = s.committed[len(s.committed)-2].word
-			return prev2, prev1
-		}
-		if s.engine != nil {
-			prev2, _ = s.engine.ContextWords(s.preceding)
-		}
-		return prev2, prev1
-	}
-	if s.engine != nil && s.preceding != "" {
-		return s.engine.ContextWords(s.preceding)
-	}
-	return s.assocPrev2, s.assocPrev
 }
 
 func (s *Session) committedPrefixLocked() string {

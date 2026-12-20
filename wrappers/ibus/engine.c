@@ -179,7 +179,7 @@ static void hide_ui(IBusEngine *engine) {
 
 static void update_ui(IBusImecoreEngine *engine) {
     IBusEngine *ibus = IBUS_ENGINE(engine);
-    if (engine->session == IME_INVALID_HANDLE || direct_input(engine)) {
+    if (engine->session == IME_INVALID_HANDLE || !text_input_focused(engine) || direct_input(engine)) {
         hide_ui(ibus);
         return;
     }
@@ -450,13 +450,16 @@ static void ibus_imecore_engine_set_surrounding_text(IBusEngine *ibus,
                                                     guint anchor_pos) {
     (void)anchor_pos;
     IBusImecoreEngine *engine = (IBusImecoreEngine *)ibus;
-    take_surrounding(engine, text, cursor_index);
     if (direct_input(engine)) {
+        g_clear_pointer(&engine->preceding, g_free);
         enter_direct(engine);
         return;
     }
-    refresh_context(engine);
-    update_ui(engine);
+    take_surrounding(engine, text, cursor_index);
+    if (text_input_focused(engine)) {
+        refresh_context(engine);
+        update_ui(engine);
+    }
 }
 
 static void ibus_imecore_engine_set_content_type(IBusEngine *ibus,
@@ -466,6 +469,7 @@ static void ibus_imecore_engine_set_content_type(IBusEngine *ibus,
     engine->purpose = purpose;
     engine->hints = hints;
     if (direct_input(engine)) {
+        g_clear_pointer(&engine->preceding, g_free);
         enter_direct(engine);
         return;
     }

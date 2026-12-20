@@ -41,5 +41,5 @@ done
 # Start the engine ourselves and wait for it to own the component name.
 build/ibus/ibus-engine-imecore --ibus &
 engine=$!
-"$1" wrappers/ibus/verify_ibus.py --wait-for-owner
+"$1" wrappers/ibus/verify_ibus.py --wait-for-owner --test-preferences
 SESSION

@@ -16,7 +16,10 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version-file: cmd/sora-preferences/go.mod
+          cache-dependency-path: |
+            go.sum
+            cmd/sora-preferences/go.sum
 
       - name: Install Linux IME build dependencies
         run: |
@@ -39,6 +42,7 @@ jobs:
           test -f build/fcitx5/imecore-addon.conf
           test -f build/fcitx5/imecore.conf
           grep -F 'Name=Sora' build/fcitx5/imecore.conf
+          test -x build/sora-preferences
           test -x build/ibus/ibus-engine-imecore
           test -f build/ibus/imecore.xml
           grep -F '<longname>Sora</longname>' build/ibus/imecore.xml
@@ -54,6 +58,9 @@ jobs:
           test -f "$stage/usr/share/fcitx5/addon/imecore.conf"
           test -f "$stage/usr/share/fcitx5/inputmethod/sora.conf"
           grep -F 'Name=Sora' "$stage/usr/share/fcitx5/inputmethod/sora.conf"
+          test -x "$stage/usr/bin/sora-preferences"
+          test -f "$stage/usr/share/applications/ibus-setup-sora.desktop"
+          grep -F '<setup>/usr/bin/sora-preferences</setup>' "$stage/usr/share/ibus/component/sora.xml"
           test -x "$stage/usr/libexec/ibus-engine-imecore"
           test -f "$stage/usr/share/ibus/component/sora.xml"
           grep -F '<longname>Sora</longname>' "$stage/usr/share/ibus/component/sora.xml"

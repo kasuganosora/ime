@@ -11,6 +11,7 @@
     <engines>
         <engine>
             <name>sora</name>
+            <setup>@PREFERENCES_EXEC@</setup>
             <language>zh_CN</language>
             <license>GPL-3.0</license>
             <author>Sora</author>

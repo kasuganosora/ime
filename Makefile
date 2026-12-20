@@ -49,7 +49,7 @@ LIBEXECDIR ?= $(PREFIX)/libexec
 DATADIR ?= $(PREFIX)/share
 DESTDIR ?=
 
-.PHONY: all shared static cli test test-go test-c test-cpp fcitx5 ibus linux test-ibus install uninstall clean
+.PHONY: all shared static cli preferences test test-go test-c test-cpp fcitx5 ibus linux test-ibus install uninstall clean
 
 all: shared cli
 
@@ -72,7 +72,13 @@ cli: $(BUILD_DIR)
 	go build -o $(CLI_BIN) ./cmd/imecore-cli
 	@echo "Built $(CLI_BIN)"
 
+preferences: $(BUILD_DIR)
+	cd cmd/sora-preferences && go build -o "$(abspath $(BUILD_DIR))/sora-preferences" .
+
 test-go:
+ifeq ($(UNAME_S),Linux)
+	cd cmd/sora-preferences && go test ./...
+endif
 	go vet ./core/... ./cmd/... ./capi/...
 	go test -race -count=1 ./core/...
 
@@ -97,7 +103,7 @@ fcitx5: shared
 	cmake --build $(BUILD_DIR)/fcitx5
 	@echo "Built $(BUILD_DIR)/fcitx5/libimecore-fcitx5.so"
 
-ibus: shared
+ibus: shared preferences
 	cmake -S wrappers/ibus -B $(BUILD_DIR)/ibus \
 		-DCMAKE_C_COMPILER=$(CC) \
 		-DCMAKE_INSTALL_PREFIX=$(PREFIX) \
@@ -111,6 +117,9 @@ install:
 	@test -f "$(BUILD_DIR)/libimecore.so" || { echo "run make linux first" >&2; exit 1; }
 	@test -f "$(BUILD_DIR)/fcitx5/libimecore-fcitx5.so" || { echo "run make linux first" >&2; exit 1; }
 	@test -x "$(BUILD_DIR)/ibus/ibus-engine-imecore" || { echo "run make linux first" >&2; exit 1; }
+	@test -x "$(BUILD_DIR)/sora-preferences" || { echo "run make linux first" >&2; exit 1; }
+	install -Dm755 "$(BUILD_DIR)/sora-preferences" "$(DESTDIR)$(PREFIX)/bin/sora-preferences"
+	install -Dm644 cmd/sora-preferences/ibus-setup-sora.desktop "$(DESTDIR)$(DATADIR)/applications/ibus-setup-sora.desktop"
 	install -d "$(DESTDIR)$(LIBDIR)" "$(DESTDIR)$(DATADIR)/imecore"
 	install -m 755 "$(BUILD_DIR)/libimecore.so" "$(DESTDIR)$(LIBDIR)/libimecore.so"
 	install -m 644 dicts/imecore_dict.bin dicts/imecore_bigram.bin dicts/imecore_rerank.bin \
@@ -122,6 +131,7 @@ install:
 	@echo "Installed Sora Fcitx5 addon and IBus engine under $(DESTDIR)$(PREFIX)"
 
 uninstall:
+	rm -f "$(DESTDIR)$(PREFIX)/bin/sora-preferences" "$(DESTDIR)$(DATADIR)/applications/ibus-setup-sora.desktop"
 	rm -f "$(DESTDIR)$(LIBDIR)/libimecore.so" "$(DESTDIR)$(PREFIX)/lib/libimecore.so"
 	rm -f "$(DESTDIR)$(LIBDIR)/fcitx5/libimecore-fcitx5.so"
 	rm -f "$(DESTDIR)$(DATADIR)/fcitx5/addon/imecore.conf"

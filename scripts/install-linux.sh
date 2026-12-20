@@ -67,6 +67,7 @@ install_deps() {
       cmake \
       pkg-config \
       golang-go \
+      libx11-6 xwayland libvulkan1 mesa-vulkan-drivers libfreetype6 fonts-noto-cjk \
       libibus-1.0-dev \
       ibus \
       libfcitx5core-dev \
@@ -82,6 +83,7 @@ install_deps() {
       cmake \
       pkgconf-pkg-config \
       golang \
+      libX11 xorg-x11-server-Xwayland vulkan-loader mesa-vulkan-drivers freetype google-noto-sans-cjk-fonts \
       ibus \
       ibus-devel \
       fcitx5 \
@@ -95,6 +97,7 @@ install_deps() {
       cmake \
       pkgconf \
       go \
+      libx11 xorg-xwayland vulkan-icd-loader vulkan-swrast freetype2 noto-fonts-cjk \
       ibus \
       fcitx5
     return
@@ -194,6 +197,7 @@ Enable IBus:
   2. Open ibus-setup and add Sora.
   3. Switch to Sora, then type pinyin such as nihao.
 
+Preferences: ${PREFIX}/bin/sora-preferences
 Dictionaries: ${PREFIX}/share/imecore
 User dictionary: \$XDG_DATA_HOME/imecore/user.dict or ~/.local/share/imecore/user.dict
 EOF

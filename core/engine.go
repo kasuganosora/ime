@@ -16,13 +16,15 @@ const Version = "1.0.0"
 
 // Config 控制引擎运行参数。
 type Config struct {
-	EnableFuzzy          bool // 是否开启模糊音与固定音素纠错（默认 true）
-	EnableTypoCorrection bool // 是否开启键盘错键纠错（默认 true，独立于模糊音）
-	PreferCorrection     bool // 是否允许有证据的整句纠错胜过有效的原样首选（默认 false）
-	EnableRerank         bool // 已加载 MLP 模型时是否启用层内重排（默认 true）
-	EnableAssoc          bool // 上屏后是否给出下一词联想（默认 true）
-	MaxCandidates        int  // 单次转换最多返回候选数（默认 20）
-	PageSize             int  // 会话默认每页候选数（默认 9）
+	DisableAbbreviations   bool
+	DisablePersonalization bool
+	EnableFuzzy            bool // 是否开启模糊音与固定音素纠错（默认 true）
+	EnableTypoCorrection   bool // 是否开启键盘错键纠错（默认 true，独立于模糊音）
+	PreferCorrection       bool // 是否允许有证据的整句纠错胜过有效的原样首选（默认 false）
+	EnableRerank           bool // 已加载 MLP 模型时是否启用层内重排（默认 true）
+	EnableAssoc            bool // 上屏后是否给出下一词联想（默认 true）
+	MaxCandidates          int  // 单次转换最多返回候选数（默认 20）
+	PageSize               int  // 会话默认每页候选数（默认 9）
 }
 
 // DefaultConfig 返回推荐默认配置。
@@ -294,10 +296,14 @@ func (e *Engine) Convert(keys string) []Candidate {
 func (e *Engine) ConvertWithContext(keys, prevWord string) []Candidate {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
+	user := e.user
+	if e.cfg.DisablePersonalization {
+		user = nil
+	}
 	prev1, contextLen := resolveConvertContext(e.dict, prevWord)
 	if prev1 == "" {
-		out := convertInternal(keys, "", 0, e.dict, e.user, e.mlp, e.cfg)
-		return e.user.personalize(keys, "", out, e.cfg.MaxCandidates)
+		out := convertInternal(keys, "", 0, e.dict, user, e.mlp, e.cfg)
+		return e.user.personalize(keys, "", out, e.cfg)
 	}
 	maxOut := e.cfg.MaxCandidates
 	if maxOut <= 0 {
@@ -310,14 +316,14 @@ func (e *Engine) ConvertWithContext(keys, prevWord string) []Candidate {
 	if isSingleSyllableInput(normalizeKeys(keys), e.cfg) {
 		poolCfg.MaxCandidates = 100
 	}
-	base := convertInternal(keys, "", 0, e.dict, e.user, e.mlp, poolCfg)
-	ctx := convertInternal(keys, prev1, contextLen, e.dict, e.user, e.mlp, poolCfg)
+	base := convertInternal(keys, "", 0, e.dict, user, e.mlp, poolCfg)
+	ctx := convertInternal(keys, prev1, contextLen, e.dict, user, e.mlp, poolCfg)
 	out := stabilizeContextCandidates(base, ctx, prev1, e.dict)
 	if len(out) > maxOut {
 		out = out[:maxOut]
 	}
 	finalizePresentationScores(out)
-	return e.user.personalize(keys, prev1, out, maxOut)
+	return e.user.personalize(keys, prev1, out, e.cfg)
 }
 
 // Associate 根据前词返回系统词典与用户选词记录中的下一词候选。
@@ -335,6 +341,10 @@ func (e *Engine) AssociateWithContext(prev2, prevWord string) []Candidate {
 func (e *Engine) associateWithContextLocked(prev2, prevWord string) []Candidate {
 	if e == nil || !e.cfg.EnableAssoc || prevWord == "" || e.dict == nil {
 		return nil
+	}
+	user := e.user
+	if e.cfg.DisablePersonalization {
+		user = nil
 	}
 	bg := e.dict.bigram
 	limit := e.cfg.MaxCandidates
@@ -354,7 +364,7 @@ func (e *Engine) associateWithContextLocked(prev2, prevWord string) []Candidate 
 		}
 		// Only boost attested continuations. A few previous selections can
 		// break close ties, but cannot bridge the table/fallback score gap.
-		if count := e.user.effectiveCount(word); count > 0 {
+		if count := user.effectiveCount(word); count > 0 {
 			score += 100 * float64(min(count, 4))
 		}
 		if i, ok := index[word]; ok {
@@ -474,7 +484,7 @@ func (e *Engine) associateWithContextLocked(prev2, prevWord string) []Candidate 
 			break
 		}
 	}
-	for _, ent := range e.user.continuations(prevWord) {
+	for _, ent := range user.continuations(prevWord) {
 		add(ent.Word, ent, ent.Score)
 	}
 	if len(ranked) == 0 {
@@ -678,7 +688,7 @@ func ConvertWithMLP(keys string, dict *Dict, user *UserDict, mlp *RerankMLP) []C
 	}
 	cfg := DefaultConfig()
 	out := convertInternal(keys, "", 0, dict, user, mlp, cfg)
-	return user.personalize(keys, "", out, cfg.MaxCandidates)
+	return user.personalize(keys, "", out, cfg)
 }
 
 func convertInternal(keys, prevWord string, contextLen int, dict *Dict, user *UserDict, mlp *RerankMLP, cfg Config) []Candidate {
@@ -723,6 +733,9 @@ func convertDecodedRaw(keys, prevWord string, contextLen int, dict *Dict, user *
 	}
 	segmentations := SegmentSyllables(syls, cfg.EnableFuzzy)
 	if len(segmentations) == 0 {
+		if cfg.DisableAbbreviations {
+			return nil
+		}
 		return convertAbbreviations(syls, dict, user, cfg)
 	}
 

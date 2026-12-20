@@ -4,7 +4,7 @@ import "strings"
 
 // Reconcile exact personal choices after decoding, context stabilization and
 // MLP truncation. An explicit syllable boundary must still match the reading.
-func (u *UserDict) personalize(keys, prev string, out []Candidate, limit int) []Candidate {
+func (u *UserDict) personalize(keys, prev string, out []Candidate, cfg Config) []Candidate {
 	if u == nil || keys == "" {
 		return out
 	}
@@ -19,6 +19,9 @@ func (u *UserDict) personalize(keys, prev string, out []Candidate, limit int) []
 		return out
 	}
 	best := entries[0]
+	if cfg.DisablePersonalization && best.Score < pinScore {
+		return out
+	}
 	if prev != "" && best.Score < pinScore {
 		u.mu.RLock()
 		if b := u.byContext[prev]; b != nil {
@@ -46,7 +49,7 @@ func (u *UserDict) personalize(keys, prev string, out []Candidate, limit int) []
 			break
 		}
 	}
-	if len(out) < limit {
+	if len(out) < cfg.MaxCandidates {
 		out = append(out, Candidate{})
 	}
 	copy(out[1:], out)

@@ -22,8 +22,11 @@ cd ime
 sudo apt-get install -y --no-install-recommends \
   build-essential cmake pkg-config golang-go \
   libibus-1.0-dev ibus \
+  libx11-6 xwayland libvulkan1 mesa-vulkan-drivers libfreetype6 fonts-noto-cjk \
   libfcitx5core-dev extra-cmake-modules fcitx5
 ```
+
+核心库使用 Go 1.21 或更高版本。首选项窗口使用独立的 Go 模块，需要 Go 1.25 或更高版本。Go 1.21 起，默认的 `GOTOOLCHAIN=auto` 可在首次构建时下载所需工具链。窗口使用 X11 或 XWayland 和 Vulkan，也可使用 Mesa 软件渲染。
 
 然后编译并安装：
 
@@ -41,6 +44,17 @@ sudo ldconfig
 2. IBus：执行 `ibus restart`，打开 `ibus-setup`，添加 **Sora**。
 
 切换到 Sora 后，直接输入拼音即可，例如 `nihao`，再按空格上屏「你好」。也可以用简拼或简拼加全拼混输：`bjdx` 上屏「北京大学」，`wcnm` 上屏「我操你妈」或「我草泥马」，`srf`、`sruf`、`shrfa` 都可以上屏「输入法」，`zhly` 或 `zly` 可以上屏「张靓颖」。如果按键出错，例如把 `shenzhenshi` 打成 `shenzhendi`，或把 `shenme` 打成 `shenem`、把 `diannao` 打成 `dianao`，按原样读音的候选仍排在前面，纠正后的「深圳市」「什么」「电脑」会出现在后续候选里。
+
+## 首选项
+
+在 Ubuntu 上打开 `ibus-setup`，在「输入法」中选中 Sora 后点击「首选项」。也可以从应用列表打开 **Sora 首选项**，或运行 `sora-preferences`。在源码目录可以用 `make preferences && ./build/sora-preferences` 单独运行窗口。
+
+- 「常规」可选初始中英文、全半角、标点、简繁体、候选排列方向和拼音标注。默认每页 9 个候选，可调为 1 到 9 个。实际方向取决于桌面候选面板是否支持。
+- 「拼音模式」和「模糊音」可分别调整简拼、键盘纠错和近音匹配。「词典」控制智能排序与下一词联想，也可以选择在同类候选中优先显示匹配拼音较长的词。
+- 「用户数据」可暂停学习、分段组词或前后词搭配记录。「常规」中的动态排序控制是否使用学习记录，关闭后仍保留手动置顶。
+- 「快捷键」可单独开关 Shift 和 Ctrl+空格。系统或应用占用的快捷键可能不会传给输入法。
+
+点击「保存」后，回到输入框即可应用。IBus 和 Fcitx5 共用 `${XDG_CONFIG_HOME:-~/.config}/imecore/preferences.json`。点击「恢复默认」后需要保存，已有用户词库会保留。繁体模式只转换显示和上屏文字，简繁体共享学习记录。
 
 ## 纠错行为
 

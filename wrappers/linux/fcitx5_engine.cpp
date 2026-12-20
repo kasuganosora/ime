@@ -153,6 +153,13 @@ public:
     void activate(const InputMethodEntry &, InputContextEvent &event) override {
         auto *ic = event.inputContext();
         auto *state = ic->propertyFor(&factory_);
+        ime_desktop_options_t next{};
+        if (ime_session_load_preferences(state->session().handle(), &next) == IME_OK) {
+            if (next.english != options_.english || (!next.shift_switch && !next.ctrl_space_switch)) {
+                direct_ = next.english;
+            }
+            options_ = next;
+        }
         if (!text_input_focused(ic) || directInput(ic)) {
             state->session().reset();
             updateUI(ic);
@@ -212,7 +219,8 @@ public:
             }
             return;
         }
-        if ((tap && !ctrl) || key.check(FcitxKey_space, KeyState::Ctrl)) {
+        if ((options_.shift_switch && tap && !ctrl) ||
+            (options_.ctrl_space_switch && key.check(FcitxKey_space, KeyState::Ctrl))) {
             if (!direct_) {
                 auto raw = sess.commit_raw();
                 if (!raw.empty()) {
@@ -270,11 +278,14 @@ private:
             }
             auto candList = std::make_unique<CommonCandidateList>();
             candList->setPageSize(st.page_size);
-            candList->setLayoutHint(CandidateLayoutHint::Horizontal);
+            candList->setLayoutHint(options_.vertical ? CandidateLayoutHint::Vertical : CandidateLayoutHint::Horizontal);
             for (std::size_t i = 0; i < st.candidates.size(); ++i) {
                 const bool pinned = !st.associating && ime_session_candidate_pinned(session.handle(), i);
-                candList->append<ImeCoreCandidateWord>(
-                    this, static_cast<int32_t>(i), Text(st.candidates[i].word + (pinned ? " ★" : "")));
+                auto label = st.candidates[i].word + (pinned ? " ★" : "");
+                if (options_.show_pinyin && !st.candidates[i].pinyin.empty()) {
+                    label += "  " + st.candidates[i].pinyin;
+                }
+                candList->append<ImeCoreCandidateWord>(this, static_cast<int32_t>(i), Text(label));
             }
             if (!st.candidates.empty()) {
                 candList->setGlobalCursorIndex(st.highlighted);
@@ -288,6 +299,7 @@ private:
     Instance *instance_;
     imecore::Engine engine_;
     FactoryFor<ImeCoreState> factory_;
+    ime_desktop_options_t options_{0, 0, 0, 1, 1};
     bool direct_ = false;
 };
 

@@ -39,6 +39,7 @@ G_DEFINE_TYPE(IBusImecoreEngine, ibus_imecore_engine, IBUS_TYPE_ENGINE)
 
 static ime_engine_t g_engine = IME_INVALID_HANDLE;
 static gboolean g_direct = FALSE;
+static ime_desktop_options_t options = {0, 0, 0, 1, 1};
 
 static gboolean data_dir_ready(const gchar *dir) {
     if (dir == NULL || dir[0] == '\0') {
@@ -217,11 +218,14 @@ static void update_ui(IBusImecoreEngine *engine) {
         page_size = 16;
     }
     IBusLookupTable *table = ibus_lookup_table_new(page_size, highlighted, TRUE, FALSE);
-    ibus_lookup_table_set_orientation(table, IBUS_ORIENTATION_HORIZONTAL);
+    ibus_lookup_table_set_orientation(table, options.vertical ? IBUS_ORIENTATION_VERTICAL : IBUS_ORIENTATION_HORIZONTAL);
     for (size_t i = 0; i < st.candidate_count; i++) {
         const gchar *word = st.candidates[i].word != NULL ? st.candidates[i].word : "";
         gboolean pinned = !st.associating && ime_session_candidate_pinned(engine->session, (int32_t)i);
-        IBusText *label = pinned ? ibus_text_new_from_printf("%s ★", word) : ibus_text_new_from_string(word);
+        const gchar *pinyin = st.candidates[i].pinyin;
+        gboolean annotate = options.show_pinyin && pinyin && *pinyin;
+        IBusText *label = ibus_text_new_from_printf("%s%s%s%s", word, pinned ? " ★" : "",
+                                                  annotate ? "  " : "", annotate ? pinyin : "");
         ibus_lookup_table_append_candidate(table, label);
     }
     ibus_engine_update_lookup_table(ibus, table, st.candidate_count > 0);
@@ -329,7 +333,8 @@ static gboolean ibus_imecore_engine_process_key_event(IBusEngine *ibus,
         }
         return FALSE;
     }
-    if ((tap && !ctrl) || (keyval == IBUS_KEY_space && ctrl && !shift)) {
+    if ((options.shift_switch && tap && !ctrl) ||
+        (options.ctrl_space_switch && keyval == IBUS_KEY_space && ctrl && !shift)) {
         if (!g_direct) {
             gchar *raw = NULL;
             if (ime_session_commit_raw(engine->session, &raw) == IME_OK) {
@@ -366,6 +371,13 @@ static void ibus_imecore_engine_enable(IBusEngine *ibus) {
 }
 
 static void accept_text_focus(IBusImecoreEngine *engine) {
+    ime_desktop_options_t next;
+    if (ime_session_load_preferences(engine->session, &next) == IME_OK) {
+        if (next.english != options.english || (!next.shift_switch && !next.ctrl_space_switch)) {
+            g_direct = next.english;
+        }
+        options = next;
+    }
     engine->focus = FOCUS_TEXT;
     if (direct_input(engine)) {
         enter_direct(engine);

@@ -678,6 +678,34 @@ func ime_session_page_prev(sess C.ime_session_t) C.int32_t {
 	return boolToInt32(s.PagePrev())
 }
 
+//export ime_session_load_preferences
+func ime_session_load_preferences(sess C.ime_session_t, out *C.ime_desktop_options_t) C.ime_status_t {
+	s := getSession(sess)
+	if s == nil {
+		setLastErrorMsg("invalid session handle")
+		return C.IME_ERR_INVALID_HANDLE
+	}
+	if out == nil {
+		setLastErrorMsg("missing options output")
+		return C.IME_ERR_INVALID_ARG
+	}
+	p, err := imecore.LoadPreferences()
+	if err != nil {
+		setLastError(err)
+		return C.IME_ERR_IO
+	}
+	s.ApplyPreferences(p)
+	*out = C.ime_desktop_options_t{
+		english:           boolToInt32(p.English),
+		vertical:          boolToInt32(p.Vertical),
+		show_pinyin:       boolToInt32(p.ShowPinyin),
+		shift_switch:      boolToInt32(p.ShiftSwitch),
+		ctrl_space_switch: boolToInt32(p.CtrlSpaceSwitch),
+	}
+	setLastError(nil)
+	return C.IME_OK
+}
+
 //export ime_session_set_page_size
 func ime_session_set_page_size(sess C.ime_session_t, pageSize C.int32_t) C.ime_status_t {
 	s := getSession(sess)

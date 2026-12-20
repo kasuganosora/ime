@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Sora Preferences
+Name[zh_CN]=Sora 首选项
+Comment=Configure Sora Pinyin
+Comment[zh_CN]=设置拼音、候选词和输入习惯
+Exec=sora-preferences
+Icon=preferences-desktop-keyboard
+Categories=Settings;
+Terminal=false

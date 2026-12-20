@@ -24,9 +24,11 @@ set_target_properties(ibus-engine-imecore PROPERTIES
     INSTALL_RPATH "${IMECORE_INSTALL_LIBDIR}"
     INSTALL_RPATH_USE_LINK_PATH FALSE)
 
+set(PREFERENCES_EXEC "${CMAKE_CURRENT_BINARY_DIR}/../sora-preferences")
 set(ENGINE_EXEC "${CMAKE_CURRENT_BINARY_DIR}/ibus-engine-imecore")
 configure_file(imecore.xml.in imecore.xml @ONLY)
 
+set(PREFERENCES_EXEC "${CMAKE_INSTALL_FULL_BINDIR}/sora-preferences")
 set(ENGINE_EXEC "${CMAKE_INSTALL_FULL_LIBEXECDIR}/ibus-engine-imecore")
 configure_file(imecore.xml.in imecore-install.xml @ONLY)
 

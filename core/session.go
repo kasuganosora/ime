@@ -49,6 +49,7 @@ type SelectResult struct {
 
 // Session 是单窗口/单输入框的线程安全输入会话。
 type Session struct {
+	prefs       *Preferences
 	mu          sync.Mutex
 	engine      *Engine
 	rawKeys     string
@@ -194,7 +195,7 @@ func (s *Session) CommitRaw() string {
 }
 
 func (s *Session) commitRawLocked() string {
-	out := s.committedPrefixLocked() + s.rawKeys
+	out := s.display(s.committedPrefixLocked()) + s.rawKeys
 	s.clearLocked()
 	s.preceding = ""
 	return out
@@ -231,7 +232,7 @@ func (s *Session) selectLocked(idx int) SelectResult {
 		chosen := s.cands[idx]
 		if s.engine != nil && chosen.Word != "" {
 			if syls := strings.Fields(chosen.Pinyin); len(syls) > 0 {
-				s.engine.UserDict().LearnWithContext(s.assocPrev, chosen.Word, syls)
+				s.learnLocked(s.assocPrev, chosen.Word, syls)
 			}
 		}
 		s.assocPrev2 = s.assocPrev
@@ -242,7 +243,7 @@ func (s *Session) selectLocked(idx int) SelectResult {
 			s.preceding += chosen.Word
 		}
 		s.refreshAssocLocked()
-		return SelectResult{Handled: true, Done: true, Committed: chosen.Word}
+		return SelectResult{Handled: true, Done: true, Committed: s.display(chosen.Word)}
 	}
 	chosen := s.cands[idx]
 	consumed := chosen.ConsumedChars
@@ -280,7 +281,7 @@ func (s *Session) selectLocked(idx int) SelectResult {
 		}
 		if s.engine != nil && finalWord != "" && len(allSyls) > 0 && !hasRaw {
 			_, prev := s.engine.ContextWords(s.preceding)
-			s.engine.UserDict().LearnWithContext(prev, finalWord, allSyls)
+			s.learnLocked(prev, finalWord, allSyls)
 		}
 		s.clearLocked()
 		if s.preceding == "" {
@@ -288,7 +289,7 @@ func (s *Session) selectLocked(idx int) SelectResult {
 		} else if !strings.HasSuffix(s.preceding, finalWord) {
 			s.preceding += finalWord
 		}
-		return SelectResult{Handled: true, Done: true, Committed: finalWord}
+		return SelectResult{Handled: true, Done: true, Committed: s.display(finalWord)}
 	}
 
 	s.refreshLocked()
@@ -361,6 +362,7 @@ func (s *Session) SetContext(appID, precedingText string) {
 	if last, _ := utf8.DecodeLastRuneInString(precedingText); isContextBreak(last) {
 		precedingText = ""
 	}
+	precedingText = s.convertScript(precedingText, traditionalToSimplified)
 	// Wrappers re-inject host context on every key. An unchanged context must
 	// keep the current candidate page so paging and later-page selection work.
 	if s.appID == appID && s.preceding == precedingText {
@@ -388,8 +390,15 @@ func (s *Session) AllCandidates() []Candidate {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := make([]Candidate, len(s.cands))
-	copy(out, s.cands)
+	return s.displayCandidatesLocked(s.cands)
+}
+
+func (s *Session) displayCandidatesLocked(cands []Candidate) []Candidate {
+	out := make([]Candidate, len(cands))
+	copy(out, cands)
+	for i := range out {
+		out[i].Word = s.display(out[i].Word)
+	}
 	return out
 }
 
@@ -400,7 +409,7 @@ func (s *Session) State() SessionState {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	prefix := s.committedPrefixLocked()
+	prefix := s.display(s.committedPrefixLocked())
 	tp := s.totalPagesLocked()
 	var pageCands []Candidate
 	if len(s.cands) > 0 {
@@ -410,8 +419,7 @@ func (s *Session) State() SessionState {
 			if end > len(s.cands) {
 				end = len(s.cands)
 			}
-			pageCands = make([]Candidate, end-start)
-			copy(pageCands, s.cands[start:end])
+			pageCands = s.displayCandidatesLocked(s.cands[start:end])
 		}
 	}
 	preedit := s.formatPreeditLocked(prefix)
@@ -453,6 +461,9 @@ func (s *Session) refreshLocked() {
 	}
 	prevWord := s.convertContextLocked()
 	s.cands = s.engine.ConvertWithContext(s.rawKeys, prevWord)
+	if s.prefs != nil && s.prefs.LongPinyinFirst {
+		preferLongPinyin(s.cands)
+	}
 }
 
 func (s *Session) refreshAssocLocked() {

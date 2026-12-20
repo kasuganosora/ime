@@ -232,6 +232,9 @@ var chinesePunctuation = map[rune]string{
 }
 
 func (s *Session) punctuationLocked(ch rune) string {
+	if s.asciiPunct && isPunctuation(uint32(ch)) {
+		return ""
+	}
 	if !s.asciiPunct {
 		switch ch {
 		case '"':

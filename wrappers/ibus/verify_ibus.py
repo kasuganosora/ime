@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Drive the imecore IBus engine through a real IBus input context."""
 
+import json
+import os
+from pathlib import Path
 import sys
 import time
 
@@ -60,6 +63,7 @@ def main():
     committed = []
     preedit = []
     lookup = []
+    orientation = []
     surrounding = {"text": ""}
 
     ic = bus.create_input_context("imecore-verify")
@@ -88,6 +92,10 @@ def main():
             if visible
             else []
         ),
+    )
+    ic.connect(
+        "update-lookup-table",
+        lambda _ic, table, visible: orientation.append(table.get_orientation()) if visible else None,
     )
     ic.connect("hide-lookup-table", lambda _ic: lookup.append([]))
     if not bus.set_global_engine("sora"):
@@ -362,6 +370,34 @@ def main():
         return 1
     ic.focus_out()
     pump()
+    if "--test-preferences" in sys.argv:
+        if not engine.get_setup() or not os.access(engine.get_setup(), os.X_OK):
+            print("missing IBus preferences command", file=sys.stderr)
+            return 1
+        # verify_ibus.sh supplies a private config directory. Never overwrite
+        # an existing preferences file if invoked by hand.
+        config = Path(os.environ["XDG_CONFIG_HOME"]) / "imecore" / "preferences.json"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        with config.open("x") as f:
+            json.dump(dict(page_size=4, vertical=True, traditional=True, full_width=True,
+                           show_pinyin=True, shift_switch=False), f)
+        ic.focus_in()
+        pump()
+        ic.process_key_event(IBus.KEY_Shift_L, 0, 0)
+        if ic.process_key_event(IBus.KEY_Shift_L, 0, IBus.ModifierType.RELEASE_MASK):
+            print("disabled Shift shortcut switched language", file=sys.stderr)
+            return 1
+        type_keys(ic, "zhongguo")
+        if (not lookup or len(lookup[-1]) != 4 or lookup[-1][0] != "中國  zhong guo"
+                or orientation[-1] != IBus.Orientation.VERTICAL):
+            print(f"unexpected configured candidates: {lookup[-1:]} {orientation[-1:]}", file=sys.stderr)
+            return 1
+        type_keys(ic, " 7")
+        if committed[-2:] != ["中國", "７"]:
+            print(f"unexpected configured output: {committed[-2:]}", file=sys.stderr)
+            return 1
+        ic.focus_out()
+        pump()
     print("ibus verify: committed", " / ".join(committed) if committed else "ok")
     return 0
 

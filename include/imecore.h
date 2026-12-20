@@ -66,6 +66,14 @@ typedef struct ime_config {
     int32_t enable_fuzzy;   /* Non-zero to enable fuzzy pinyin & fixed spelling rules (default: 1) */
 } ime_config_t;
 
+typedef struct ime_desktop_options {
+    int32_t english;
+    int32_t vertical;
+    int32_t show_pinyin;
+    int32_t shift_switch;
+    int32_t ctrl_space_switch;
+} ime_desktop_options_t;
+
 typedef struct ime_engine_stats {
     int32_t dict_entries;
     int32_t user_words;
@@ -174,6 +182,8 @@ IMECORE_API ime_status_t ime_session_select(ime_session_t sess, int32_t index, i
 IMECORE_API ime_status_t ime_session_select_on_page(ime_session_t sess, int32_t page_index, ime_select_result_t *out_res);
 IMECORE_API int32_t      ime_session_page_next(ime_session_t sess);
 IMECORE_API int32_t      ime_session_page_prev(ime_session_t sess);
+/* Opt into the desktop preferences file at focus time. */
+IMECORE_API ime_status_t ime_session_load_preferences(ime_session_t sess, ime_desktop_options_t *out);
 IMECORE_API ime_status_t ime_session_set_page_size(ime_session_t sess, int32_t page_size);
 /* Inject host context supplied by the outer wrapper/service.
  * app_id is the host application identifier (bundle ID / program name); may be empty.

@@ -1,0 +1,5 @@
+module CImeCore [system] {
+    header "../../../../include/imecore.h"
+    link "imecore"
+    export *
+}

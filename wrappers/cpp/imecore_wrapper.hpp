@@ -1,0 +1,394 @@
+#pragma once
+
+#include <cstdint>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "imecore.h"
+
+namespace imecore {
+
+class Error : public std::runtime_error {
+public:
+    explicit Error(ime_status_t status, const std::string &msg)
+        : std::runtime_error(msg), status_(status) {}
+
+    ime_status_t status() const noexcept { return status_; }
+
+private:
+    ime_status_t status_;
+};
+
+inline std::string last_error_message() {
+    const std::size_t len = ime_last_error(nullptr, 0);
+    if (len == 0) {
+        return {};
+    }
+    std::string buf(len + 1, '\0');
+    const std::size_t actual = ime_last_error(&buf[0], buf.size());
+    buf.resize(actual < len ? actual : len);
+    return buf;
+}
+
+inline void check_status(ime_status_t st, const char *op) {
+    if (st == IME_OK) {
+        return;
+    }
+    std::string msg = last_error_message();
+    if (msg.empty()) {
+        msg = std::string(op) + " failed (status=" + std::to_string(static_cast<int>(st)) + ")";
+    } else {
+        msg = std::string(op) + ": " + msg;
+    }
+    throw Error(st, msg);
+}
+
+struct Config {
+    int32_t page_size = 5;
+    int32_t max_candidates = 20;
+    bool enable_fuzzy = true;
+
+    static Config defaults() {
+        const ime_config_t c = ime_config_default();
+        return Config{c.page_size, c.max_candidates, c.enable_fuzzy != 0};
+    }
+
+    ime_config_t to_c() const noexcept {
+        return ime_config_t{page_size, max_candidates, enable_fuzzy ? 1 : 0};
+    }
+};
+
+struct EngineStats {
+    int32_t dict_entries = 0;
+    int32_t user_words = 0;
+    int32_t bigram_entries = 0;
+    bool has_sys_dict = false;
+    bool has_mlp = false;
+};
+
+struct Candidate {
+    std::string word;
+    std::string pinyin;
+    double score = 0.0;
+    ime_source_t src = IME_SRC_SYS;
+    int32_t consumed_chars = 0;
+    bool is_full = false;
+    bool is_aligned = false;
+};
+
+struct SessionState {
+    std::string raw_keys;
+    std::string preedit;
+    std::string committed_prefix;
+    bool composing = false;
+    bool associating = false;
+    int32_t page = 0;
+    int32_t page_size = 5;
+    int32_t total_pages = 0;
+    int32_t total_candidates = 0;
+    std::vector<Candidate> candidates;
+};
+
+struct SelectResult {
+    bool handled = false;
+    bool done = false;
+    std::string committed;
+};
+
+namespace detail {
+
+inline Candidate from_c(const ime_candidate_t &c) {
+    Candidate out;
+    if (c.word != nullptr) {
+        out.word = c.word;
+    }
+    if (c.pinyin != nullptr) {
+        out.pinyin = c.pinyin;
+    }
+    out.score = c.score;
+    out.src = static_cast<ime_source_t>(c.src);
+    out.consumed_chars = c.consumed_chars;
+    out.is_full = c.is_full != 0;
+    out.is_aligned = c.is_aligned != 0;
+    return out;
+}
+
+} // namespace detail
+
+class Engine;
+
+class Session {
+public:
+    Session() = default;
+    explicit Session(ime_session_t handle) noexcept : handle_(handle) {}
+
+    ~Session() { close(); }
+
+    Session(const Session &) = delete;
+    Session &operator=(const Session &) = delete;
+
+    Session(Session &&other) noexcept : handle_(other.handle_) {
+        other.handle_ = IME_INVALID_HANDLE;
+    }
+
+    Session &operator=(Session &&other) noexcept {
+        if (this != &other) {
+            close();
+            handle_ = other.handle_;
+            other.handle_ = IME_INVALID_HANDLE;
+        }
+        return *this;
+    }
+
+    void close() noexcept {
+        if (handle_ != IME_INVALID_HANDLE) {
+            ime_session_free(handle_);
+            handle_ = IME_INVALID_HANDLE;
+        }
+    }
+
+    bool valid() const noexcept { return handle_ != IME_INVALID_HANDLE; }
+    ime_session_t handle() const noexcept { return handle_; }
+
+    bool push_key(char ch) const noexcept {
+        return ime_session_push_key(handle_, ch) != 0;
+    }
+
+    void set_input(const std::string &keys) const {
+        check_status(ime_session_set_input(handle_, keys.c_str()), "ime_session_set_input");
+    }
+
+    bool backspace() const noexcept {
+        return ime_session_backspace(handle_) != 0;
+    }
+
+    void reset() const {
+        check_status(ime_session_reset(handle_), "ime_session_reset");
+    }
+
+    std::string commit_raw() const {
+        char *raw = nullptr;
+        check_status(ime_session_commit_raw(handle_, &raw), "ime_session_commit_raw");
+        struct Guard {
+            char *p;
+            ~Guard() { ime_free_string(p); }
+        } guard{raw};
+        return raw != nullptr ? std::string(raw) : std::string();
+    }
+
+    SelectResult select(int32_t index) const {
+        ime_select_result_t raw{};
+        check_status(ime_session_select(handle_, index, &raw), "ime_session_select");
+        struct Guard {
+            ime_select_result_t *p;
+            ~Guard() { ime_free_select_result(p); }
+        } guard{&raw};
+        return SelectResult{raw.handled != 0, raw.done != 0, raw.committed != nullptr ? std::string(raw.committed) : std::string()};
+    }
+
+    SelectResult select_on_page(int32_t page_index) const {
+        ime_select_result_t raw{};
+        check_status(ime_session_select_on_page(handle_, page_index, &raw), "ime_session_select_on_page");
+        struct Guard {
+            ime_select_result_t *p;
+            ~Guard() { ime_free_select_result(p); }
+        } guard{&raw};
+        return SelectResult{raw.handled != 0, raw.done != 0, raw.committed != nullptr ? std::string(raw.committed) : std::string()};
+    }
+
+    bool page_next() const noexcept {
+        return ime_session_page_next(handle_) != 0;
+    }
+
+    bool page_prev() const noexcept {
+        return ime_session_page_prev(handle_) != 0;
+    }
+
+    void set_page_size(int32_t page_size) const {
+        check_status(ime_session_set_page_size(handle_, page_size), "ime_session_set_page_size");
+    }
+
+    void set_context(const std::string &app_id, const std::string &preceding_text) const {
+        check_status(
+            ime_session_set_context(handle_, app_id.c_str(), preceding_text.c_str()),
+            "ime_session_set_context");
+    }
+
+    SessionState state() const {
+        ime_session_state_t raw{};
+        check_status(ime_session_get_state(handle_, &raw), "ime_session_get_state");
+        struct Guard {
+            ime_session_state_t *p;
+            ~Guard() { ime_free_session_state(p); }
+        } guard{&raw};
+
+        SessionState st;
+        if (raw.raw_keys != nullptr) {
+            st.raw_keys = raw.raw_keys;
+        }
+        if (raw.preedit != nullptr) {
+            st.preedit = raw.preedit;
+        }
+        if (raw.committed_prefix != nullptr) {
+            st.committed_prefix = raw.committed_prefix;
+        }
+        st.composing = raw.composing != 0;
+        st.associating = raw.associating != 0;
+        st.page = raw.page;
+        st.page_size = raw.page_size;
+        st.total_pages = raw.total_pages;
+        st.total_candidates = raw.total_candidates;
+        st.candidates.reserve(raw.candidate_count);
+        for (std::size_t i = 0; i < raw.candidate_count; ++i) {
+            st.candidates.push_back(detail::from_c(raw.candidates[i]));
+        }
+        return st;
+    }
+
+private:
+    ime_session_t handle_ = IME_INVALID_HANDLE;
+};
+
+class Engine {
+public:
+    explicit Engine(const Config &cfg = Config::defaults()) {
+        const ime_config_t c = cfg.to_c();
+        handle_ = ime_engine_new(&c);
+        if (handle_ == IME_INVALID_HANDLE) {
+            throw Error(IME_ERR_INTERNAL, "ime_engine_new returned invalid handle");
+        }
+    }
+
+    ~Engine() { close(); }
+
+    Engine(const Engine &) = delete;
+    Engine &operator=(const Engine &) = delete;
+
+    Engine(Engine &&other) noexcept : handle_(other.handle_) {
+        other.handle_ = IME_INVALID_HANDLE;
+    }
+
+    Engine &operator=(Engine &&other) noexcept {
+        if (this != &other) {
+            close();
+            handle_ = other.handle_;
+            other.handle_ = IME_INVALID_HANDLE;
+        }
+        return *this;
+    }
+
+    void close() noexcept {
+        if (handle_ != IME_INVALID_HANDLE) {
+            ime_engine_free(handle_);
+            handle_ = IME_INVALID_HANDLE;
+        }
+    }
+
+    bool valid() const noexcept { return handle_ != IME_INVALID_HANDLE; }
+    ime_engine_t handle() const noexcept { return handle_; }
+
+    static uint32_t abi_version() noexcept { return ime_abi_version(); }
+    static std::string version() {
+        const char *v = ime_version();
+        return v != nullptr ? std::string(v) : std::string();
+    }
+
+    void set_config(const Config &cfg) const {
+        const ime_config_t c = cfg.to_c();
+        check_status(ime_engine_set_config(handle_, &c), "ime_engine_set_config");
+    }
+
+    EngineStats stats() const {
+        ime_engine_stats_t raw{};
+        check_status(ime_engine_get_stats(handle_, &raw), "ime_engine_get_stats");
+        return EngineStats{
+            raw.dict_entries,
+            raw.user_words,
+            raw.bigram_entries,
+            raw.has_sys_dict != 0,
+            raw.has_mlp != 0,
+        };
+    }
+
+    void load_bigram(const std::string &path) const {
+        check_status(ime_engine_load_bigram(handle_, path.c_str()), "ime_engine_load_bigram");
+    }
+
+    int32_t load_native_dict(const std::string &path) const {
+        int32_t count = 0;
+        check_status(
+            ime_engine_load_native_dict(handle_, path.c_str(), &count),
+            "ime_engine_load_native_dict");
+        return count;
+    }
+
+    int32_t load_data_dir(const std::string &dir) const {
+        int32_t count = 0;
+        check_status(
+            ime_engine_load_data_dir(handle_, dir.c_str(), &count),
+            "ime_engine_load_data_dir");
+        return count;
+    }
+
+    int32_t load_user_dict(const std::string &path) const {
+        int32_t count = 0;
+        check_status(ime_engine_load_user_dict(handle_, path.c_str(), &count), "ime_engine_load_user_dict");
+        return count;
+    }
+
+    void save_user_dict(const std::string &path) const {
+        check_status(ime_engine_save_user_dict(handle_, path.c_str()), "ime_engine_save_user_dict");
+    }
+
+    void load_mlp(const std::string &path) const {
+        check_status(ime_engine_load_mlp(handle_, path.c_str()), "ime_engine_load_mlp");
+    }
+
+    void set_rerank_enabled(bool enabled) const {
+        check_status(
+            ime_engine_set_rerank_enabled(handle_, enabled ? 1 : 0),
+            "ime_engine_set_rerank_enabled");
+    }
+
+    void add_word(const std::string &word, const std::string &pinyin, double score, ime_source_t src = IME_SRC_SYS) const {
+        check_status(
+            ime_engine_add_word(handle_, word.c_str(), pinyin.c_str(), score, static_cast<int32_t>(src)),
+            "ime_engine_add_word");
+    }
+
+    void learn(const std::string &word, const std::string &pinyin) const {
+        check_status(ime_engine_learn(handle_, word.c_str(), pinyin.c_str()), "ime_engine_learn");
+    }
+
+    std::vector<Candidate> convert(const std::string &keys, const std::string &prev_word = {}) const {
+        ime_candidate_list_t raw{};
+        const char *prev = prev_word.empty() ? nullptr : prev_word.c_str();
+        check_status(ime_engine_convert(handle_, keys.c_str(), prev, &raw), "ime_engine_convert");
+        struct Guard {
+            ime_candidate_list_t *p;
+            ~Guard() { ime_free_candidates(p); }
+        } guard{&raw};
+
+        std::vector<Candidate> out;
+        out.reserve(raw.count);
+        for (std::size_t i = 0; i < raw.count; ++i) {
+            out.push_back(detail::from_c(raw.items[i]));
+        }
+        return out;
+    }
+
+    Session new_session() const {
+        const ime_session_t s = ime_session_new(handle_);
+        if (s == IME_INVALID_HANDLE) {
+            throw Error(IME_ERR_INVALID_HANDLE, last_error_message());
+        }
+        return Session(s);
+    }
+
+private:
+    ime_engine_t handle_ = IME_INVALID_HANDLE;
+};
+
+} // namespace imecore

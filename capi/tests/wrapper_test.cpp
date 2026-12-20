@@ -1,0 +1,125 @@
+#include "imecore_wrapper.hpp"
+
+#include <cassert>
+#include <cstdio>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+
+bool file_exists(const char *path) {
+    std::ifstream f(path);
+    return f.good();
+}
+
+void test_cpp_raii_and_partial_session() {
+    imecore::Config cfg = imecore::Config::defaults();
+    cfg.page_size = 5;
+    imecore::Engine eng(cfg);
+
+    assert(imecore::Engine::abi_version() == IMECORE_ABI_VERSION);
+    assert(!imecore::Engine::version().empty());
+
+    eng.add_word("今天", "jin tian", 95.0);
+    eng.add_word("天气", "tian qi", 92.0);
+    eng.add_word("很好", "hen hao", 90.0);
+
+    auto sess = eng.new_session();
+    sess.set_context("com.example.editor", "");
+    sess.set_input("jintiantianqi");
+
+    auto st = sess.state();
+    assert(st.composing);
+    assert(!st.candidates.empty());
+
+    // Find prefix candidate "今天" across pages using raw convert
+    auto all = eng.convert("jintiantianqi");
+    int32_t prefix_idx = -1;
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        if (all[i].word == "今天") {
+            prefix_idx = static_cast<int32_t>(i);
+            break;
+        }
+    }
+    assert(prefix_idx >= 0);
+
+    auto r1 = sess.select(prefix_idx);
+    assert(r1.handled && !r1.done);
+
+    st = sess.state();
+    assert(st.committed_prefix == "今天");
+    assert(st.raw_keys == "tianqi");
+    assert(!st.candidates.empty() && st.candidates[0].word == "天气");
+
+    auto r2 = sess.select_on_page(0);
+    assert(r2.handled && r2.done && r2.committed == "今天天气");
+    assert(!sess.state().composing);
+
+    // Move semantics
+    imecore::Session moved = std::move(sess);
+    assert(!sess.valid() && moved.valid());
+    moved.set_input("tianqi");
+    assert(moved.commit_raw() == "tianqi");
+
+    // Error propagation check
+    bool threw = false;
+    try {
+        eng.load_bigram("/nonexistent/bigram.bin");
+    } catch (const imecore::Error &e) {
+        threw = (e.status() == IME_ERR_IO);
+    }
+    assert(threw);
+}
+
+void test_cpp_real_dicts_multithreaded() {
+    if (!file_exists("dicts/imecore_dict.bin")) {
+        std::cout << "[C++ wrapper_test] dicts/imecore_dict.bin not found, skipping real-dict check\n";
+        return;
+    }
+
+    imecore::Engine eng;
+    const int32_t count = eng.load_data_dir("dicts");
+    assert(count > 3000000);
+    const auto stats = eng.stats();
+    assert(stats.has_sys_dict);
+
+    // Concurrent multi-thread sessions sharing one Engine
+    const std::vector<std::pair<std::string, std::string>> queries = {
+        {"nihao", "你好"},
+        {"beijingdaxue", "北京大学"},
+        {"tianqiyubao", "天气预报"},
+        {"rengongzhineng", "人工智能"},
+        {"jintiantianqihenhao", "今天天气很好"},
+    };
+
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 4; ++t) {
+        threads.emplace_back([&eng, &queries, t]() {
+            auto sess = eng.new_session();
+            for (int iter = 0; iter < 20; ++iter) {
+                const auto &q = queries[(static_cast<std::size_t>(t + iter)) % queries.size()];
+                sess.set_input(q.first);
+                const auto st = sess.state();
+                assert(st.composing && !st.candidates.empty());
+                assert(st.candidates[0].word == q.second);
+                sess.reset();
+            }
+        });
+    }
+    for (auto &th : threads) {
+        th.join();
+    }
+}
+
+} // namespace
+
+int main() {
+    test_cpp_raii_and_partial_session();
+    test_cpp_real_dicts_multithreaded();
+    std::cout << "C++17 wrapper_test PASSED (ABI v" << imecore::Engine::abi_version()
+              << ", imecore " << imecore::Engine::version() << ")\n";
+    return 0;
+}

@@ -1,0 +1,707 @@
+package main
+
+/*
+#define IMECORE_BUILDING_CGO 1
+#include "../include/imecore.h"
+#include <stdlib.h>
+#include <string.h>
+
+static const char *imecore_get_version(void) {
+	return "1.0.0";
+}
+
+static void imecore_free_cand_array(ime_candidate_t *items, size_t count) {
+	if (!items) {
+		return;
+	}
+	for (size_t i = 0; i < count; i++) {
+		free(items[i].word);
+		free(items[i].pinyin);
+	}
+	free(items);
+}
+
+static ime_candidate_t *imecore_alloc_cand_array(size_t count) {
+	if (count == 0) {
+		return NULL;
+	}
+	return (ime_candidate_t *)calloc(count, sizeof(ime_candidate_t));
+}
+
+static void imecore_set_cand(
+	ime_candidate_t *items,
+	size_t idx,
+	char *word,
+	char *pinyin,
+	double score,
+	int32_t src,
+	int32_t consumed_chars,
+	int32_t is_full,
+	int32_t is_aligned
+) {
+	items[idx].word = word;
+	items[idx].pinyin = pinyin;
+	items[idx].score = score;
+	items[idx].src = src;
+	items[idx].consumed_chars = consumed_chars;
+	items[idx].is_full = is_full;
+	items[idx].is_aligned = is_aligned;
+}
+*/
+import "C"
+
+import (
+	"strings"
+	"sync"
+	"unsafe"
+
+	imecore "github.com/kasuganosora/ime/core"
+)
+
+var (
+	handleMu   sync.RWMutex
+	nextHandle uint64 = 1
+	engines           = make(map[uint64]*imecore.Engine)
+	sessions          = make(map[uint64]*imecore.Session)
+
+	errMu   sync.RWMutex
+	lastErr string
+)
+
+func setLastError(err error) {
+	errMu.Lock()
+	if err == nil {
+		lastErr = ""
+	} else {
+		lastErr = err.Error()
+	}
+	errMu.Unlock()
+}
+
+func setLastErrorMsg(msg string) {
+	errMu.Lock()
+	lastErr = msg
+	errMu.Unlock()
+}
+
+func getEngine(h C.ime_engine_t) *imecore.Engine {
+	handleMu.RLock()
+	e := engines[uint64(h)]
+	handleMu.RUnlock()
+	return e
+}
+
+func getSession(h C.ime_session_t) *imecore.Session {
+	handleMu.RLock()
+	s := sessions[uint64(h)]
+	handleMu.RUnlock()
+	return s
+}
+
+func boolToInt32(b bool) C.int32_t {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func goConfigFromC(cfg *C.ime_config_t) imecore.Config {
+	out := imecore.DefaultConfig()
+	if cfg == nil {
+		return out
+	}
+	out.PageSize = int(cfg.page_size)
+	out.MaxCandidates = int(cfg.max_candidates)
+	out.EnableFuzzy = cfg.enable_fuzzy != 0
+	return out
+}
+
+func fillCandArray(cands []imecore.Candidate) (*C.ime_candidate_t, C.size_t) {
+	n := len(cands)
+	if n == 0 {
+		return nil, 0
+	}
+	arr := C.imecore_alloc_cand_array(C.size_t(n))
+	if arr == nil {
+		return nil, 0
+	}
+	for i, c := range cands {
+		C.imecore_set_cand(
+			arr,
+			C.size_t(i),
+			C.CString(c.Word),
+			C.CString(c.Pinyin),
+			C.double(c.Score),
+			C.int32_t(c.Src),
+			C.int32_t(c.ConsumedChars),
+			boolToInt32(c.Full),
+			boolToInt32(c.Aligned),
+		)
+	}
+	return arr, C.size_t(n)
+}
+
+// ---------- Library metadata & error reporting ----------
+
+//export ime_abi_version
+func ime_abi_version() C.uint32_t {
+	return C.IMECORE_ABI_VERSION
+}
+
+//export ime_version
+func ime_version() *C.char {
+	return (*C.char)(unsafe.Pointer(C.imecore_get_version()))
+}
+
+//export ime_last_error
+func ime_last_error(buf *C.char, cap C.size_t) C.size_t {
+	errMu.RLock()
+	msg := lastErr
+	errMu.RUnlock()
+
+	if buf != nil && cap > 0 {
+		n := len(msg)
+		if uint64(cap)-1 < uint64(n) {
+			n = int(uint64(cap) - 1)
+		}
+		dst := unsafe.Slice((*byte)(unsafe.Pointer(buf)), n+1)
+		copy(dst[:n], msg[:n])
+		dst[n] = 0
+	}
+	return C.size_t(len(msg))
+}
+
+// ---------- Engine lifecycle & dictionary loading ----------
+
+//export ime_config_default
+func ime_config_default() C.ime_config_t {
+	cfg := imecore.DefaultConfig()
+	return C.ime_config_t{
+		page_size:      C.int32_t(cfg.PageSize),
+		max_candidates: C.int32_t(cfg.MaxCandidates),
+		enable_fuzzy:   boolToInt32(cfg.EnableFuzzy),
+	}
+}
+
+//export ime_engine_new
+func ime_engine_new(cfg *C.ime_config_t) C.ime_engine_t {
+	eng := imecore.NewEngine(goConfigFromC(cfg))
+	handleMu.Lock()
+	h := nextHandle
+	nextHandle++
+	engines[h] = eng
+	handleMu.Unlock()
+	setLastError(nil)
+	return C.ime_engine_t(h)
+}
+
+//export ime_engine_free
+func ime_engine_free(eng C.ime_engine_t) C.ime_status_t {
+	handleMu.Lock()
+	_, ok := engines[uint64(eng)]
+	if ok {
+		delete(engines, uint64(eng))
+	}
+	handleMu.Unlock()
+	if !ok {
+		setLastErrorMsg("invalid engine handle")
+		return C.IME_ERR_INVALID_HANDLE
+	}
+	return C.IME_OK
+}
+
+//export ime_engine_set_config
+func ime_engine_set_config(eng C.ime_engine_t, cfg *C.ime_config_t) C.ime_status_t {
+	if cfg == nil {
+		setLastErrorMsg("cfg must not be NULL")
+		return C.IME_ERR_INVALID_ARG
+	}
+	e := getEngine(eng)
+	if e == nil {
+		setLastErrorMsg("invalid engine handle")
+		return C.IME_ERR_INVALID_HANDLE
+	}
+	next := e.Config()
+	next.PageSize = int(cfg.page_size)
+	next.MaxCandidates = int(cfg.max_candidates)
+	next.EnableFuzzy = cfg.enable_fuzzy != 0
+	e.SetConfig(next)
+	return C.IME_OK
+}
+
+//export ime_engine_get_stats
+func ime_engine_get_stats(eng C.ime_engine_t, outStats *C.ime_engine_stats_t) C.ime_status_t {
+	if outStats == nil {
+		setLastErrorMsg("out_stats must not be NULL")
+		return C.IME_ERR_INVALID_ARG
+	}
+	*outStats = C.ime_engine_stats_t{}
+	e := getEngine(eng)
+	if e == nil {
+		setLastErrorMsg("invalid engine handle")
+		return C.IME_ERR_INVALID_HANDLE
+	}
+	st := e.Stats()
+	outStats.dict_entries = C.int32_t(st.DictEntries)
+	outStats.user_words = C.int32_t(st.UserWords)
+	outStats.bigram_entries = C.int32_t(st.BigramEntries)
+	outStats.has_sys_dict = boolToInt32(st.HasSysDict)
+	outStats.has_mlp = boolToInt32(st.HasMLP)
+	return C.IME_OK
+}
+
+//export ime_engine_load_bigram
+func ime_engine_load_bigram(eng C.ime_engine_t, path *C.char) C.ime_status_t {
+	if path == nil {
+		setLastErrorMsg("path must not be NULL")
+		return C.IME_ERR_INVALID_ARG
+	}
+	e := getEngine(eng)
+	if e == nil {
+		setLastErrorMsg("invalid engine handle")
+		return C.IME_ERR_INVALID_HANDLE
+	}
+	if err := e.LoadBigram(C.GoString(path)); err != nil {
+		setLastError(err)
+		return C.IME_ERR_IO
+	}
+	setLastError(nil)
+	return C.IME_OK
+}
+
+//export ime_engine_load_data_dir
+func ime_engine_load_data_dir(eng C.ime_engine_t, dir *C.char, outCount *C.int32_t) C.ime_status_t {
+	if dir == nil {
+		setLastErrorMsg("dir must not be NULL")
+		return C.IME_ERR_INVALID_ARG
+	}
+	e := getEngine(eng)
+	if e == nil {
+		setLastErrorMsg("invalid engine handle")
+		return C.IME_ERR_INVALID_HANDLE
+	}
+	n, err := e.LoadDataDir(C.GoString(dir))
+	if err != nil {
+		setLastError(err)
+		return C.IME_ERR_IO
+	}
+	if outCount != nil {
+		*outCount = C.int32_t(n)
+	}
+	setLastError(nil)
+	return C.IME_OK
+}
+
+//export ime_engine_load_native_dict
+func ime_engine_load_native_dict(eng C.ime_engine_t, path *C.char, outCount *C.int32_t) C.ime_status_t {
+	if path == nil {
+		setLastErrorMsg("path must not be NULL")
+		return C.IME_ERR_INVALID_ARG
+	}
+	e := getEngine(eng)
+	if e == nil {
+		setLastErrorMsg("invalid engine handle")
+		return C.IME_ERR_INVALID_HANDLE
+	}
+	n, err := e.LoadNativeDict(C.GoString(path))
+	if err != nil {
+		setLastError(err)
+		return C.IME_ERR_IO
+	}
+	if outCount != nil {
+		*outCount = C.int32_t(n)
+	}
+	setLastError(nil)
+	return C.IME_OK
+}
+
+//export ime_engine_load_user_dict
+func ime_engine_load_user_dict(eng C.ime_engine_t, path *C.char, outCount *C.int32_t) C.ime_status_t {
+	if path == nil {
+		setLastErrorMsg("path must not be NULL")
+		return C.IME_ERR_INVALID_ARG
+	}
+	e := getEngine(eng)
+	if e == nil {
+		setLastErrorMsg("invalid engine handle")
+		return C.IME_ERR_INVALID_HANDLE
+	}
+	n, err := e.LoadUserDict(C.GoString(path))
+	if err != nil {
+		setLastError(err)
+		return C.IME_ERR_IO
+	}
+	if outCount != nil {
+		*outCount = C.int32_t(n)
+	}
+	setLastError(nil)
+	return C.IME_OK
+}
+
+//export ime_engine_save_user_dict
+func ime_engine_save_user_dict(eng C.ime_engine_t, path *C.char) C.ime_status_t {
+	if path == nil {
+		setLastErrorMsg("path must not be NULL")
+		return C.IME_ERR_INVALID_ARG
+	}
+	e := getEngine(eng)
+	if e == nil {
+		setLastErrorMsg("invalid engine handle")
+		return C.IME_ERR_INVALID_HANDLE
+	}
+	if err := e.SaveUserDict(C.GoString(path)); err != nil {
+		setLastError(err)
+		return C.IME_ERR_IO
+	}
+	setLastError(nil)
+	return C.IME_OK
+}
+
+//export ime_engine_load_mlp
+func ime_engine_load_mlp(eng C.ime_engine_t, path *C.char) C.ime_status_t {
+	if path == nil {
+		setLastErrorMsg("path must not be NULL")
+		return C.IME_ERR_INVALID_ARG
+	}
+	e := getEngine(eng)
+	if e == nil {
+		setLastErrorMsg("invalid engine handle")
+		return C.IME_ERR_INVALID_HANDLE
+	}
+	if err := e.LoadMLP(C.GoString(path)); err != nil {
+		setLastError(err)
+		return C.IME_ERR_IO
+	}
+	setLastError(nil)
+	return C.IME_OK
+}
+
+//export ime_engine_set_rerank_enabled
+func ime_engine_set_rerank_enabled(eng C.ime_engine_t, enabled C.int32_t) C.ime_status_t {
+	e := getEngine(eng)
+	if e == nil {
+		setLastErrorMsg("invalid engine handle")
+		return C.IME_ERR_INVALID_HANDLE
+	}
+	e.SetRerankEnabled(enabled != 0)
+	return C.IME_OK
+}
+
+//export ime_engine_add_word
+func ime_engine_add_word(eng C.ime_engine_t, word *C.char, pinyin *C.char, score C.double, src C.int32_t) C.ime_status_t {
+	if word == nil || pinyin == nil {
+		setLastErrorMsg("word and pinyin must not be NULL")
+		return C.IME_ERR_INVALID_ARG
+	}
+	e := getEngine(eng)
+	if e == nil {
+		setLastErrorMsg("invalid engine handle")
+		return C.IME_ERR_INVALID_HANDLE
+	}
+	e.AddWord(C.GoString(word), strings.Fields(C.GoString(pinyin)), float64(score), int(src))
+	return C.IME_OK
+}
+
+//export ime_engine_learn
+func ime_engine_learn(eng C.ime_engine_t, word *C.char, pinyin *C.char) C.ime_status_t {
+	if word == nil || pinyin == nil {
+		setLastErrorMsg("word and pinyin must not be NULL")
+		return C.IME_ERR_INVALID_ARG
+	}
+	e := getEngine(eng)
+	if e == nil {
+		setLastErrorMsg("invalid engine handle")
+		return C.IME_ERR_INVALID_HANDLE
+	}
+	e.LearnPinyin(C.GoString(word), C.GoString(pinyin))
+	return C.IME_OK
+}
+
+// ---------- Stateless conversion ----------
+
+//export ime_engine_convert
+func ime_engine_convert(eng C.ime_engine_t, keys *C.char, prevWord *C.char, outList *C.ime_candidate_list_t) C.ime_status_t {
+	if outList != nil {
+		*outList = C.ime_candidate_list_t{}
+	}
+	if keys == nil || outList == nil {
+		setLastErrorMsg("keys and out_list must not be NULL")
+		return C.IME_ERR_INVALID_ARG
+	}
+	e := getEngine(eng)
+	if e == nil {
+		setLastErrorMsg("invalid engine handle")
+		return C.IME_ERR_INVALID_HANDLE
+	}
+	prev := ""
+	if prevWord != nil {
+		prev = C.GoString(prevWord)
+	}
+	cands := e.ConvertWithContext(C.GoString(keys), prev)
+	items, cnt := fillCandArray(cands)
+	outList.items = items
+	outList.count = cnt
+	return C.IME_OK
+}
+
+// ---------- Stateful input session ----------
+
+//export ime_session_new
+func ime_session_new(eng C.ime_engine_t) C.ime_session_t {
+	e := getEngine(eng)
+	if e == nil {
+		setLastErrorMsg("invalid engine handle")
+		return C.IME_INVALID_HANDLE
+	}
+	sess := e.NewSession()
+	handleMu.Lock()
+	h := nextHandle
+	nextHandle++
+	sessions[h] = sess
+	handleMu.Unlock()
+	setLastError(nil)
+	return C.ime_session_t(h)
+}
+
+//export ime_session_free
+func ime_session_free(sess C.ime_session_t) C.ime_status_t {
+	handleMu.Lock()
+	_, ok := sessions[uint64(sess)]
+	if ok {
+		delete(sessions, uint64(sess))
+	}
+	handleMu.Unlock()
+	if !ok {
+		setLastErrorMsg("invalid session handle")
+		return C.IME_ERR_INVALID_HANDLE
+	}
+	return C.IME_OK
+}
+
+//export ime_session_push_key
+func ime_session_push_key(sess C.ime_session_t, ch C.char) C.int32_t {
+	s := getSession(sess)
+	if s == nil {
+		setLastErrorMsg("invalid session handle")
+		return 0
+	}
+	return boolToInt32(s.PushKey(byte(ch)))
+}
+
+//export ime_session_set_input
+func ime_session_set_input(sess C.ime_session_t, keys *C.char) C.ime_status_t {
+	if keys == nil {
+		setLastErrorMsg("keys must not be NULL")
+		return C.IME_ERR_INVALID_ARG
+	}
+	s := getSession(sess)
+	if s == nil {
+		setLastErrorMsg("invalid session handle")
+		return C.IME_ERR_INVALID_HANDLE
+	}
+	s.SetInput(C.GoString(keys))
+	return C.IME_OK
+}
+
+//export ime_session_backspace
+func ime_session_backspace(sess C.ime_session_t) C.int32_t {
+	s := getSession(sess)
+	if s == nil {
+		setLastErrorMsg("invalid session handle")
+		return 0
+	}
+	return boolToInt32(s.Backspace())
+}
+
+//export ime_session_reset
+func ime_session_reset(sess C.ime_session_t) C.ime_status_t {
+	s := getSession(sess)
+	if s == nil {
+		setLastErrorMsg("invalid session handle")
+		return C.IME_ERR_INVALID_HANDLE
+	}
+	s.Reset()
+	return C.IME_OK
+}
+
+//export ime_session_commit_raw
+func ime_session_commit_raw(sess C.ime_session_t, outText **C.char) C.ime_status_t {
+	if outText != nil {
+		*outText = nil
+	}
+	s := getSession(sess)
+	if s == nil {
+		setLastErrorMsg("invalid session handle")
+		return C.IME_ERR_INVALID_HANDLE
+	}
+	raw := s.CommitRaw()
+	if outText != nil {
+		*outText = C.CString(raw)
+	}
+	return C.IME_OK
+}
+
+//export ime_session_select
+func ime_session_select(sess C.ime_session_t, index C.int32_t, outRes *C.ime_select_result_t) C.ime_status_t {
+	if outRes == nil {
+		setLastErrorMsg("out_res must not be NULL")
+		return C.IME_ERR_INVALID_ARG
+	}
+	*outRes = C.ime_select_result_t{}
+	s := getSession(sess)
+	if s == nil {
+		setLastErrorMsg("invalid session handle")
+		return C.IME_ERR_INVALID_HANDLE
+	}
+	res := s.Select(int(index))
+	outRes.handled = boolToInt32(res.Handled)
+	outRes.done = boolToInt32(res.Done)
+	if res.Done {
+		outRes.committed = C.CString(res.Committed)
+	} else {
+		outRes.committed = nil
+	}
+	return C.IME_OK
+}
+
+//export ime_session_select_on_page
+func ime_session_select_on_page(sess C.ime_session_t, pageIndex C.int32_t, outRes *C.ime_select_result_t) C.ime_status_t {
+	if outRes == nil {
+		setLastErrorMsg("out_res must not be NULL")
+		return C.IME_ERR_INVALID_ARG
+	}
+	*outRes = C.ime_select_result_t{}
+	s := getSession(sess)
+	if s == nil {
+		setLastErrorMsg("invalid session handle")
+		return C.IME_ERR_INVALID_HANDLE
+	}
+	res := s.SelectOnPage(int(pageIndex))
+	outRes.handled = boolToInt32(res.Handled)
+	outRes.done = boolToInt32(res.Done)
+	if res.Done {
+		outRes.committed = C.CString(res.Committed)
+	} else {
+		outRes.committed = nil
+	}
+	return C.IME_OK
+}
+
+//export ime_session_page_next
+func ime_session_page_next(sess C.ime_session_t) C.int32_t {
+	s := getSession(sess)
+	if s == nil {
+		setLastErrorMsg("invalid session handle")
+		return 0
+	}
+	return boolToInt32(s.PageNext())
+}
+
+//export ime_session_page_prev
+func ime_session_page_prev(sess C.ime_session_t) C.int32_t {
+	s := getSession(sess)
+	if s == nil {
+		setLastErrorMsg("invalid session handle")
+		return 0
+	}
+	return boolToInt32(s.PagePrev())
+}
+
+//export ime_session_set_page_size
+func ime_session_set_page_size(sess C.ime_session_t, pageSize C.int32_t) C.ime_status_t {
+	s := getSession(sess)
+	if s == nil {
+		setLastErrorMsg("invalid session handle")
+		return C.IME_ERR_INVALID_HANDLE
+	}
+	s.SetPageSize(int(pageSize))
+	return C.IME_OK
+}
+
+//export ime_session_set_context
+func ime_session_set_context(sess C.ime_session_t, appID *C.char, precedingText *C.char) C.ime_status_t {
+	s := getSession(sess)
+	if s == nil {
+		setLastErrorMsg("invalid session handle")
+		return C.IME_ERR_INVALID_HANDLE
+	}
+	app, prev := "", ""
+	if appID != nil {
+		app = C.GoString(appID)
+	}
+	if precedingText != nil {
+		prev = C.GoString(precedingText)
+	}
+	s.SetContext(app, prev)
+	return C.IME_OK
+}
+
+//export ime_session_get_state
+func ime_session_get_state(sess C.ime_session_t, outState *C.ime_session_state_t) C.ime_status_t {
+	if outState == nil {
+		setLastErrorMsg("out_state must not be NULL")
+		return C.IME_ERR_INVALID_ARG
+	}
+	*outState = C.ime_session_state_t{}
+	s := getSession(sess)
+	if s == nil {
+		setLastErrorMsg("invalid session handle")
+		return C.IME_ERR_INVALID_HANDLE
+	}
+	st := s.State()
+	outState.raw_keys = C.CString(st.RawKeys)
+	outState.preedit = C.CString(st.Preedit)
+	outState.committed_prefix = C.CString(st.CommittedPrefix)
+	outState.composing = boolToInt32(st.Composing)
+	outState.page = C.int32_t(st.Page)
+	outState.page_size = C.int32_t(st.PageSize)
+	outState.total_pages = C.int32_t(st.TotalPages)
+	outState.total_candidates = C.int32_t(st.TotalCandidates)
+	items, cnt := fillCandArray(st.Candidates)
+	outState.candidates = items
+	outState.candidate_count = cnt
+	outState.associating = boolToInt32(st.Associating)
+	return C.IME_OK
+}
+
+// ---------- Memory cleanup ----------
+
+//export ime_free_string
+func ime_free_string(s *C.char) {
+	if s != nil {
+		C.free(unsafe.Pointer(s))
+	}
+}
+
+//export ime_free_candidates
+func ime_free_candidates(list *C.ime_candidate_list_t) {
+	if list == nil {
+		return
+	}
+	C.imecore_free_cand_array(list.items, list.count)
+	list.items = nil
+	list.count = 0
+}
+
+//export ime_free_session_state
+func ime_free_session_state(state *C.ime_session_state_t) {
+	if state == nil {
+		return
+	}
+	C.free(unsafe.Pointer(state.raw_keys))
+	C.free(unsafe.Pointer(state.preedit))
+	C.free(unsafe.Pointer(state.committed_prefix))
+	C.imecore_free_cand_array(state.candidates, state.candidate_count)
+	*state = C.ime_session_state_t{}
+}
+
+//export ime_free_select_result
+func ime_free_select_result(res *C.ime_select_result_t) {
+	if res == nil {
+		return
+	}
+	C.free(unsafe.Pointer(res.committed))
+	*res = C.ime_select_result_t{}
+}
+
+func main() {}

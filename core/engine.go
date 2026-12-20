@@ -1,0 +1,1371 @@
+package imecore
+
+// engine.go — 线程安全的核心转换引擎（Viterbi 整句解码 + 系统词库 + 负 PMI Bigram + 自学习）。
+
+import (
+	"cmp"
+	"os"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+)
+
+const Version = "1.0.0"
+
+// Config 控制引擎运行参数。
+type Config struct {
+	EnableFuzzy   bool // 是否开启模糊音与纠错（默认 true）
+	EnableRerank  bool // 已加载 MLP 模型时是否启用层内重排（默认 true）
+	EnableAssoc   bool // 上屏后是否给出下一词联想（默认 true）
+	MaxCandidates int  // 单次转换最多返回候选数（默认 20）
+	PageSize      int  // 会话默认每页候选数（默认 5）
+}
+
+// DefaultConfig 返回推荐默认配置。
+func DefaultConfig() Config {
+	return Config{
+		EnableFuzzy:   true,
+		EnableRerank:  true,
+		EnableAssoc:   true,
+		MaxCandidates: 20,
+		PageSize:      5,
+	}
+}
+
+func sanitizeConfig(c Config) Config {
+	if c.MaxCandidates <= 0 {
+		c.MaxCandidates = 20
+	}
+	if c.MaxCandidates > 100 {
+		c.MaxCandidates = 100
+	}
+	if c.PageSize <= 0 {
+		c.PageSize = 5
+	}
+	if c.PageSize > 20 {
+		c.PageSize = 20
+	}
+	return c
+}
+
+// EngineStats 返回引擎当前词库加载统计。
+type EngineStats struct {
+	DictEntries   int
+	BigramEntries int
+	UserWords     int
+	MaxSyl        int
+	HasSysDict    bool
+	HasMLP        bool
+}
+
+// Candidate 表示一条整句或前缀候选。
+type Candidate struct {
+	Word          string  // 候选汉字词/句
+	Pinyin        string  // 对应拼音（空格分隔）
+	Score         float64 // 综合得分，越大越靠前
+	Src           int     // SourceSys / SourcePhrase / SourceUser / SourceRaw
+	ConsumedChars int     // 该候选消耗规范化原始按键串的前缀字节数（供部分选词上屏）
+	Full          bool    // 是否覆盖全部已输入按键
+	Aligned       bool    // 是否音节完全对齐（非前缀补全/延伸预测）
+}
+
+// Engine 封装只读词典、bigram 与用户自学习词库，支持多会话并发安全访问。
+type Engine struct {
+	mu        sync.RWMutex
+	cfg       Config
+	dict      *Dict
+	user      *UserDict
+	mlp       *RerankMLP
+	assoc     *AssocTable
+	assocRank *AssocRanker
+}
+
+// NewEngine 创建新的输入法核心引擎实例。
+func NewEngine(cfg Config) *Engine {
+	return &Engine{
+		cfg:  sanitizeConfig(cfg),
+		dict: NewDict(),
+		user: NewUserDict(),
+	}
+}
+
+func (e *Engine) Config() Config {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.cfg
+}
+
+func (e *Engine) SetConfig(cfg Config) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.cfg = sanitizeConfig(cfg)
+}
+
+func (e *Engine) Stats() EngineStats {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	bi := 0
+	if e.dict.bigram != nil {
+		bi = e.dict.bigram.EntryCount
+	}
+	return EngineStats{
+		DictEntries:   e.dict.Len(),
+		BigramEntries: bi,
+		UserWords:     e.user.Len(),
+		MaxSyl:        e.dict.MaxSyl(),
+		HasSysDict:    e.dict.hasSys,
+		HasMLP:        e.mlp != nil,
+	}
+}
+
+// Dict 返回内部词典指针（仅供低层测试/检查，写入请通过 Engine 方法）。
+func (e *Engine) Dict() *Dict {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.dict
+}
+
+// UserDict 返回用户自学习词库指针。
+func (e *Engine) UserDict() *UserDict {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.user
+}
+
+// LoadBigram 加载 imecore_bigram.bin，并自动回填已加载词典中的 BigramID。
+func (e *Engine) LoadBigram(path string) error {
+	bg, err := LoadBigram(path)
+	if err != nil {
+		return err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, list := range e.dict.byKey {
+		for _, ent := range list {
+			if ent.BigramID > 0 {
+				if _, ok := bg.WordID(ent.Word); !ok {
+					bg.SetWordID(ent.Word, ent.BigramID)
+				}
+			}
+		}
+	}
+	e.dict.SetBigram(bg)
+	return nil
+}
+
+// LoadNativeDict 加载 IMCD v1 词典，例如 dicts/imecore_dict.bin。
+func (e *Engine) LoadNativeDict(path string) (int, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return LoadNativeDict(path, e.dict, e.dict.bigram)
+}
+
+// LoadDataDir 从原生开源数据目录（如 dicts/）依次加载词典、bigram、重排模型，以及可选的联想表和联想排序模型。
+func (e *Engine) LoadDataDir(dir string) (int, error) {
+	biPath := dir + string(os.PathSeparator) + "imecore_bigram.bin"
+	if _, err := os.Stat(biPath); err == nil {
+		if err := e.LoadBigram(biPath); err != nil {
+			return 0, err
+		}
+	}
+	dictPath := dir + string(os.PathSeparator) + "imecore_dict.bin"
+	n, err := e.LoadNativeDict(dictPath)
+	if err != nil {
+		return 0, err
+	}
+	mlpPath := dir + string(os.PathSeparator) + "imecore_rerank.bin"
+	if _, err := os.Stat(mlpPath); err == nil {
+		if err := e.LoadMLP(mlpPath); err != nil {
+			return n, err
+		}
+	}
+	assocPath := dir + string(os.PathSeparator) + "imecore_assoc.bin"
+	if _, err := os.Stat(assocPath); err == nil {
+		table, loadErr := LoadAssocTable(assocPath)
+		if loadErr != nil {
+			return n, loadErr
+		}
+		e.mu.Lock()
+		e.assoc = table
+		e.mu.Unlock()
+	}
+	rankPath := dir + string(os.PathSeparator) + "imecore_assoc_rank.bin"
+	if _, err := os.Stat(rankPath); err == nil {
+		ranker, loadErr := LoadAssocRanker(rankPath)
+		if loadErr != nil {
+			return n, loadErr
+		}
+		e.mu.Lock()
+		e.assocRank = ranker
+		e.mu.Unlock()
+	}
+	return n, nil
+}
+
+// LoadUserDict 从文件加载持久化用户自学习词库。
+func (e *Engine) LoadUserDict(path string) (int, error) {
+	e.mu.RLock()
+	u := e.user
+	e.mu.RUnlock()
+	return u.LoadFile(path)
+}
+
+// SaveUserDict 将用户自学习词库原子落盘。
+func (e *Engine) SaveUserDict(path string) error {
+	e.mu.RLock()
+	u := e.user
+	e.mu.RUnlock()
+	return u.SaveFile(path)
+}
+
+// LoadMLP 加载 IMCM 重排模型（失败时清空已有模型并优雅降级）。
+func (e *Engine) LoadMLP(path string) error {
+	m, err := LoadMLP(path)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err != nil {
+		e.mlp = nil
+		return err
+	}
+	e.mlp = m
+	return nil
+}
+
+// UnloadMLP 卸载当前 MLP 模型（之后转换自动退回基线 Viterbi 排序）。
+func (e *Engine) UnloadMLP() {
+	e.mu.Lock()
+	e.mlp = nil
+	e.mu.Unlock()
+}
+
+// SetRerankEnabled 切换 MLP 重排开关（不卸载已加载的模型权重）。
+func (e *Engine) SetRerankEnabled(enabled bool) {
+	e.mu.Lock()
+	e.cfg.EnableRerank = enabled
+	e.mu.Unlock()
+}
+
+// AddWord 手动向词典添加词条（适用于种子词/测试/热词注入）。
+func (e *Engine) AddWord(word string, syls []string, score float64, src int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.dict.Add(word, syls, score, src)
+	e.dict.Finalize()
+}
+
+// Learn 记录一次用户上屏词条。
+func (e *Engine) Learn(word string, syls []string) {
+	e.mu.RLock()
+	u := e.user
+	e.mu.RUnlock()
+	u.Learn(word, syls)
+}
+
+// LearnPinyin 以空格分隔拼音字符串学习用户词条。
+func (e *Engine) LearnPinyin(word, pinyin string) {
+	syls := strings.Fields(normalizeKeys(pinyin))
+	if len(syls) == 0 {
+		return
+	}
+	e.Learn(word, syls)
+}
+
+// Convert 执行无上下文的整句转换。
+func (e *Engine) Convert(keys string) []Candidate {
+	return e.ConvertWithContext(keys, "")
+}
+
+// ConvertWithContext 执行带前词 bigram 语境的整句转换（例如部分选词后的剩余拼音）。
+// prevWord 可以是已切好的前词，也可以是外层送入的光标前文；core 会自行切出最后一词。
+func (e *Engine) ConvertWithContext(keys, prevWord string) []Candidate {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	prev1, contextLen := resolveConvertContext(e.dict, prevWord)
+	if prev1 == "" {
+		return convertInternal(keys, "", 0, e.dict, e.user, e.mlp, e.cfg)
+	}
+	base := convertInternal(keys, "", 0, e.dict, e.user, e.mlp, e.cfg)
+	ctx := convertInternal(keys, prev1, contextLen, e.dict, e.user, e.mlp, e.cfg)
+	return stabilizeContextCandidates(base, ctx, prev1, e.dict)
+}
+
+// Associate 根据前词返回上屏后的下一词候选，数据只来自当前已加载的自有词典、bigram 与联想表。
+func (e *Engine) Associate(prevWord string) []Candidate {
+	return e.AssociateWithContext("", prevWord)
+}
+
+// AssociateWithContext 使用前两词做 trigram 联想；prev2 为空时退回 bigram/短语联想。
+func (e *Engine) AssociateWithContext(prev2, prevWord string) []Candidate {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.associateWithContextLocked(prev2, prevWord)
+}
+
+func (e *Engine) associateWithContextLocked(prev2, prevWord string) []Candidate {
+	if e == nil || !e.cfg.EnableAssoc || prevWord == "" || e.dict == nil || e.dict.bigram == nil {
+		return nil
+	}
+	bg := e.dict.bigram
+	limit := e.cfg.MaxCandidates
+	if limit <= 0 {
+		limit = 20
+	}
+	tryWords := assocLookupKeys(prevWord)
+	seen := make(map[string]bool)
+	type scored struct {
+		cand Candidate
+		cost float64
+	}
+	var ranked []scored
+	index := make(map[string]int)
+	add := func(word string, ent Entry, score float64) {
+		if word == "" {
+			return
+		}
+		if i, ok := index[word]; ok {
+			if score > ranked[i].cand.Score {
+				ranked[i].cand.Score = score
+				ranked[i].cost = -score
+			}
+			return
+		}
+		seen[word] = true
+		index[word] = len(ranked)
+		ranked = append(ranked, scored{
+			cand: Candidate{
+				Word:    word,
+				Pinyin:  strings.Join(ent.Syls, " "),
+				Score:   score,
+				Src:     SourceSys,
+				Full:    true,
+				Aligned: true,
+			},
+			cost: -score,
+		})
+	}
+	scoreNext := func(prev, word string, ent Entry, base float64, triScore, biScore uint16, phraseHit bool) float64 {
+		// Rank by open next-word frequency. Phrase cost only orders candidates
+		// that the sentence table has not already scored.
+		table := float64(biScore) + 1.35*float64(triScore)
+		if table > 0 {
+			score := 4000 + table
+			if phraseHit {
+				score += 8
+			}
+			return score
+		}
+		score := base
+		if score > 1800 {
+			score = 1800
+		}
+		if phraseHit && assocRuneLen(word) == 1 {
+			score += 4
+		}
+		_ = prev
+		_ = ent
+		return score
+	}
+	for _, suf := range e.dict.PhraseSuffixes(tryWords[0], 80) {
+		if suf.RawCost > assocPhraseCostLimit(tryWords[0], suf.Word) {
+			continue
+		}
+		word, ent, ok := e.dict.normalizeAssocSuffix(tryWords[0], suf.Word)
+		if !ok {
+			continue
+		}
+		var biScore, triScore uint16
+		if e.assoc != nil {
+			biScore = e.assoc.BigramScore(tryWords[0], word)
+			triScore = e.assoc.TrigramScore(prev2, tryWords[0], word)
+			// Long tails such as 先做测试 come from decode-eval sentences, not next-word usage.
+			if assocRuneLen(word) >= 4 && biScore == 0 && triScore == 0 {
+				continue
+			}
+		}
+		add(word, ent, scoreNext(tryWords[0], word, ent, assocPhraseScore(suf.RawCost, ent.RawCost, assocRuneLen(word)), triScore, biScore, true))
+	}
+	if e.assoc != nil {
+		addAssocItem := func(word string, triScore, biScore uint16, base float64) {
+			norm, ent, ok := e.dict.normalizeAssocSuffix(tryWords[0], word)
+			if !ok {
+				found, exists := e.dict.LookupWord(word)
+				if !exists || !e.dict.assocNextOK(tryWords[0], word, found) {
+					return
+				}
+				norm, ent = word, found
+			}
+			add(norm, ent, scoreNext(tryWords[0], norm, ent, base, triScore, biScore, false))
+		}
+		for _, item := range e.assoc.Trigrams(prev2, tryWords[0]) {
+			addAssocItem(item.Word, item.Score, e.assoc.BigramScore(tryWords[0], item.Word), 1200)
+		}
+		for _, item := range e.assoc.Bigrams(tryWords[0]) {
+			addAssocItem(item.Word, 0, item.Score, 1100)
+		}
+	}
+	for _, key := range tryWords {
+		prevID, ok := bg.WordID(key)
+		if !ok || prevID <= 0 {
+			continue
+		}
+		added := 0
+		for _, curID := range bg.RightValues(prevID) {
+			word, ok := bg.WordByID(curID)
+			if !ok || word == "" || word == key || word == prevWord {
+				continue
+			}
+			cost, hit := bg.FindBigramByID(prevID, curID)
+			if !hit {
+				continue
+			}
+			ent, found := e.dict.LookupWord(word)
+			if !found || !e.dict.assocNextOK(key, word, ent) {
+				continue
+			}
+			_, joined := e.dict.LookupWord(key + word)
+			var biScore, triScore uint16
+			if e.assoc != nil {
+				biScore = e.assoc.BigramScore(key, word)
+				triScore = e.assoc.TrigramScore(prev2, key, word)
+			}
+			add(word, ent, scoreNext(key, word, ent, assocBigramScore(ent.RawCost, cost, joined), triScore, biScore, false))
+			added++
+		}
+		if added > 0 || len(ranked) > 0 {
+			break
+		}
+	}
+	if len(ranked) == 0 {
+		return nil
+	}
+	sort.Slice(ranked, func(i, j int) bool {
+		if ranked[i].cost != ranked[j].cost {
+			return ranked[i].cost < ranked[j].cost
+		}
+		return ranked[i].cand.Word < ranked[j].cand.Word
+	})
+	out := make([]Candidate, len(ranked))
+	for i, item := range ranked {
+		out[i] = item.cand
+	}
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out
+}
+
+func assocLookupKeys(prevWord string) []string {
+	keys := []string{prevWord}
+	rs := []rune(prevWord)
+	for n := 4; n >= 2; n-- {
+		if len(rs) > n {
+			suf := string(rs[len(rs)-n:])
+			if suf != prevWord {
+				keys = append(keys, suf)
+			}
+		}
+	}
+	return keys
+}
+
+// NewSession 创建绑定到本引擎的独立输入会话（每个应用窗口/输入框一个）。
+func (e *Engine) NewSession() *Session {
+	e.mu.RLock()
+	ps := e.cfg.PageSize
+	e.mu.RUnlock()
+	return &Session{
+		engine:   e,
+		pageSize: ps,
+	}
+}
+
+// ---------- Viterbi lattice ----------
+
+type node struct {
+	entry    Entry
+	start    int32
+	end      int32
+	fuzzy    int32
+	bigramID int32
+	backptr  int32
+	bestCost float64
+}
+
+const (
+	fuzzyEditCost = 1.0
+	charReward    = 0.7
+	beamWidth     = 40 // 中间层 Viterbi beam 宽度（保证前 20 全句候选无损且长句 O(N) 有界）
+)
+
+type candFeatPair struct {
+	c Candidate
+	f FeatEntry
+}
+
+type convertScratch struct {
+	arena   []node
+	layers  [][]int32
+	pathBuf []int32
+	wordBuf []byte
+	pyBuf   []byte
+	merged  map[string]int32
+	recs    []candRec
+	exact   []Candidate
+	cont    []Candidate
+	prefix  []Candidate
+	exactF  []FeatEntry
+	contF   []FeatEntry
+	prefixF []FeatEntry
+	pairs   []candFeatPair
+}
+
+var convertScratchPool = sync.Pool{
+	New: func() any {
+		return &convertScratch{
+			arena:   make([]node, 0, 512),
+			layers:  make([][]int32, 0, 32),
+			pathBuf: make([]int32, 0, 32),
+			wordBuf: make([]byte, 0, 128),
+			pyBuf:   make([]byte, 0, 128),
+			merged:  make(map[string]int32, 128),
+			recs:    make([]candRec, 0, 128),
+			exact:   make([]Candidate, 0, 128),
+			cont:    make([]Candidate, 0, 64),
+			prefix:  make([]Candidate, 0, 32),
+			exactF:  make([]FeatEntry, 0, 128),
+			contF:   make([]FeatEntry, 0, 64),
+			prefixF: make([]FeatEntry, 0, 32),
+			pairs:   make([]candFeatPair, 0, 128),
+		}
+	},
+}
+
+func acquireConvertScratch() *convertScratch {
+	return convertScratchPool.Get().(*convertScratch)
+}
+
+func releaseConvertScratch(sc *convertScratch) {
+	// 清空池内对外部字符串的引用，避免长期保活大内存；超大缓冲直接丢弃给 GC。
+	if cap(sc.arena) > 8192 {
+		sc.arena = make([]node, 0, 512)
+	} else {
+		clear(sc.arena)
+		sc.arena = sc.arena[:0]
+	}
+	if cap(sc.layers) > 128 {
+		sc.layers = make([][]int32, 0, 32)
+	} else {
+		for i := range sc.layers {
+			if cap(sc.layers[i]) > 512 {
+				sc.layers[i] = nil
+			} else {
+				sc.layers[i] = sc.layers[i][:0]
+			}
+		}
+		sc.layers = sc.layers[:0]
+	}
+	if len(sc.merged) > 2048 {
+		sc.merged = make(map[string]int32, 128)
+	} else {
+		clear(sc.merged)
+	}
+	if cap(sc.recs) > 2048 {
+		sc.recs = make([]candRec, 0, 128)
+	} else {
+		clear(sc.recs)
+		sc.recs = sc.recs[:0]
+	}
+	resetCands := func(s []Candidate, capLim int) []Candidate {
+		if cap(s) > capLim {
+			return make([]Candidate, 0, 64)
+		}
+		clear(s)
+		return s[:0]
+	}
+	resetFeats := func(s []FeatEntry, capLim int) []FeatEntry {
+		if cap(s) > capLim {
+			return make([]FeatEntry, 0, 64)
+		}
+		clear(s)
+		return s[:0]
+	}
+	sc.exact = resetCands(sc.exact, 1024)
+	sc.cont = resetCands(sc.cont, 512)
+	sc.prefix = resetCands(sc.prefix, 256)
+	sc.exactF = resetFeats(sc.exactF, 1024)
+	sc.contF = resetFeats(sc.contF, 512)
+	sc.prefixF = resetFeats(sc.prefixF, 256)
+	if cap(sc.pairs) > 1024 {
+		sc.pairs = make([]candFeatPair, 0, 128)
+	} else {
+		clear(sc.pairs)
+		sc.pairs = sc.pairs[:0]
+	}
+	sc.pathBuf = sc.pathBuf[:0]
+	sc.wordBuf = sc.wordBuf[:0]
+	sc.pyBuf = sc.pyBuf[:0]
+	convertScratchPool.Put(sc)
+}
+
+type featInput struct {
+	runeCount int    // 路径各词 rune 数之和（整句词长）→ f[2]
+	sylCount  int    // 路径音节总数 → f[24]
+	rawCost   int    // 路径有效 RawCost 均值（454..2046 同域；0=全缺失）→ f[23]/f[25]
+	pathCosts [5]int // 阅读顺序前 5 词 RawCost（0=缺失，转 2000 哨兵）→ f[82..86]
+	pathN     int    // 路径词数（pathCosts 有效长度，≤5）
+}
+
+type candRec struct {
+	c       Candidate
+	literal bool
+	full    bool
+	aligned bool
+	extra   int
+	feat    featInput
+}
+
+// Convert 是面向低层调用与测试的无状态转换入口（使用默认配置，不启用 MLP 重排）。
+func Convert(keys string, dict *Dict, user *UserDict) []Candidate {
+	return ConvertWithMLP(keys, dict, user, nil)
+}
+
+// ConvertWithMLP 是显式传入 MLP 模型的无状态转换入口（mlp == nil 时退回基线排序）。
+func ConvertWithMLP(keys string, dict *Dict, user *UserDict, mlp *RerankMLP) []Candidate {
+	if dict != nil && dict.dirtySort {
+		dict.Finalize()
+	}
+	return convertInternal(keys, "", 0, dict, user, mlp, DefaultConfig())
+}
+
+func convertInternal(keys, prevWord string, contextLen int, dict *Dict, user *UserDict, mlp *RerankMLP, cfg Config) []Candidate {
+	syls := normalizeKeys(keys)
+	if syls == "" {
+		return nil
+	}
+	segmentations := SegmentSyllables(syls, cfg.EnableFuzzy)
+	if len(segmentations) == 0 {
+		return nil
+	}
+
+	hasSys := dict != nil && dict.hasSys
+	useMLP := mlp != nil && cfg.EnableRerank
+	var bg *Bigram
+	if dict != nil {
+		bg = dict.bigram
+	}
+	prevBigramID := 0
+	if prevWord != "" && bg != nil {
+		prevBigramID, _ = bg.WordID(prevWord)
+	}
+
+	// 精确转移下界（用于有序 prevLayer 的数学无损提前剪枝）
+	minTrans := 0.0
+	fallbackTrans := 1.0
+	if bg != nil {
+		fallbackTrans = bg.fallbackCost() / costScale
+		minTrans = bg.minCost / costScale
+		if minTrans > fallbackTrans {
+			minTrans = fallbackTrans
+		}
+	} else if dict != nil && len(dict.byWord) > 0 {
+		minTrans = 0.2
+	}
+
+	maxOut := cfg.MaxCandidates
+	if maxOut <= 0 {
+		maxOut = 20
+	}
+	finalBeam := maxOut * 8
+	if finalBeam < 160 {
+		finalBeam = 160
+	}
+
+	sc := acquireConvertScratch()
+	defer releaseConvertScratch(sc)
+
+	merged := sc.merged
+	consider := func(ndIdx int32, seg Seg, full bool) {
+		if ndIdx < 0 {
+			return
+		}
+		arena := sc.arena
+		nd := &arena[ndIdx]
+		if nd.bestCost >= 1e18 {
+			return
+		}
+
+		// 单趟回溯路径到复用缓冲 pathBuf，先用零分配 wordBuf 做去重与优劣判断。
+		path := sc.pathBuf[:0]
+		for cur := ndIdx; cur >= 0; {
+			cnd := &arena[cur]
+			if cnd.start == cnd.end {
+				break
+			}
+			path = append(path, cur)
+			cur = cnd.backptr
+		}
+		sc.pathBuf = path
+		if len(path) == 0 {
+			return
+		}
+
+		var singleWord string
+		var wordBuf []byte
+		sylCnt := 0
+		src := SourcePhrase
+		hasUser, hasSysNode, literal := false, false, false
+		if len(path) == 1 {
+			e := &arena[path[0]].entry
+			singleWord = e.Word
+			if singleWord == "" {
+				return
+			}
+			sylCnt = len(e.Syls)
+			if e.Src < 0 {
+				literal = true
+				src = SourceRaw
+			} else if e.Src == SourceUser {
+				src = SourceUser
+			} else if e.Src == SourceSys {
+				src = SourceSys
+			}
+		} else {
+			wordBuf = sc.wordBuf[:0]
+			for i := len(path) - 1; i >= 0; i-- {
+				e := &arena[path[i]].entry
+				wordBuf = append(wordBuf, e.Word...)
+				sylCnt += len(e.Syls)
+				if e.Src < 0 {
+					literal = true
+				} else if e.Src == SourceUser {
+					hasUser = true
+				} else if e.Src == SourceSys {
+					hasSysNode = true
+				}
+			}
+			sc.wordBuf = wordBuf
+			if len(wordBuf) == 0 {
+				return
+			}
+			if hasUser {
+				src = SourceUser
+			} else if hasSysNode {
+				src = SourceSys
+			} else if literal {
+				src = SourceRaw
+			}
+		}
+
+		ndEnd := int(nd.end)
+		extra := sylCnt - ndEnd
+		if extra < 0 {
+			extra = 0
+		}
+		extends := pathExtends(nd, seg)
+		aligned := full && !literal && extra == 0 && !extends
+
+		consumedKeys := sumU8(seg.RawLen, 0, ndEnd)
+		if consumedKeys == 0 {
+			consumedKeys = ndEnd * 2
+		}
+		consumedOffset := len(syls)
+		if !full && ndEnd > 0 && ndEnd <= len(seg.RawEnd) {
+			consumedOffset = seg.RawEnd[ndEnd-1]
+		}
+
+		score := float64(consumedKeys)*charReward - nd.bestCost
+		if full && !literal {
+			if aligned {
+				score += 3.0
+			} else {
+				score += 1.2
+			}
+		}
+
+		// 零分配检查是否已存在且更优；落败候选直接返回，跳过字符串与特征分配。
+		var oldIdx int32
+		var exists bool
+		if singleWord != "" {
+			oldIdx, exists = merged[singleWord]
+		} else {
+			oldIdx, exists = merged[string(wordBuf)]
+		}
+		if exists {
+			if !betterCandFields(literal, aligned, full, score, &sc.recs[oldIdx]) {
+				return
+			}
+		}
+
+		var pyStr string
+		if len(path) == 1 && len(arena[path[0]].entry.Syls) == 1 {
+			pyStr = arena[path[0]].entry.Syls[0]
+		} else {
+			pyBuf := sc.pyBuf[:0]
+			firstSyl := true
+			for i := len(path) - 1; i >= 0; i-- {
+				for _, sy := range arena[path[i]].entry.Syls {
+					if !firstSyl {
+						pyBuf = append(pyBuf, ' ')
+					}
+					firstSyl = false
+					pyBuf = append(pyBuf, sy...)
+				}
+			}
+			sc.pyBuf = pyBuf
+			pyStr = string(pyBuf)
+		}
+
+		var rec *candRec
+		if exists {
+			rec = &sc.recs[oldIdx]
+			rec.c.Pinyin = pyStr
+			rec.c.Score = score
+			rec.c.Src = src
+			rec.c.ConsumedChars = consumedOffset
+			rec.c.Full = full
+			rec.c.Aligned = aligned
+			rec.literal = literal
+			rec.full = full
+			rec.aligned = aligned
+			rec.extra = extra
+			rec.feat = featInput{}
+		} else {
+			wordStr := singleWord
+			if wordStr == "" {
+				wordStr = string(wordBuf)
+			}
+			recIdx := int32(len(sc.recs))
+			sc.recs = append(sc.recs, candRec{
+				c: Candidate{
+					Word:          wordStr,
+					Pinyin:        pyStr,
+					Score:         score,
+					Src:           src,
+					ConsumedChars: consumedOffset,
+					Full:          full,
+					Aligned:       aligned,
+				},
+				literal: literal, full: full, aligned: aligned, extra: extra,
+			})
+			merged[wordStr] = recIdx
+			rec = &sc.recs[recIdx]
+		}
+		if useMLP {
+			collectFeatInputPath(arena, path, &rec.feat)
+		}
+	}
+
+	maxL := 0
+	if dict != nil && dict.maxSyl > maxL {
+		maxL = dict.maxSyl
+	}
+	if user != nil {
+		if uMax := user.MaxSyl(); uMax > maxL {
+			maxL = uMax
+		}
+	}
+
+	minSegFuzzy := 1 << 30
+	minSegLen := 1 << 30
+	for _, seg := range segmentations {
+		f := sumU8(seg.Fuzzy, 0, len(seg.Syls))
+		if f < minSegFuzzy || (f == minSegFuzzy && len(seg.Syls) < minSegLen) {
+			minSegFuzzy = f
+			minSegLen = len(seg.Syls)
+		}
+	}
+
+	hasUserWords := user != nil && user.Len() > 0
+	longInput := len(syls) > 24 && len(segmentations) > 16
+	evalExact, evalFuzzy := 0, 0
+
+	for _, seg := range segmentations {
+		toks := seg.Syls
+		n := len(toks)
+		segFuzzy := sumU8(seg.Fuzzy, 0, n)
+		if longInput {
+			if n > minSegLen+3 {
+				continue
+			}
+			if segFuzzy == 0 {
+				if evalExact >= 16 {
+					continue
+				}
+				evalExact++
+			} else {
+				if evalFuzzy >= 8 {
+					continue
+				}
+				evalFuzzy++
+			}
+		}
+
+		// 重置并复用 arena 与 layers
+		sc.arena = sc.arena[:0]
+		if cap(sc.layers) < n+1 {
+			sc.layers = make([][]int32, n+1)
+		} else {
+			sc.layers = sc.layers[:n+1]
+		}
+		for i := 0; i <= n; i++ {
+			sc.layers[i] = sc.layers[i][:0]
+		}
+		// BOS 节点固定在 arena[0]
+		sc.arena = append(sc.arena, node{backptr: -1, bestCost: 0})
+		sc.layers[0] = append(sc.layers[0], 0)
+
+		for i := 0; i < n; i++ {
+			leaves := false
+			for L := 1; L <= maxL && i+L <= n; L++ {
+				span := toks[i : i+L]
+				atTail := i+L == n
+				partial := seg.Partial && atTail
+
+				fCost := int32(sumU8(seg.Fuzzy, i, i+L))
+				addEntries := func(es []Entry, limit int) {
+					if len(es) == 0 {
+						return
+					}
+					leaves = true
+					if limit > 0 && len(es) > limit {
+						es = es[:limit]
+					}
+					dst := i + L
+					for idx := range es {
+						e := es[idx]
+						bid := int32(e.BigramID)
+						if bid == 0 && bg != nil {
+							if id, ok := bg.WordID(e.Word); ok {
+								bid = int32(id)
+							}
+						}
+						nodeID := int32(len(sc.arena))
+						sc.arena = append(sc.arena, node{
+							entry:    e,
+							start:    int32(i),
+							end:      int32(dst),
+							fuzzy:    fCost,
+							bigramID: bid,
+							backptr:  -1,
+							bestCost: 1e18,
+						})
+						sc.layers[dst] = append(sc.layers[dst], nodeID)
+					}
+				}
+
+				lim := maxSpanNodes
+				if i == 0 && L == n {
+					lim = maxFullNodes
+				}
+				if hasUserWords {
+					addEntries(user.lookupLimit(span, partial, cfg.EnableFuzzy, lim), lim)
+				}
+				if dict != nil {
+					addEntries(dict.lookup(span, partial, cfg.EnableFuzzy), lim)
+				}
+				if atTail && !seg.Partial && (i == 0 || L >= 2) {
+					if hasUserWords {
+						addEntries(user.lookupContLimit(span, maxContKeep), maxContKeep)
+					}
+					if dict != nil {
+						addEntries(dict.lookupCont(span), maxContKeep)
+					}
+				}
+			}
+			if !leaves && i+1 <= n {
+				syl := toks[i : i+1]
+				e := Entry{Word: syl[0], Syls: syl, Score: 0.05, Src: SourceRaw}
+				nodeID := int32(len(sc.arena))
+				sc.arena = append(sc.arena, node{
+					entry:    e,
+					start:    int32(i),
+					end:      int32(i + 1),
+					fuzzy:    int32(sumU8(seg.Fuzzy, i, i+1)),
+					backptr:  -1,
+					bestCost: 1e18,
+				})
+				sc.layers[i+1] = append(sc.layers[i+1], nodeID)
+			}
+		}
+		if len(sc.layers[n]) == 0 {
+			continue
+		}
+
+		arena := sc.arena
+		bosBaseCost := 1.0
+		if hasSys {
+			bosBaseCost = 0.0
+		}
+		hasByWord := dict != nil && len(dict.byWord) > 0
+
+		for end := 1; end <= n; end++ {
+			layer := sc.layers[end]
+			for _, curIdx := range layer {
+				cur := &arena[curIdx]
+				prevLayer := sc.layers[cur.start]
+				if len(prevLayer) == 0 {
+					continue
+				}
+				nCost := nodeCost(cur.entry, hasSys) + float64(cur.fuzzy)*fuzzyEditCost
+
+				// 起点为 BOS：单前驱 O(1)
+				if cur.start == 0 {
+					tc := bosBaseCost
+					if prevBigramID > 0 && bg != nil && cur.bigramID > 0 {
+						if bi, ok := bg.FindBigramByID(prevBigramID, int(cur.bigramID)); ok {
+							tc = bi / costScale
+						}
+					}
+					cur.bestCost = nCost + tc
+					cur.backptr = 0
+					continue
+				}
+
+				// Bigram 模式下 cur 无 bigramID：全部前驱转移代价恒为 fallbackTrans，有序层首即最优 O(1)
+				if bg != nil && cur.bigramID == 0 {
+					p0 := prevLayer[0]
+					if arena[p0].bestCost < 1e18 {
+						cur.bestCost = arena[p0].bestCost + nCost + fallbackTrans
+						cur.backptr = p0
+					}
+					continue
+				}
+
+				best := 1e18
+				bestPrev := int32(-1)
+				cID := int(cur.bigramID)
+				for _, prevIdx := range prevLayer {
+					prev := &arena[prevIdx]
+					pCost := prev.bestCost
+					if pCost >= 1e18 {
+						break
+					}
+					// prevLayer 已按 bestCost 升序，下界无法优于当前最优时可无损提前结束
+					if pCost+nCost+minTrans >= best {
+						break
+					}
+					var tc float64
+					if bg != nil {
+						if prev.bigramID > 0 {
+							tc = bg.BigramCostByID(int(prev.bigramID), cID) / costScale
+						} else {
+							tc = fallbackTrans
+						}
+					} else if hasByWord {
+						w := prev.entry.Word + cur.entry.Word
+						if len([]rune(w)) >= 3 && dict.byWord[w] {
+							tc = 0.2
+						} else {
+							tc = 1.0
+						}
+					} else {
+						tc = 1.0
+					}
+					if c := pCost + nCost + tc; c < best {
+						best = c
+						bestPrev = prevIdx
+					}
+				}
+				cur.bestCost = best
+				cur.backptr = bestPrev
+			}
+
+			// 升序排序以支持下一层下界剪枝，并对中间层应用 beam pruning
+			if len(layer) > 1 {
+				slices.SortFunc(layer, func(a, b int32) int {
+					return cmp.Compare(arena[a].bestCost, arena[b].bestCost)
+				})
+			}
+			if end < n && len(layer) > beamWidth {
+				sc.layers[end] = layer[:beamWidth]
+			} else if end == n && len(layer) > finalBeam {
+				sc.layers[end] = layer[:finalBeam]
+			}
+		}
+
+		for _, ndIdx := range sc.layers[n] {
+			consider(ndIdx, seg, true)
+		}
+		if segFuzzy == minSegFuzzy && n == minSegLen {
+			for end := 1; end < n; end++ {
+				if len(sc.layers[end]) > 0 {
+					consider(sc.layers[end][0], seg, false)
+				}
+			}
+		}
+	}
+
+	cleanFull := false
+	for i := range sc.recs {
+		if sc.recs[i].full && !sc.recs[i].literal {
+			cleanFull = true
+			break
+		}
+	}
+	exact := sc.exact[:0]
+	cont := sc.cont[:0]
+	prefix := sc.prefix[:0]
+	exactF := sc.exactF[:0]
+	contF := sc.contF[:0]
+	prefixF := sc.prefixF[:0]
+	var fu *featUser
+	if useMLP {
+		fu = newFeatUser(user)
+	}
+	for i := range sc.recs {
+		rec := &sc.recs[i]
+		if cleanFull && rec.literal {
+			continue
+		}
+		switch {
+		case rec.aligned:
+			exact = append(exact, rec.c)
+			if useMLP {
+				exactF = append(exactF, rec.feat.featEntry(&rec.c, fu, contextLen))
+			}
+		case rec.full && !rec.literal && rec.extra <= maxContExtra:
+			cont = append(cont, rec.c)
+			if useMLP {
+				contF = append(contF, rec.feat.featEntry(&rec.c, fu, contextLen))
+			}
+		case rec.full && !rec.literal:
+		default:
+			prefix = append(prefix, rec.c)
+			if useMLP {
+				prefixF = append(prefixF, rec.feat.featEntry(&rec.c, fu, contextLen))
+			}
+		}
+	}
+	sc.exact, sc.cont, sc.prefix = exact, cont, prefix
+	sc.exactF, sc.contF, sc.prefixF = exactF, contF, prefixF
+
+	if useMLP {
+		sc.pairs = sortCandsWithFeatsBuf(exact, exactF, sc.pairs)
+		sc.pairs = sortCandsWithFeatsBuf(cont, contF, sc.pairs)
+		sc.pairs = sortCandsWithFeatsBuf(prefix, prefixF, sc.pairs)
+		// 仅对可能进入最终候选窗口的头部候选做 MLP 重排，避免极端长句对数百尾部候选做无效前向计算。
+		exactCap := maxOut * 6
+		if exactCap < 128 {
+			exactCap = 128
+		}
+		if len(exact) > exactCap {
+			exact = exact[:exactCap]
+			exactF = exactF[:exactCap]
+		}
+		auxCap := maxOut * 2
+		if auxCap < 40 {
+			auxCap = 40
+		}
+		if len(cont) > auxCap {
+			cont = cont[:auxCap]
+			contF = contF[:auxCap]
+		}
+		if len(prefix) > auxCap {
+			prefix = prefix[:auxCap]
+			prefixF = prefixF[:auxCap]
+		}
+		rerankLayer(exact, exactF, mlp)
+		rerankLayer(cont, contF, mlp)
+		rerankLayer(prefix, prefixF, mlp)
+	} else {
+		sortCands(exact)
+		sortCands(cont)
+		sortCands(prefix)
+	}
+
+	if len(exact) > 0 && len(cont) > 3 {
+		cont = cont[:3]
+	}
+	totalAvail := len(exact) + len(cont) + len(prefix)
+	if totalAvail == 0 {
+		return nil
+	}
+	outCap := totalAvail
+	if outCap > maxOut {
+		outCap = maxOut
+	}
+	out := make([]Candidate, 0, outCap)
+
+	// 保留至少 3 个（若存在）最高分前缀候选，确保长句输入（如 4 音节以上）仍可通过 Session 进行逐词部分选词；
+	// 当 full 候选本身不足 headCap 时，剩余名额全部补给 prefix 候选。
+	if totalAvail > maxOut && len(prefix) > 0 && maxOut >= 10 {
+		reserve := len(prefix)
+		if reserve > 3 {
+			reserve = 3
+		}
+		headCap := maxOut - reserve
+		for _, c := range exact {
+			if len(out) >= headCap {
+				break
+			}
+			if c.Full {
+				out = append(out, c)
+			}
+		}
+		for _, c := range cont {
+			if len(out) >= headCap {
+				break
+			}
+			if c.Full {
+				out = append(out, c)
+			}
+		}
+		keepPrefix := maxOut - len(out)
+		if keepPrefix > len(prefix) {
+			keepPrefix = len(prefix)
+		}
+		out = append(out, prefix[:keepPrefix]...)
+		return out
+	}
+
+	out = append(out, exact...)
+	if len(out) < outCap {
+		rem := outCap - len(out)
+		if rem > len(cont) {
+			rem = len(cont)
+		}
+		out = append(out, cont[:rem]...)
+	}
+	if len(out) < outCap {
+		rem := outCap - len(out)
+		if rem > len(prefix) {
+			rem = len(prefix)
+		}
+		out = append(out, prefix[:rem]...)
+	}
+	return out
+}
+
+func betterCandFields(literal, aligned, full bool, score float64, old *candRec) bool {
+	if literal != old.literal {
+		return !literal
+	}
+	if aligned != old.aligned {
+		return aligned
+	}
+	if full != old.full {
+		return full
+	}
+	return score > old.c.Score
+}
+
+func sumU8(mask []uint8, start, end int) int {
+	n := 0
+	for i := start; i < end && i < len(mask); i++ {
+		n += int(mask[i])
+	}
+	return n
+}
+
+func sortCandsWithFeatsBuf(out []Candidate, feats []FeatEntry, buf []candFeatPair) []candFeatPair {
+	if len(out) <= 1 {
+		return buf
+	}
+	if len(feats) != len(out) {
+		sortCands(out)
+		return buf
+	}
+	if cap(buf) < len(out) {
+		buf = make([]candFeatPair, len(out))
+	} else {
+		buf = buf[:len(out)]
+	}
+	for i := range out {
+		buf[i] = candFeatPair{c: out[i], f: feats[i]}
+	}
+	slices.SortStableFunc(buf, func(a, b candFeatPair) int {
+		if a.c.Score != b.c.Score {
+			if a.c.Score > b.c.Score {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(a.c.Word, b.c.Word)
+	})
+	for i := range out {
+		out[i] = buf[i].c
+		feats[i] = buf[i].f
+	}
+	return buf
+}
+
+func sortCands(out []Candidate) {
+	if len(out) <= 1 {
+		return
+	}
+	slices.SortFunc(out, func(a, b Candidate) int {
+		if a.Score != b.Score {
+			if a.Score > b.Score {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(a.Word, b.Word)
+	})
+}
+
+func (fi *featInput) featEntry(c *Candidate, fu *featUser, contextLen int) FeatEntry {
+	n := fi.pathN
+	if n > 5 {
+		n = 5
+	}
+	var pc []int
+	if n > 0 {
+		pc = fi.pathCosts[:n]
+	}
+	return FeatEntry{
+		Word:       c.Word,
+		Pinyin:     c.Pinyin,
+		Src:        c.Src,
+		RuneCount:  fi.runeCount,
+		SylCount:   fi.sylCount,
+		RawCost:    fi.rawCost,
+		PathCosts:  pc,
+		UserCount:  fu.count(c.Word),
+		ContextLen: contextLen,
+	}
+}
+
+func collectFeatInputPath(arena []node, path []int32, fi *featInput) {
+	sum, cnt, slot := 0, 0, 0
+	for i := len(path) - 1; i >= 0; i-- {
+		e := &arena[path[i]].entry
+		fi.runeCount += len([]rune(e.Word))
+		fi.sylCount += len(e.Syls)
+		if slot < 5 {
+			fi.pathCosts[slot] = int(e.RawCost)
+			fi.pathN = slot + 1
+			slot++
+		}
+		if e.RawCost > 0 {
+			sum += int(e.RawCost)
+			cnt++
+		}
+	}
+	if cnt > 0 {
+		fi.rawCost = sum / cnt
+	}
+}
+
+func pathExtends(nd *node, seg Seg) bool {
+	if int(nd.end) != len(seg.Syls) {
+		return false
+	}
+	covered := seg.Syls[nd.start:nd.end]
+	e := &nd.entry
+	if len(e.Syls) != len(covered) {
+		return len(e.Syls) > len(covered)
+	}
+	return seg.Partial && e.Syls[len(e.Syls)-1] != covered[len(covered)-1]
+}
+
+func nodeCost(e Entry, hasSys bool) float64 {
+	if e.RawCost > 0 {
+		return e.RawCost / costScale
+	}
+	if hasSys && e.Src == SourcePhrase {
+		return 2.4 + 10.0/(1.0+e.Score)
+	}
+	return 10.0 / (1.0 + e.Score)
+}

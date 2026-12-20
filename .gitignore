@@ -1,0 +1,12 @@
+build/
+dist/
+*.so
+*.so.*
+*.dylib
+*.dll
+*.lib
+*.a
+*.o
+/imecore-cli
+__pycache__/
+*.pyc

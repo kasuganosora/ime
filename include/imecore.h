@@ -1,0 +1,188 @@
+/*
+ * imecore.h — Stable C11 ABI for the imecore Pinyin input method engine.
+ *
+ * Architecture:
+ *   Layer 1 (core/)     : Pure Go engine (Viterbi lattice, dict, bigram, userdict, session)
+ *   Layer 2 (capi/)     : C shared/static library implementing this header (libimecore)
+ *   Layer 3 (wrappers/) : OS-native IME adapters (macOS IMK, Linux Fcitx5, Windows TSF, C++17)
+ *
+ * Threading & Ownership:
+ *   - ime_engine_t and ime_session_t are opaque uint64_t handles (0 == invalid).
+ *   - Multiple threads may share a single ime_engine_t concurrently.
+ *   - Each ime_session_t is internally synchronized and safe for concurrent calls.
+ *   - Heap allocations returned in output structs MUST be released with the matching
+ *     ime_free_* function. All ime_free_* functions are null-safe and zero their structs.
+ */
+#ifndef IMECORE_H
+#define IMECORE_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#if defined(_WIN32) || defined(__CYGWIN__)
+#  if defined(IMECORE_STATIC)
+#    define IMECORE_API
+#  elif defined(IMECORE_EXPORTS)
+#    define IMECORE_API __declspec(dllexport)
+#  else
+#    define IMECORE_API __declspec(dllimport)
+#  endif
+#else
+#  if defined(__GNUC__) && __GNUC__ >= 4
+#    define IMECORE_API __attribute__((visibility("default")))
+#  else
+#    define IMECORE_API
+#  endif
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define IMECORE_ABI_VERSION 1u
+#define IME_INVALID_HANDLE  ((uint64_t)0)
+
+typedef uint64_t ime_engine_t;
+typedef uint64_t ime_session_t;
+
+typedef enum ime_status {
+    IME_OK                 = 0,
+    IME_ERR_INVALID_ARG    = 1,
+    IME_ERR_INVALID_HANDLE = 2,
+    IME_ERR_IO             = 3,
+    IME_ERR_INTERNAL       = 4
+} ime_status_t;
+
+typedef enum ime_source {
+    IME_SRC_RAW  = -1,
+    IME_SRC_SYS  = 0,
+    IME_SRC_PHRASE = 1,
+    IME_SRC_USER = 2
+} ime_source_t;
+
+typedef struct ime_config {
+    int32_t page_size;      /* Candidates per page (default: 5) */
+    int32_t max_candidates; /* Max candidates per query (default: 20) */
+    int32_t enable_fuzzy;   /* Non-zero to enable fuzzy pinyin & typo tolerance (default: 1) */
+} ime_config_t;
+
+typedef struct ime_engine_stats {
+    int32_t dict_entries;
+    int32_t user_words;
+    int32_t bigram_entries;
+    int32_t has_sys_dict;
+    int32_t has_mlp;
+} ime_engine_stats_t;
+
+typedef struct ime_candidate {
+    char   *word;           /* UTF-8 candidate text */
+    char   *pinyin;         /* Space-separated canonical pinyin */
+    double  score;          /* Higher is better */
+    int32_t src;            /* ime_source_t */
+    int32_t consumed_chars; /* Bytes of raw input consumed by this candidate */
+    int32_t is_full;        /* Non-zero if candidate covers the entire raw input */
+    int32_t is_aligned;     /* Non-zero if exact syllable-aligned full candidate */
+} ime_candidate_t;
+
+typedef struct ime_candidate_list {
+    ime_candidate_t *items;
+    size_t           count;
+} ime_candidate_list_t;
+
+typedef struct ime_session_state {
+    char               *raw_keys;         /* Remaining unconsumed raw pinyin keys */
+    char               *preedit;          /* Formatted preedit (committed prefix + segmented pinyin) */
+    char               *committed_prefix; /* Partial words selected so far in this composition */
+    int32_t             composing;        /* Non-zero while composing */
+    int32_t             page;             /* Current 0-based page index */
+    int32_t             page_size;        /* Candidates per page */
+    int32_t             total_pages;      /* Total page count */
+    int32_t             total_candidates; /* Total candidates across all pages */
+    ime_candidate_t    *candidates;       /* Candidates on the current page */
+    size_t              candidate_count;  /* Length of candidates[] */
+    int32_t             associating;      /* Non-zero while showing post-commit associations */
+} ime_session_state_t;
+
+typedef struct ime_select_result {
+    char   *committed; /* Non-NULL UTF-8 committed text when done != 0; free with ime_free_select_result */
+    int32_t handled;   /* Non-zero if selection index was valid */
+    int32_t done;      /* Non-zero if composition finished and text should be committed to host */
+} ime_select_result_t;
+
+#ifndef IMECORE_BUILDING_CGO
+
+/* ---------- Library metadata & error reporting ---------- */
+
+IMECORE_API uint32_t    ime_abi_version(void);
+IMECORE_API const char *ime_version(void);
+
+/* Copies the last error message (NUL-terminated) into buf and returns its length (excluding NUL).
+ * Passing buf == NULL or cap == 0 queries the required length. */
+IMECORE_API size_t      ime_last_error(char *buf, size_t cap);
+
+/* ---------- Engine lifecycle & dictionary loading ---------- */
+
+IMECORE_API ime_config_t ime_config_default(void);
+IMECORE_API ime_engine_t ime_engine_new(const ime_config_t *cfg);
+IMECORE_API ime_status_t ime_engine_free(ime_engine_t eng);
+
+IMECORE_API ime_status_t ime_engine_set_config(ime_engine_t eng, const ime_config_t *cfg);
+IMECORE_API ime_status_t ime_engine_get_stats(ime_engine_t eng, ime_engine_stats_t *out_stats);
+
+IMECORE_API ime_status_t ime_engine_load_bigram(ime_engine_t eng, const char *path);
+IMECORE_API ime_status_t ime_engine_load_native_dict(ime_engine_t eng, const char *path, int32_t *out_count);
+IMECORE_API ime_status_t ime_engine_load_data_dir(ime_engine_t eng, const char *dir, int32_t *out_count);
+IMECORE_API ime_status_t ime_engine_load_user_dict(ime_engine_t eng, const char *path, int32_t *out_count);
+IMECORE_API ime_status_t ime_engine_save_user_dict(ime_engine_t eng, const char *path);
+IMECORE_API ime_status_t ime_engine_load_mlp(ime_engine_t eng, const char *path);
+IMECORE_API ime_status_t ime_engine_set_rerank_enabled(ime_engine_t eng, int32_t enabled);
+
+IMECORE_API ime_status_t ime_engine_add_word(ime_engine_t eng, const char *word, const char *pinyin, double score, int32_t src);
+IMECORE_API ime_status_t ime_engine_learn(ime_engine_t eng, const char *word, const char *pinyin);
+
+/* ---------- Stateless conversion ---------- */
+
+IMECORE_API ime_status_t ime_engine_convert(
+    ime_engine_t          eng,
+    const char           *keys,
+    const char           *prev_word,
+    ime_candidate_list_t *out_list);
+
+/* ---------- Stateful input session (one per host input context) ---------- */
+
+IMECORE_API ime_session_t ime_session_new(ime_engine_t eng);
+IMECORE_API ime_status_t  ime_session_free(ime_session_t sess);
+
+IMECORE_API int32_t      ime_session_push_key(ime_session_t sess, char ch);
+IMECORE_API ime_status_t ime_session_set_input(ime_session_t sess, const char *keys);
+IMECORE_API int32_t      ime_session_backspace(ime_session_t sess);
+IMECORE_API ime_status_t ime_session_reset(ime_session_t sess);
+IMECORE_API ime_status_t ime_session_commit_raw(ime_session_t sess, char **out_text);
+
+IMECORE_API ime_status_t ime_session_select(ime_session_t sess, int32_t index, ime_select_result_t *out_res);
+IMECORE_API ime_status_t ime_session_select_on_page(ime_session_t sess, int32_t page_index, ime_select_result_t *out_res);
+IMECORE_API int32_t      ime_session_page_next(ime_session_t sess);
+IMECORE_API int32_t      ime_session_page_prev(ime_session_t sess);
+IMECORE_API ime_status_t ime_session_set_page_size(ime_session_t sess, int32_t page_size);
+/* Inject host context supplied by the outer wrapper/service.
+ * app_id is the host application identifier (bundle ID / program name); may be empty.
+ * preceding_text is the raw text before the caret. Core segments it locally.
+ * Pass an empty string when the outer service cannot read host text. */
+IMECORE_API ime_status_t ime_session_set_context(ime_session_t sess, const char *app_id, const char *preceding_text);
+
+IMECORE_API ime_status_t ime_session_get_state(ime_session_t sess, ime_session_state_t *out_state);
+
+/* ---------- Memory cleanup ---------- */
+
+IMECORE_API void ime_free_string(char *s);
+IMECORE_API void ime_free_candidates(ime_candidate_list_t *list);
+IMECORE_API void ime_free_session_state(ime_session_state_t *state);
+IMECORE_API void ime_free_select_result(ime_select_result_t *res);
+
+#endif /* IMECORE_BUILDING_CGO */
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* IMECORE_H */

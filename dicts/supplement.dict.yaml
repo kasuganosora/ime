@@ -1,0 +1,186 @@
+# imecore dicts supplement dictionary
+# License: MIT / CC0 (original hand-curated open supplement for rime-ice)
+# Format: word<TAB>pinyin<TAB>weight
+---
+name: imecore_supplement
+version: "2026-12-18"
+sort: by_weight
+...
+# Colloquial readings omitted by rime-ice
+那	nei	250000
+哪	nei	120000
+谁	shei	1100000
+这	zhei	2000000
+个儿	ge er	30000
+一块儿	yi kuai er	40000
+
+# Modern AI / Engineering / Cloud terms missing or underweight in rime-ice
+大语言模型	da yu yan mo xing	180000
+大模型	da mo xing	260000
+智能体	zhi neng ti	180000
+多模态	duo mo tai	150000
+提示词	ti shi ci	140000
+向量数据库	xiang liang shu ju ku	90000
+推理加速	tui li jia su	80000
+具身智能	ju shen zhi neng	110000
+端侧模型	duan ce mo xing	70000
+端侧推理	duan ce tui li	60000
+模型量化	mo xing liang hua	80000
+强化学习	qiang hua xue xi	140000
+上下文窗口	shang xia wen chuang kou	70000
+代码补全	dai ma bu quan	120000
+云原生	yun yuan sheng	160000
+微服务	wei fu wu	150000
+微前端	wei qian duan	80000
+容器编排	rong qi bian pai	90000
+全栈开发	quan zhan kai fa	100000
+并发安全	bing fa an quan	110000
+压力测试	ya li ce shi	150000
+基准测试	ji zhun ce shi	100000
+回归测试	hui gui ce shi	120000
+单元测试	dan yuan ce shi	150000
+集成测试	ji cheng ce shi	120000
+反向代理	fan xiang dai li	120000
+负载均衡	fu zai jun heng	140000
+消息队列	xiao xi dui lie	130000
+分布式系统	fen bu shi xi tong	130000
+可观测性	ke guan ce xing	90000
+零信任	ling xin ren	90000
+供应链安全	gong ying lian an quan	90000
+网络安全	wang luo an quan	180000
+网络安全演示	wang luo an quan yan shi	30000
+动态链接库	dong tai lian jie ku	90000
+静态链接库	jing tai lian jie ku	70000
+跨平台	kua ping tai	140000
+输入法	shu ru fa	200000
+自动驾驶	zi dong jia shi	180000
+智能驾驶	zhi neng jia shi	150000
+低空经济	di kong jing ji	120000
+新质生产力	xin zhi sheng chan li	140000
+新能源汽车	xin neng yuan qi che	180000
+量子计算	liang zi ji suan	110000
+算力中心	suan li zhong xin	90000
+
+# Everyday high-frequency phrases & collocations
+请输入	qing shu ru	120000
+今天天气很好	jin tian tian qi hen hao	80000
+今天天气	jin tian tian qi	100000
+几点钟了	ji dian zhong le	60000
+什么时候	shen me shi hou	300000
+能不能	neng bu neng	200000
+好不好	hao bu hao	180000
+行不行	xing bu xing	140000
+有没有	you mei you	300000
+是不是	shi bu shi	300000
+看不看	kan bu kan	80000
+去不去	qu bu qu	80000
+来不来	lai bu lai	80000
+情绪价值	qing xu jia zhi	150000
+松弛感	song chi gan	120000
+显眼包	xian yan bao	100000
+特种兵旅游	te zhong bing lv you	80000
+城市漫步	cheng shi man bu	80000
+饭搭子	fan da zi	90000
+旅游搭子	lv you da zi	80000
+性价比	xing jia bi	250000
+质价比	zhi jia bi	90000
+沉浸式	chen jin shi	150000
+一站式	yi zhan shi	150000
+全方位	quan fang wei	160000
+高质量发展	gao zhi liang fa zhan	180000
+数字化转型	shu zi hua zhuan xing	150000
+人工智能	ren gong zhi neng	260000
+北京大学	bei jing da xue	260000
+清华大学	qing hua da xue	260000
+复旦大学	fu dan da xue	200000
+上海交通大学	shang hai jiao tong da xue	180000
+浙江大学	zhe jiang da xue	200000
+中国科学技术大学	zhong guo ke xue ji shu da xue	150000
+天气预报	tian qi yu bao	200000
+中国人民	zhong guo ren min	220000
+中华人民共和国	zhong hua ren min gong he guo	350000
+十四	shi si	120000
+十二	shi er	110000
+一十	yi shi	80000
+订票	ding piao	160000
+订一张	ding yi zhang	140000
+订火车票	ding huo che piao	120000
+我想订	wo xiang ding	130000
+预订单	yu ding dan	90000
+成都	cheng du	560000
+什么	shen me	560000
+什么	shen mo	560000
+怎么	zen me	560000
+怎么	zen mo	560000
+哪里	na li	560000
+在哪	zai na	220000
+采购	cai gou	120000
+号码	hao ma	160000
+晚点	wan dian	120000
+请把	qing ba	280000
+先做	xian zuo	180000
+我们先	wo men xian	180000
+今天有雨	jin tian you yu	200000
+我们先做	wo men xian zuo	160000
+先做测试	xian zuo ce shi	140000
+帮我看下	bang wo kan xia	150000
+我们先做测试	wo men xian zuo ce shi	120000
+穿衣	chuan yi	120000
+在哪里	zai na li	280000
+抖音	dou yin	220000
+京东	jing dong	200000
+华为	hua wei	220000
+钉钉	ding ding	180000
+微博	wei bo	200000
+顺丰	shun feng	180000
+师傅	shi fu	160000
+你可以再说一遍	ni ke yi zai shuo yi bian	160000
+下一步对齐	xia yi bu dui qi	140000
+今天有雨滴	jin tian you yu di	120000
+明天早上八	ming tian zao shang ba	140000
+早上八	zao shang ba	140000
+也得	ye de	140000
+就得	jiu de	140000
+没呢	mei ne	120000
+饿呢	e ne	120000
+那你们	na ni men	120000
+下一步我们对齐	xia yi bu wo men dui qi	160000
+对齐	dui qi	140000
+很紧急	hen jin ji	180000
+不认识	bu ren shi	160000
+这项工作	zhe xiang gong zuo	180000
+
+# Everyday words confirmed independently; weights stay below ultra-common heads.
+其它	qi ta	80000
+作出	zuo chu	120000
+专票	zhuan piao	90000
+贵司	gui si	80000
+这单	zhe dan	90000
+恩恩	en en	40000
+嗯嗯	en en	180000
+他今天没来	ta jin tian mei lai	200000
+咋地	za di	80000
+纸质版	zhi zhi ban	110000
+开完会	kai wan hui	100000
+你问问	ni wen wen	90000
+你之前	ni zhi qian	90000
+可以可以	ke yi ke yi	80000
+你啥时候	ni sha shi hou	100000
+啧啧啧	ze ze ze	60000
+今天的	jin tian de	140000
+我们的	wo men de	160000
+没有问题	mei you wen ti	180000
+当做	dang zuo	90000
+叫做	jiao zuo	90000
+会议时间	hui yi shi jian	180000
+给与	gei yu	80000
+哇塞	wa sai	80000
+呆着	dai zhe	80000
+交期	jiao qi	90000
+账期	zhang qi	90000
+补单	bu dan	80000
+核对一下	he dui yi xia	100000
+您看下	nin kan xia	100000
+好勒	hao lei	80000
+这月	zhe yue	90000
+麻烦看下	ma fan kan xia	90000

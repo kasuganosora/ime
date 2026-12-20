@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "imecore_wrapper.hpp"
+#include "../user_dictionary.h"
 
 namespace fcitx {
 
@@ -144,24 +145,9 @@ public:
           engine_(imecore::Config::defaults()),
           factory_([this](InputContext &) { return new ImeCoreState(engine_); }) {
         const std::string dataDir = default_data_dir();
-        userDictPath_ = default_user_dict_path();
         engine_.load_data_dir(dataDir);
-        if (!userDictPath_.empty()) {
-            try {
-                engine_.load_user_dict(userDictPath_);
-            } catch (...) {
-            }
-        }
+        open_desktop_user_dictionary(engine_.handle(), default_user_dict_path().c_str());
         instance_->inputContextManager().registerProperty("imecoreState", &factory_);
-    }
-
-    ~ImeCoreEngine() override {
-        if (!userDictPath_.empty()) {
-            try {
-                engine_.save_user_dict(userDictPath_);
-            } catch (...) {
-            }
-        }
     }
 
     void activate(const InputMethodEntry &, InputContextEvent &event) override {
@@ -239,7 +225,8 @@ public:
             event.filterAndAccept();
             return;
         }
-        if (direct_ || (ctrl && key.sym() != FcitxKey_period)) {
+        if (direct_ || (ctrl && key.sym() != FcitxKey_period && key.sym() != FcitxKey_Up &&
+                        key.sym() != FcitxKey_Down && key.sym() != FcitxKey_Delete)) {
             return;
         }
         sess.set_context(ic->program(), preceding_text(ic));
@@ -266,7 +253,8 @@ private:
             ic->updateUserInterface(UserInterfaceComponent::InputPanel);
             return;
         }
-        const auto st = ic->propertyFor(&factory_)->session().state();
+        const auto &session = ic->propertyFor(&factory_)->session();
+        const auto st = session.state();
         if (st.composing) {
             Text preedit(st.associating ? "" : st.preedit);
             preedit.setCursor(st.cursor_bytes);
@@ -284,8 +272,9 @@ private:
             candList->setPageSize(st.page_size);
             candList->setLayoutHint(CandidateLayoutHint::Horizontal);
             for (std::size_t i = 0; i < st.candidates.size(); ++i) {
+                const bool pinned = !st.associating && ime_session_candidate_pinned(session.handle(), i);
                 candList->append<ImeCoreCandidateWord>(
-                    this, static_cast<int32_t>(i), Text(st.candidates[i].word));
+                    this, static_cast<int32_t>(i), Text(st.candidates[i].word + (pinned ? " ★" : "")));
             }
             if (!st.candidates.empty()) {
                 candList->setGlobalCursorIndex(st.highlighted);
@@ -298,7 +287,6 @@ private:
 
     Instance *instance_;
     imecore::Engine engine_;
-    std::string userDictPath_;
     FactoryFor<ImeCoreState> factory_;
     bool direct_ = false;
 };

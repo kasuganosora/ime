@@ -5,7 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,6 +14,7 @@ import (
 
 func main() {
 	dataDir := flag.String("data-dir", "dicts", "dictionary directory containing imecore_dict.bin")
+	capacity := flag.Int("user-capacity", imecore.DefaultUserCapacity, "maximum learned word readings")
 	userDictPath := flag.String("userdict", "", "optional user dictionary TSV path")
 	pageSize := flag.Int("page-size", 5, "candidates per page")
 	maxCands := flag.Int("max-cands", 20, "maximum candidates returned")
@@ -28,6 +29,7 @@ func main() {
 	cfg := imecore.Config{
 		PageSize:             *pageSize,
 		MaxCandidates:        *maxCands,
+		EnableAssoc:          true,
 		EnableFuzzy:          !*noFuzzy,
 		EnableTypoCorrection: !*noTypo,
 		PreferCorrection:     *preferCorrection,
@@ -44,12 +46,28 @@ func main() {
 		eng.SetRerankEnabled(false)
 	}
 
+	if !eng.UserDict().SetCapacity(*capacity) {
+		fmt.Fprintln(os.Stderr, "user-capacity must be positive")
+		os.Exit(1)
+	}
 	if *userDictPath != "" {
-		if _, err := os.Stat(*userDictPath); err == nil {
-			if _, err := eng.LoadUserDict(*userDictPath); err != nil {
-				fmt.Fprintf(os.Stderr, "load userdict failed: %v\n", err)
-				os.Exit(1)
+		var err error
+		if *interactive && !*bench {
+			err = eng.UserDict().OpenUserDict(*userDictPath, 30*time.Second)
+			defer func() {
+				if err := eng.UserDict().Close(); err != nil {
+					fmt.Fprintf(os.Stderr, "save userdict failed: %v\n", err)
+				}
+			}()
+		} else {
+			_, err = eng.LoadUserDict(*userDictPath)
+			if os.IsNotExist(err) {
+				err = nil
 			}
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "load userdict failed: %v\n", err)
+			os.Exit(1)
 		}
 	}
 
@@ -67,7 +85,7 @@ func main() {
 	}
 
 	if *interactive {
-		runInteractive(eng, *userDictPath)
+		runInteractive(eng)
 		return
 	}
 
@@ -113,17 +131,11 @@ func runBench(eng *imecore.Engine) {
 		total, elapsed.Round(time.Millisecond), (elapsed / time.Duration(total)).Round(time.Microsecond))
 }
 
-func runInteractive(eng *imecore.Engine, userDictPath string) {
-	if userDictPath != "" {
-		defer func() {
-			if err := os.MkdirAll(filepath.Dir(userDictPath), 0o755); err == nil {
-				_ = eng.SaveUserDict(userDictPath)
-			}
-		}()
-	}
+func runInteractive(eng *imecore.Engine) {
+	actions := map[string]imecore.UserWordAction{":pin": imecore.PinWord, ":unpin": imecore.UnpinWord, ":delete": imecore.ForgetWord}
 	sess := eng.NewSession()
 	sc := bufio.NewScanner(os.Stdin)
-	fmt.Println("Interactive Session REPL: type pinyin, 1-9 select, :n next page, :p prev page, :b backspace, :r reset, :q quit")
+	fmt.Println("Interactive Session REPL: type pinyin, 1-9 select, :n next page, :p prev page, :b backspace, :pin N, :unpin N, :delete N, :r reset, :q quit")
 	for {
 		st := sess.State()
 		if st.Composing {
@@ -133,7 +145,11 @@ func runInteractive(eng *imecore.Engine, userDictPath string) {
 			}
 			fmt.Printf("\n[%s] page %d/%d\n", label, st.Page+1, st.TotalPages)
 			for i, c := range st.Candidates {
-				fmt.Printf("  %d. %s (%s)\n", i+1, c.Word, c.Pinyin)
+				pin := ""
+				if sess.CandidatePinned(i) {
+					pin = " ★"
+				}
+				fmt.Printf("  %d. %s%s (%s)\n", i+1, c.Word, pin, c.Pinyin)
 			}
 		}
 		fmt.Print("> ")
@@ -141,6 +157,14 @@ func runInteractive(eng *imecore.Engine, userDictPath string) {
 			break
 		}
 		line := strings.TrimSpace(sc.Text())
+		command, arg, _ := strings.Cut(line, " ")
+		if action, ok := actions[command]; ok {
+			n, err := strconv.Atoi(strings.TrimSpace(arg))
+			if err != nil || n < 1 || !sess.EditUserWord(n-1, action) {
+				fmt.Println("No change. Specify an eligible candidate number on the current page.")
+			}
+			continue
+		}
 		switch {
 		case line == ":q" || line == ":quit":
 			return

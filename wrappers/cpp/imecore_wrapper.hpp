@@ -362,6 +362,14 @@ public:
         return count;
     }
 
+    void open_user_dict(const std::string &path, int32_t seconds = 30) const {
+        check_status(ime_engine_open_user_dict(handle_, path.c_str(), seconds), "ime_engine_open_user_dict");
+    }
+
+    void set_user_capacity(int32_t capacity) const {
+        check_status(ime_engine_set_user_capacity(handle_, capacity), "ime_engine_set_user_capacity");
+    }
+
     int32_t load_user_dict(const std::string &path) const {
         int32_t count = 0;
         check_status(ime_engine_load_user_dict(handle_, path.c_str(), &count), "ime_engine_load_user_dict");

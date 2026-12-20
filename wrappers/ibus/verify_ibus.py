@@ -300,6 +300,23 @@ def main():
         print("pinyin did not resume after English", file=sys.stderr)
         return 1
 
+    type_keys(ic, "nihao")
+    original = lookup[-1][0]
+    press(ic, IBus.KEY_Up, ctrl)
+    if lookup[-1][0] != original + " ★":
+        print(f"missing pin indicator: {lookup[-1]!r}", file=sys.stderr)
+        return 1
+    press(ic, IBus.KEY_Down, ctrl)
+    if lookup[-1][0] != original:
+        print(f"unpin lost learned word: {lookup[-1]!r}", file=sys.stderr)
+        return 1
+    press(ic, IBus.KEY_Up, ctrl)
+    press(ic, IBus.KEY_Delete, ctrl)
+    if any("★" in word for word in lookup[-1]):
+        print("forgotten candidate is still pinned", file=sys.stderr)
+        return 1
+    press(ic, IBus.KEY_Escape)
+
     surrounding["text"] = "今天天气很好"
     push_surrounding()
     ic.focus_out()

@@ -140,6 +140,9 @@ IMECORE_API ime_status_t ime_engine_get_stats(ime_engine_t eng, ime_engine_stats
 IMECORE_API ime_status_t ime_engine_load_bigram(ime_engine_t eng, const char *path);
 IMECORE_API ime_status_t ime_engine_load_native_dict(ime_engine_t eng, const char *path, int32_t *out_count);
 IMECORE_API ime_status_t ime_engine_load_data_dir(ime_engine_t eng, const char *dir, int32_t *out_count);
+/* Open on an empty user dictionary. Periodic writes stop and flush at engine_free. */
+IMECORE_API ime_status_t ime_engine_open_user_dict(ime_engine_t eng, const char *path, int32_t interval_seconds);
+IMECORE_API ime_status_t ime_engine_set_user_capacity(ime_engine_t eng, int32_t capacity);
 IMECORE_API ime_status_t ime_engine_load_user_dict(ime_engine_t eng, const char *path, int32_t *out_count);
 IMECORE_API ime_status_t ime_engine_save_user_dict(ime_engine_t eng, const char *path);
 IMECORE_API ime_status_t ime_engine_load_mlp(ime_engine_t eng, const char *path);
@@ -183,6 +186,8 @@ IMECORE_API ime_status_t ime_session_set_context(ime_session_t sess, const char 
 IMECORE_API ime_status_t ime_session_process_key(ime_session_t sess, uint32_t keysym,
     int32_t shift, int32_t ctrl, ime_select_result_t *out_res);
 
+/* Zero-based index on the displayed page. */
+IMECORE_API int32_t ime_session_candidate_pinned(ime_session_t sess, int32_t index);
 IMECORE_API ime_status_t ime_session_get_state(ime_session_t sess, ime_session_state_t *out_state);
 /* Atomic snapshot without changing the v1 state layout. Optional outputs give
  * a UTF-8 byte offset in preedit and a zero-based candidate index on this page. */

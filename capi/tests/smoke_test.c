@@ -131,6 +131,29 @@ static void test_synthetic_session_and_userdict(void) {
     assert(list.count >= 1 && strcmp(list.items[0].word, "您好") == 0 && list.items[0].src == IME_SRC_USER);
     ime_free_candidates(&list);
 
+    /* A managed writer must persist even if freed before its first tick. */
+    ime_engine_t writer = ime_engine_new(&cfg);
+    assert(ime_engine_set_user_capacity(writer, 0) == IME_ERR_INVALID_ARG);
+    assert(ime_engine_set_user_capacity(writer, 5) == IME_OK);
+    assert(ime_engine_open_user_dict(writer, tmp_path, 0) == IME_ERR_INVALID_ARG);
+    assert(ime_engine_open_user_dict(writer, tmp_path, 30) == IME_OK);
+    ime_session_t edit = ime_session_new(writer);
+    assert(ime_session_set_input(edit, "nihao") == IME_OK);
+    assert(ime_session_process_key(edit, 0xff52, 0, 1, &sel) == IME_OK && sel.handled && !sel.done);
+    ime_free_select_result(&sel);
+    assert(ime_session_candidate_pinned(edit, 0) == 1);
+    assert(ime_session_free(edit) == IME_OK);
+    assert(ime_engine_free(writer) == IME_OK);
+
+    writer = ime_engine_new(&cfg);
+    assert(ime_engine_open_user_dict(writer, tmp_path, 30) == IME_OK);
+    edit = ime_session_new(writer);
+    assert(ime_session_set_input(edit, "nihao") == IME_OK);
+    assert(ime_session_candidate_pinned(edit, 0) == 1);
+    assert(ime_session_candidate_pinned(edit, -1) == 0);
+    assert(ime_session_free(edit) == IME_OK);
+    assert(ime_engine_free(writer) == IME_OK);
+    remove("/tmp/imecore_c_smoke_userdict.tsv.lock");
     remove(tmp_path);
     assert(ime_session_free(sess) == IME_OK);
     assert(ime_engine_free(eng2) == IME_OK);

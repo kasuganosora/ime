@@ -53,6 +53,7 @@ import "C"
 import (
 	"strings"
 	"sync"
+	"time"
 	"unsafe"
 
 	imecore "github.com/kasuganosora/ime/core"
@@ -198,7 +199,7 @@ func ime_engine_new(cfg *C.ime_config_t) C.ime_engine_t {
 //export ime_engine_free
 func ime_engine_free(eng C.ime_engine_t) C.ime_status_t {
 	handleMu.Lock()
-	_, ok := engines[uint64(eng)]
+	e, ok := engines[uint64(eng)]
 	if ok {
 		delete(engines, uint64(eng))
 	}
@@ -206,6 +207,10 @@ func ime_engine_free(eng C.ime_engine_t) C.ime_status_t {
 	if !ok {
 		setLastErrorMsg("invalid engine handle")
 		return C.IME_ERR_INVALID_HANDLE
+	}
+	if err := e.UserDict().Close(); err != nil {
+		setLastError(err)
+		return C.IME_ERR_IO
 	}
 	return C.IME_OK
 }
@@ -324,6 +329,40 @@ func ime_engine_load_native_dict(eng C.ime_engine_t, path *C.char, outCount *C.i
 	}
 	if outCount != nil {
 		*outCount = C.int32_t(n)
+	}
+	setLastError(nil)
+	return C.IME_OK
+}
+
+//export ime_engine_set_user_capacity
+func ime_engine_set_user_capacity(eng C.ime_engine_t, capacity C.int32_t) C.ime_status_t {
+	e := getEngine(eng)
+	if e == nil {
+		setLastErrorMsg("invalid engine handle")
+		return C.IME_ERR_INVALID_HANDLE
+	}
+	if !e.UserDict().SetCapacity(int(capacity)) {
+		setLastErrorMsg("capacity must be positive and cover all pinned words")
+		return C.IME_ERR_INVALID_ARG
+	}
+	setLastError(nil)
+	return C.IME_OK
+}
+
+//export ime_engine_open_user_dict
+func ime_engine_open_user_dict(eng C.ime_engine_t, path *C.char, seconds C.int32_t) C.ime_status_t {
+	if path == nil || seconds <= 0 {
+		setLastErrorMsg("expected a path and positive save interval")
+		return C.IME_ERR_INVALID_ARG
+	}
+	e := getEngine(eng)
+	if e == nil {
+		setLastErrorMsg("invalid engine handle")
+		return C.IME_ERR_INVALID_HANDLE
+	}
+	if err := e.UserDict().OpenUserDict(C.GoString(path), time.Duration(seconds)*time.Second); err != nil {
+		setLastError(err)
+		return C.IME_ERR_IO
 	}
 	setLastError(nil)
 	return C.IME_OK
@@ -564,6 +603,12 @@ func writeResult(outRes *C.ime_select_result_t, res imecore.SelectResult) C.ime_
 		outRes.committed = nil
 	}
 	return C.IME_OK
+}
+
+//export ime_session_candidate_pinned
+func ime_session_candidate_pinned(sess C.ime_session_t, index C.int32_t) C.int32_t {
+	s := getSession(sess)
+	return boolToInt32(s != nil && s.CandidatePinned(int(index)))
 }
 
 //export ime_session_process_key

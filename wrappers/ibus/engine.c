@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "imecore.h"
+#include "../user_dictionary.h"
 
 typedef struct _IBusImecoreEngine IBusImecoreEngine;
 typedef struct _IBusImecoreEngineClass IBusImecoreEngineClass;
@@ -28,7 +29,6 @@ struct _IBusImecoreEngineClass {
 G_DEFINE_TYPE(IBusImecoreEngine, ibus_imecore_engine, IBUS_TYPE_ENGINE)
 
 static ime_engine_t g_engine = IME_INVALID_HANDLE;
-static gchar *g_user_dict = NULL;
 static gboolean g_direct = FALSE;
 
 static gboolean data_dir_ready(const gchar *dir) {
@@ -118,22 +118,19 @@ gboolean ibus_imecore_engine_setup(void) {
     }
     g_free(data_dir);
 
-    g_user_dict = default_user_dict_path();
-    if (g_user_dict != NULL) {
-        int32_t loaded = 0;
-        ime_engine_load_user_dict(g_engine, g_user_dict, &loaded);
-    }
+    gchar *path = default_user_dict_path();
+    open_desktop_user_dictionary(g_engine, path);
+    g_free(path);
     return TRUE;
 }
 
 void ibus_imecore_engine_teardown(void) {
-    if (g_user_dict != NULL && dict_ready()) {
-        ime_engine_save_user_dict(g_engine, g_user_dict);
-    }
-    g_free(g_user_dict);
-    g_user_dict = NULL;
     if (dict_ready()) {
-        ime_engine_free(g_engine);
+        if (ime_engine_free(g_engine) != IME_OK) {
+            gchar buf[256] = {0};
+            ime_last_error(buf, sizeof(buf));
+            g_printerr("imecore: failed to save user dictionary: %s\n", buf);
+        }
         g_engine = IME_INVALID_HANDLE;
     }
 }
@@ -220,7 +217,9 @@ static void update_ui(IBusImecoreEngine *engine) {
     ibus_lookup_table_set_orientation(table, IBUS_ORIENTATION_HORIZONTAL);
     for (size_t i = 0; i < st.candidate_count; i++) {
         const gchar *word = st.candidates[i].word != NULL ? st.candidates[i].word : "";
-        ibus_lookup_table_append_candidate(table, ibus_text_new_from_string(word));
+        gboolean pinned = !st.associating && ime_session_candidate_pinned(engine->session, (int32_t)i);
+        IBusText *label = pinned ? ibus_text_new_from_printf("%s ★", word) : ibus_text_new_from_string(word);
+        ibus_lookup_table_append_candidate(table, label);
     }
     ibus_engine_update_lookup_table(ibus, table, st.candidate_count > 0);
     ime_free_session_state(&st);
@@ -334,7 +333,8 @@ static gboolean ibus_imecore_engine_process_key_event(IBusEngine *ibus,
         enter_direct(engine);
         return TRUE;
     }
-    if (g_direct || (ctrl && keyval != IBUS_KEY_period)) {
+    if (g_direct || (ctrl && keyval != IBUS_KEY_period && keyval != IBUS_KEY_Up &&
+                     keyval != IBUS_KEY_Down && keyval != IBUS_KEY_Delete)) {
         return FALSE;
     }
 

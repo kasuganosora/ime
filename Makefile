@@ -27,7 +27,7 @@ CPP_TEST_BIN := $(BUILD_DIR)/wrapper_test
 CC ?= gcc
 CXX ?= g++
 
-.PHONY: all shared static cli test test-go test-c test-cpp clean
+.PHONY: all shared static cli test test-go test-c test-cpp ibus test-ibus clean
 
 all: shared cli
 
@@ -66,6 +66,14 @@ test-cpp: shared
 
 test: test-go test-c test-cpp cli
 	$(CLI_BIN) nihao zhongguo beijingdaxue rengongzhineng
+
+ibus: shared
+	cmake -S wrappers/ibus -B $(BUILD_DIR)/ibus
+	cmake --build $(BUILD_DIR)/ibus
+	@echo "Built $(BUILD_DIR)/ibus/ibus-engine-imecore"
+
+test-ibus: ibus
+	wrappers/ibus/verify_ibus.sh
 
 clean:
 	rm -rf $(BUILD_DIR)

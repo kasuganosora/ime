@@ -1,0 +1,389 @@
+#include "engine.h"
+
+#include <glib.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "imecore.h"
+
+typedef struct _IBusImecoreEngine IBusImecoreEngine;
+typedef struct _IBusImecoreEngineClass IBusImecoreEngineClass;
+
+struct _IBusImecoreEngine {
+    IBusEngine parent;
+    ime_session_t session;
+    gchar *preceding;
+    gchar *client;
+};
+
+struct _IBusImecoreEngineClass {
+    IBusEngineClass parent;
+};
+
+G_DEFINE_TYPE(IBusImecoreEngine, ibus_imecore_engine, IBUS_TYPE_ENGINE)
+
+static ime_engine_t g_engine = IME_INVALID_HANDLE;
+static gchar *g_user_dict = NULL;
+
+static const gchar *env_or(const gchar *name, const gchar *fallback) {
+    const gchar *value = g_getenv(name);
+    return (value != NULL && value[0] != '\0') ? value : fallback;
+}
+
+static gboolean dict_ready(void) {
+    return g_engine != IME_INVALID_HANDLE;
+}
+
+gboolean ibus_imecore_engine_setup(void) {
+    if (dict_ready()) {
+        return TRUE;
+    }
+
+    ime_config_t cfg = ime_config_default();
+    g_engine = ime_engine_new(&cfg);
+    if (g_engine == IME_INVALID_HANDLE) {
+        g_printerr("imecore: failed to create engine\n");
+        return FALSE;
+    }
+
+    const gchar *data_dir = env_or("IMECORE_DATA_DIR", "/usr/share/imecore");
+    int32_t count = 0;
+    if (ime_engine_load_data_dir(g_engine, data_dir, &count) != IME_OK || count <= 0) {
+        gchar buf[256] = {0};
+        ime_last_error(buf, sizeof(buf));
+        g_printerr("imecore: failed to load data dir %s: %s\n", data_dir, buf);
+        ime_engine_free(g_engine);
+        g_engine = IME_INVALID_HANDLE;
+        return FALSE;
+    }
+
+    const gchar *user_dict = g_getenv("IMECORE_USER_DICT");
+    if (user_dict != NULL && user_dict[0] != '\0') {
+        g_user_dict = g_strdup(user_dict);
+        int32_t loaded = 0;
+        ime_engine_load_user_dict(g_engine, g_user_dict, &loaded);
+    }
+    return TRUE;
+}
+
+void ibus_imecore_engine_teardown(void) {
+    if (g_user_dict != NULL && dict_ready()) {
+        ime_engine_save_user_dict(g_engine, g_user_dict);
+    }
+    g_free(g_user_dict);
+    g_user_dict = NULL;
+    if (dict_ready()) {
+        ime_engine_free(g_engine);
+        g_engine = IME_INVALID_HANDLE;
+    }
+}
+
+static void refresh_context(IBusImecoreEngine *engine) {
+    if (engine->session == IME_INVALID_HANDLE) {
+        return;
+    }
+    const gchar *app = engine->client != NULL ? engine->client : "ibus";
+    const gchar *prev = engine->preceding != NULL ? engine->preceding : "";
+    ime_session_set_context(engine->session, app, prev);
+}
+
+static void hide_ui(IBusEngine *engine) {
+    ibus_engine_hide_preedit_text(engine);
+    ibus_engine_hide_lookup_table(engine);
+}
+
+static void update_ui(IBusImecoreEngine *engine) {
+    IBusEngine *ibus = IBUS_ENGINE(engine);
+    if (engine->session == IME_INVALID_HANDLE) {
+        hide_ui(ibus);
+        return;
+    }
+
+    ime_session_state_t st;
+    memset(&st, 0, sizeof(st));
+    if (ime_session_get_state(engine->session, &st) != IME_OK) {
+        hide_ui(ibus);
+        return;
+    }
+
+    if (!st.composing) {
+        ime_free_session_state(&st);
+        hide_ui(ibus);
+        return;
+    }
+
+    const gchar *preedit = st.associating ? "" : (st.preedit != NULL ? st.preedit : "");
+    IBusText *preedit_text = ibus_text_new_from_string(preedit);
+    guint cursor = (guint)g_utf8_strlen(preedit, -1);
+    ibus_engine_update_preedit_text(ibus, preedit_text, cursor, preedit[0] != '\0');
+
+    guint page_size = st.page_size > 0 ? (guint)st.page_size : 5;
+    if (page_size > 16) {
+        page_size = 16;
+    }
+    IBusLookupTable *table = ibus_lookup_table_new(page_size, 0, TRUE, FALSE);
+    ibus_lookup_table_set_orientation(table, IBUS_ORIENTATION_HORIZONTAL);
+    for (size_t i = 0; i < st.candidate_count; i++) {
+        const gchar *word = st.candidates[i].word != NULL ? st.candidates[i].word : "";
+        ibus_lookup_table_append_candidate(table, ibus_text_new_from_string(word));
+    }
+    ibus_engine_update_lookup_table(ibus, table, st.candidate_count > 0);
+    ime_free_session_state(&st);
+}
+
+static gboolean session_composing(IBusImecoreEngine *engine) {
+    if (engine->session == IME_INVALID_HANDLE) {
+        return FALSE;
+    }
+    ime_session_state_t st;
+    memset(&st, 0, sizeof(st));
+    if (ime_session_get_state(engine->session, &st) != IME_OK) {
+        return FALSE;
+    }
+    gboolean composing = st.composing != 0;
+    ime_free_session_state(&st);
+    return composing;
+}
+
+static void commit_text(IBusImecoreEngine *engine, const gchar *text) {
+    if (text == NULL || text[0] == '\0') {
+        return;
+    }
+    ibus_engine_commit_text(IBUS_ENGINE(engine), ibus_text_new_from_string(text));
+}
+
+static gboolean select_on_page(IBusImecoreEngine *engine, int32_t page_index) {
+    ime_select_result_t res;
+    memset(&res, 0, sizeof(res));
+    if (ime_session_select_on_page(engine->session, page_index, &res) != IME_OK) {
+        return FALSE;
+    }
+    gboolean handled = res.handled != 0;
+    if (res.done && res.committed != NULL && res.committed[0] != '\0') {
+        commit_text(engine, res.committed);
+        refresh_context(engine);
+    }
+    ime_free_select_result(&res);
+    if (handled) {
+        update_ui(engine);
+    }
+    return handled;
+}
+
+static void take_surrounding(IBusImecoreEngine *engine, IBusText *text, guint cursor_pos) {
+    g_free(engine->preceding);
+    engine->preceding = NULL;
+    if (text == NULL) {
+        return;
+    }
+    const gchar *full = ibus_text_get_text(text);
+    if (full == NULL || full[0] == '\0') {
+        return;
+    }
+    glong chars = g_utf8_strlen(full, -1);
+    if (cursor_pos > (guint)chars) {
+        cursor_pos = (guint)chars;
+    }
+    const gchar *end = g_utf8_offset_to_pointer(full, (glong)cursor_pos);
+    const gchar *start = end;
+    int kept = 0;
+    while (start > full && kept < 32) {
+        start = g_utf8_prev_char(start);
+        kept++;
+    }
+    engine->preceding = g_strndup(start, (gsize)(end - start));
+}
+
+static gboolean ibus_imecore_engine_process_key_event(IBusEngine *ibus,
+                                                     guint keyval,
+                                                     guint keycode,
+                                                     guint state) {
+    (void)keycode;
+    IBusImecoreEngine *engine = (IBusImecoreEngine *)ibus;
+    if (!dict_ready() || engine->session == IME_INVALID_HANDLE) {
+        return FALSE;
+    }
+    if ((state & IBUS_RELEASE_MASK) != 0) {
+        return FALSE;
+    }
+    if ((state & (IBUS_CONTROL_MASK | IBUS_MOD1_MASK | IBUS_SUPER_MASK)) != 0) {
+        return FALSE;
+    }
+
+    refresh_context(engine);
+    gboolean composing = session_composing(engine);
+
+    if (keyval == IBUS_KEY_BackSpace) {
+        if (!composing) {
+            return FALSE;
+        }
+        ime_session_backspace(engine->session);
+        update_ui(engine);
+        return TRUE;
+    }
+    if (keyval == IBUS_KEY_Escape) {
+        if (!composing) {
+            return FALSE;
+        }
+        ime_session_reset(engine->session);
+        update_ui(engine);
+        return TRUE;
+    }
+    if (keyval == IBUS_KEY_Return) {
+        if (!composing) {
+            return FALSE;
+        }
+        gchar *raw = NULL;
+        if (ime_session_commit_raw(engine->session, &raw) == IME_OK && raw != NULL) {
+            commit_text(engine, raw);
+        }
+        ime_free_string(raw);
+        update_ui(engine);
+        return TRUE;
+    }
+    if (keyval == IBUS_KEY_space) {
+        if (!composing) {
+            return FALSE;
+        }
+        select_on_page(engine, 0);
+        return TRUE;
+    }
+    if (composing && (keyval == IBUS_KEY_minus || keyval == IBUS_KEY_Page_Up)) {
+        ime_session_page_prev(engine->session);
+        update_ui(engine);
+        return TRUE;
+    }
+    if (composing && (keyval == IBUS_KEY_equal || keyval == IBUS_KEY_Page_Down)) {
+        ime_session_page_next(engine->session);
+        update_ui(engine);
+        return TRUE;
+    }
+    if (composing && keyval >= IBUS_KEY_1 && keyval <= IBUS_KEY_9) {
+        return select_on_page(engine, (int32_t)(keyval - IBUS_KEY_1));
+    }
+    if ((keyval >= IBUS_KEY_a && keyval <= IBUS_KEY_z) || keyval == IBUS_KEY_apostrophe) {
+        if (ime_session_push_key(engine->session, (char)keyval)) {
+            update_ui(engine);
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+static void ibus_imecore_engine_enable(IBusEngine *ibus) {
+    ibus_engine_get_surrounding_text(ibus, NULL, NULL, NULL);
+}
+
+static void ibus_imecore_engine_focus_in(IBusEngine *ibus) {
+    IBusImecoreEngine *engine = (IBusImecoreEngine *)ibus;
+    ibus_engine_get_surrounding_text(ibus, NULL, NULL, NULL);
+    refresh_context(engine);
+}
+
+static void ibus_imecore_engine_focus_out(IBusEngine *ibus) {
+    IBusImecoreEngine *engine = (IBusImecoreEngine *)ibus;
+    if (engine->session != IME_INVALID_HANDLE) {
+        ime_session_reset(engine->session);
+    }
+    hide_ui(ibus);
+}
+
+static void ibus_imecore_engine_reset(IBusEngine *ibus) {
+    IBusImecoreEngine *engine = (IBusImecoreEngine *)ibus;
+    if (engine->session != IME_INVALID_HANDLE) {
+        ime_session_reset(engine->session);
+    }
+    update_ui(engine);
+}
+
+static void ibus_imecore_engine_disable(IBusEngine *ibus) {
+    ibus_imecore_engine_reset(ibus);
+    hide_ui(ibus);
+}
+
+static void ibus_imecore_engine_page_up(IBusEngine *ibus) {
+    IBusImecoreEngine *engine = (IBusImecoreEngine *)ibus;
+    if (engine->session != IME_INVALID_HANDLE && session_composing(engine)) {
+        ime_session_page_prev(engine->session);
+        update_ui(engine);
+    }
+}
+
+static void ibus_imecore_engine_page_down(IBusEngine *ibus) {
+    IBusImecoreEngine *engine = (IBusImecoreEngine *)ibus;
+    if (engine->session != IME_INVALID_HANDLE && session_composing(engine)) {
+        ime_session_page_next(engine->session);
+        update_ui(engine);
+    }
+}
+
+static void ibus_imecore_engine_candidate_clicked(IBusEngine *ibus,
+                                                 guint index,
+                                                 guint button,
+                                                 guint state) {
+    (void)button;
+    (void)state;
+    IBusImecoreEngine *engine = (IBusImecoreEngine *)ibus;
+    if (engine->session != IME_INVALID_HANDLE) {
+        select_on_page(engine, (int32_t)index);
+    }
+}
+
+static void ibus_imecore_engine_set_surrounding_text(IBusEngine *ibus,
+                                                    IBusText *text,
+                                                    guint cursor_index,
+                                                    guint anchor_pos) {
+    (void)anchor_pos;
+    IBusImecoreEngine *engine = (IBusImecoreEngine *)ibus;
+    take_surrounding(engine, text, cursor_index);
+    refresh_context(engine);
+}
+
+static void ibus_imecore_engine_focus_in_id(IBusEngine *ibus,
+                                           const gchar *object_path,
+                                           const gchar *client) {
+    (void)object_path;
+    IBusImecoreEngine *engine = (IBusImecoreEngine *)ibus;
+    g_free(engine->client);
+    engine->client = g_strdup(client != NULL ? client : "ibus");
+    ibus_imecore_engine_focus_in(ibus);
+}
+
+static void ibus_imecore_engine_init(IBusImecoreEngine *engine) {
+    engine->session = IME_INVALID_HANDLE;
+    engine->preceding = NULL;
+    engine->client = g_strdup("ibus");
+    if (dict_ready()) {
+        engine->session = ime_session_new(g_engine);
+    }
+}
+
+static void ibus_imecore_engine_finalize(GObject *object) {
+    IBusImecoreEngine *engine = (IBusImecoreEngine *)object;
+    if (engine->session != IME_INVALID_HANDLE) {
+        ime_session_free(engine->session);
+        engine->session = IME_INVALID_HANDLE;
+    }
+    g_free(engine->preceding);
+    g_free(engine->client);
+    G_OBJECT_CLASS(ibus_imecore_engine_parent_class)->finalize(object);
+}
+
+static void ibus_imecore_engine_class_init(IBusImecoreEngineClass *klass) {
+    IBusEngineClass *engine_class = IBUS_ENGINE_CLASS(klass);
+    GObjectClass *object_class = G_OBJECT_CLASS(klass);
+
+    engine_class->process_key_event = ibus_imecore_engine_process_key_event;
+    engine_class->enable = ibus_imecore_engine_enable;
+    engine_class->disable = ibus_imecore_engine_disable;
+    engine_class->focus_in = ibus_imecore_engine_focus_in;
+    engine_class->focus_out = ibus_imecore_engine_focus_out;
+    engine_class->reset = ibus_imecore_engine_reset;
+    engine_class->page_up = ibus_imecore_engine_page_up;
+    engine_class->page_down = ibus_imecore_engine_page_down;
+    engine_class->candidate_clicked = ibus_imecore_engine_candidate_clicked;
+    engine_class->set_surrounding_text = ibus_imecore_engine_set_surrounding_text;
+    engine_class->focus_in_id = ibus_imecore_engine_focus_in_id;
+    object_class->finalize = ibus_imecore_engine_finalize;
+}

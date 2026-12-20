@@ -4,7 +4,7 @@
  * Architecture:
  *   Layer 1 (core/)     : Pure Go engine (Viterbi lattice, dict, bigram, userdict, session)
  *   Layer 2 (capi/)     : C shared/static library implementing this header (libimecore)
- *   Layer 3 (wrappers/) : OS-native IME adapters (macOS IMK, Linux Fcitx5, Windows TSF, C++17)
+ *   Layer 3 (wrappers/) : OS-native IME adapters (macOS IMK, Linux Fcitx5/IBus, Windows TSF, C++17)
  *
  * Threading & Ownership:
  *   - ime_engine_t and ime_session_t are opaque uint64_t handles (0 == invalid).

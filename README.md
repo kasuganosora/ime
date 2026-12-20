@@ -30,6 +30,23 @@ n, err := eng.LoadDataDir("dicts")
 
 C ABI 使用 `ime_engine_load_data_dir`。Linux / Windows 包装层在数据目录里发现 `imecore_dict.bin` 时，也会加载这套预编译词典。
 
+## Linux IBus
+
+安装 IBus 开发包后编译引擎：
+
+```bash
+sudo apt-get install -y ibus libibus-1.0-dev
+make ibus
+```
+
+本地验证会启动 IBus，并通过真实输入上下文输入 `nihao`、`zhongguo`、`beijingdaxue`：
+
+```bash
+make test-ibus
+```
+
+引擎进程读取 `IMECORE_DATA_DIR`，未设置时加载 `/usr/share/imecore`。组件文件是 `build/ibus/imecore.xml`，引擎名是 `imecore`。
+
 ## 重新编译词典
 
 只有要改词库或重训模型时，才需要按 `dicts/README.md` 从开源语料重新编译。日常使用直接用仓库里的成品即可。

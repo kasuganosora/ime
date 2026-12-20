@@ -16,7 +16,7 @@ func main() {
 	dataDir := flag.String("data-dir", "dicts", "dictionary directory containing imecore_dict.bin")
 	capacity := flag.Int("user-capacity", imecore.DefaultUserCapacity, "maximum learned word readings")
 	userDictPath := flag.String("userdict", "", "optional user dictionary TSV path")
-	pageSize := flag.Int("page-size", 5, "candidates per page")
+	pageSize := flag.Int("page-size", imecore.DefaultConfig().PageSize, "candidates per page")
 	maxCands := flag.Int("max-cands", 20, "maximum candidates returned")
 	noFuzzy := flag.Bool("no-fuzzy", false, "disable fuzzy pinyin matching")
 	noTypo := flag.Bool("no-typo", false, "disable keyboard typo correction")

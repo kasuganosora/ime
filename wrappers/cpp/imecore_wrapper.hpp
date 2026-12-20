@@ -48,7 +48,7 @@ inline void check_status(ime_status_t st, const char *op) {
 }
 
 struct Config {
-    int32_t page_size = 5;
+    int32_t page_size = 9;
     int32_t max_candidates = 20;
     bool enable_fuzzy = true;
     bool enable_typo_correction = true;
@@ -99,7 +99,7 @@ struct SessionState {
     bool composing = false;
     bool associating = false;
     int32_t page = 0;
-    int32_t page_size = 5;
+    int32_t page_size = 9;
     int32_t total_pages = 0;
     int32_t total_candidates = 0;
     std::vector<Candidate> candidates;

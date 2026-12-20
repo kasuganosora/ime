@@ -61,7 +61,7 @@ typedef enum ime_source {
 } ime_source_t;
 
 typedef struct ime_config {
-    int32_t page_size;      /* Candidates per page (default: 5) */
+    int32_t page_size;      /* Candidates per page (default: 9) */
     int32_t max_candidates; /* Max candidates per query (default: 20) */
     int32_t enable_fuzzy;   /* Non-zero to enable fuzzy pinyin & fixed spelling rules (default: 1) */
 } ime_config_t;

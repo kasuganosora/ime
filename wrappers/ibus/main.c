@@ -16,6 +16,25 @@ static void on_signal(int sig) {
     ibus_quit();
 }
 
+/* The default factory does not request context IDs. Without them a dummy
+ * desktop focus and a real text field both arrive as a bare FocusIn. */
+static IBusEngine *create_engine(IBusFactory *factory, const gchar *name, gpointer unused) {
+    (void)unused;
+    if (g_strcmp0(name, "sora") != 0) {
+        return NULL;
+    }
+    static guint next_id;
+    gchar *path = g_strdup_printf("/org/freedesktop/IBus/Engine/%u", ++next_id);
+    IBusEngine *engine = g_object_new(IBUS_TYPE_IMECORE_ENGINE,
+                                      "engine-name", name,
+                                      "object-path", path,
+                                      "connection", ibus_service_get_connection(IBUS_SERVICE(factory)),
+                                      "has-focus-id", TRUE,
+                                      NULL);
+    g_free(path);
+    return engine;
+}
+
 int main(int argc, char **argv) {
     (void)argc;
     (void)argv;
@@ -36,7 +55,7 @@ int main(int argc, char **argv) {
 
     IBusFactory *factory = ibus_factory_new(ibus_bus_get_connection(bus));
     g_object_ref_sink(factory);
-    ibus_factory_add_engine(factory, "sora", IBUS_TYPE_IMECORE_ENGINE);
+    g_signal_connect(factory, "create-engine", G_CALLBACK(create_engine), NULL);
     if (!ibus_bus_request_name(bus, "org.imecore.IBus", 0)) {
         g_printerr("imecore: failed to request bus name\n");
         ibus_imecore_engine_teardown();

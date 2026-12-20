@@ -22,7 +22,7 @@ type Config struct {
 	EnableRerank         bool // 已加载 MLP 模型时是否启用层内重排（默认 true）
 	EnableAssoc          bool // 上屏后是否给出下一词联想（默认 true）
 	MaxCandidates        int  // 单次转换最多返回候选数（默认 20）
-	PageSize             int  // 会话默认每页候选数（默认 5）
+	PageSize             int  // 会话默认每页候选数（默认 9）
 }
 
 // DefaultConfig 返回推荐默认配置。
@@ -33,7 +33,7 @@ func DefaultConfig() Config {
 		EnableRerank:         true,
 		EnableAssoc:          true,
 		MaxCandidates:        20,
-		PageSize:             5,
+		PageSize:             9,
 	}
 }
 
@@ -45,7 +45,7 @@ func sanitizeConfig(c Config) Config {
 		c.MaxCandidates = 100
 	}
 	if c.PageSize <= 0 {
-		c.PageSize = 5
+		c.PageSize = DefaultConfig().PageSize
 	}
 	if c.PageSize > 20 {
 		c.PageSize = 20

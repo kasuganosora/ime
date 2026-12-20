@@ -174,3 +174,30 @@ func TestTemporaryEnglishAndAddresses(t *testing.T) {
 		t.Fatal("learned an address")
 	}
 }
+
+func TestDefaultPageSelectsAllNineSlots(t *testing.T) {
+	for _, cfg := range []Config{DefaultConfig(), {}} {
+		e := NewEngine(cfg)
+		for i, r := range "诗时十是石师失市试室识食" {
+			e.AddWord(string(r), []string{"shi"}, float64(100-i), SourceSys)
+		}
+		s := e.NewSession()
+		s.SetInput("shi")
+		st := s.State()
+		if st.PageSize != 9 || len(st.Candidates) != 9 || st.TotalPages != 2 {
+			t.Fatalf("first page: %+v", st)
+		}
+		if got := press(t, s, '9'); !got.Done || got.Committed != st.Candidates[8].Word {
+			t.Fatalf("ninth choice: %+v", got)
+		}
+		s.SetInput("shi")
+		press(t, s, keyPageDown)
+		st = s.State()
+		if len(st.Candidates) != 3 || s.ProcessKey('9', false, false).Handled {
+			t.Fatalf("unexpected selection on short page: %+v", st)
+		}
+		if got := press(t, s, '3'); got.Committed != st.Candidates[2].Word {
+			t.Fatalf("last choice: %+v", got)
+		}
+	}
+}

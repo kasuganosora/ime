@@ -60,7 +60,7 @@ public final class ImeEngine {
     internal let handle: ime_engine_t
 
     public init(
-        pageSize: Int32 = 5,
+        pageSize: Int32 = 9,
         maxCandidates: Int32 = 20,
         enableFuzzy: Bool = true,
         enableTypoCorrection: Bool = true,
@@ -201,7 +201,7 @@ public final class ImeSession {
         guard ime_session_get_state(handle, &raw) == IME_OK else {
             return ImeSessionState(
                 rawKeys: "", preedit: "", committedPrefix: "",
-                composing: false, associating: false, page: 0, pageSize: 5,
+                composing: false, associating: false, page: 0, pageSize: 9,
                 totalPages: 0, totalCandidates: 0, candidates: []
             )
         }

@@ -17,6 +17,7 @@ bool file_exists(const char *path) {
 
 void test_cpp_raii_and_partial_session() {
     imecore::Config cfg = imecore::Config::defaults();
+    assert(cfg.page_size == 9 && imecore::Config{}.page_size == 9);
     cfg.page_size = 5;
     assert(cfg.enable_fuzzy);
     assert(cfg.enable_typo_correction);

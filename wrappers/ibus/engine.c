@@ -11,6 +11,13 @@
 typedef struct _IBusImecoreEngine IBusImecoreEngine;
 typedef struct _IBusImecoreEngineClass IBusImecoreEngineClass;
 
+typedef enum {
+    FOCUS_NONE,
+    FOCUS_CHECKING,
+    FOCUS_KEY_ONLY,
+    FOCUS_TEXT
+} FocusState;
+
 struct _IBusImecoreEngine {
     IBusEngine parent;
     ime_session_t session;
@@ -18,7 +25,9 @@ struct _IBusImecoreEngine {
     gchar *client;
     guint purpose;
     guint hints;
-    gboolean focused;
+    FocusState focus;
+    gchar *context_path;
+    guint focus_serial;
     guint pending_shift;
 };
 
@@ -145,17 +154,11 @@ static gboolean direct_input(IBusImecoreEngine *engine) {
 }
 
 static gboolean text_input_focused(IBusImecoreEngine *engine) {
-    if (!engine->focused) {
-        return FALSE;
-    }
-    if (engine->client != NULL && g_str_has_prefix(engine->client, "fake")) {
-        return FALSE;
-    }
-    return TRUE;
+    return engine->focus == FOCUS_TEXT;
 }
 
 static void refresh_context(IBusImecoreEngine *engine) {
-    if (engine->session == IME_INVALID_HANDLE) {
+    if (!text_input_focused(engine) || direct_input(engine) || engine->session == IME_INVALID_HANDLE) {
         return;
     }
     const gchar *app = engine->client != NULL ? engine->client : "ibus";
@@ -209,7 +212,7 @@ static void update_ui(IBusImecoreEngine *engine) {
     } else {
         ibus_engine_hide_auxiliary_text(ibus);
     }
-    guint page_size = st.page_size > 0 ? (guint)st.page_size : 5;
+    guint page_size = st.page_size > 0 ? (guint)st.page_size : (guint)ime_config_default().page_size;
     if (page_size > 16) {
         page_size = 16;
     }
@@ -297,6 +300,11 @@ static gboolean ibus_imecore_engine_process_key_event(IBusEngine *ibus,
     if (!dict_ready() || engine->session == IME_INVALID_HANDLE) {
         return FALSE;
     }
+    if (engine->focus == FOCUS_CHECKING) {
+        // The key and its synthetic FocusIn arrived in the same daemon dispatch.
+        // Do not let the pending focus reply re-enable later keys in this burst.
+        engine->focus = FOCUS_KEY_ONLY;
+    }
     if (!text_input_focused(engine) || password_field(engine)) {
         engine->pending_shift = 0;
         if (session_composing(engine)) {
@@ -357,26 +365,102 @@ static void ibus_imecore_engine_enable(IBusEngine *ibus) {
     ibus_engine_get_surrounding_text(ibus, NULL, NULL, NULL);
 }
 
-static void ibus_imecore_engine_focus_in(IBusEngine *ibus) {
-    IBusImecoreEngine *engine = (IBusImecoreEngine *)ibus;
-    engine->focused = TRUE;
-    ibus_engine_get_surrounding_text(ibus, NULL, NULL, NULL);
+static void accept_text_focus(IBusImecoreEngine *engine) {
+    engine->focus = FOCUS_TEXT;
     if (direct_input(engine)) {
         enter_direct(engine);
         return;
     }
+    ibus_engine_get_surrounding_text(IBUS_ENGINE(engine), NULL, NULL, NULL);
     refresh_context(engine);
     update_ui(engine);
 }
 
 static void ibus_imecore_engine_focus_out(IBusEngine *ibus) {
     IBusImecoreEngine *engine = (IBusImecoreEngine *)ibus;
+    engine->focus_serial++;
     engine->pending_shift = 0;
-    engine->focused = FALSE;
-    if (engine->session != IME_INVALID_HANDLE) {
-        ime_session_reset(engine->session);
+    engine->focus = FOCUS_NONE;
+    enter_direct(engine);
+}
+
+typedef struct {
+    GWeakRef engine;
+    guint serial;
+} FocusCheck;
+
+static void check_focus_done(GObject *source, GAsyncResult *result, gpointer data) {
+    FocusCheck *check = data;
+    IBusImecoreEngine *engine = g_weak_ref_get(&check->engine);
+    gchar *path = ibus_bus_current_input_context_async_finish(IBUS_BUS(source), result, NULL);
+    if (engine && engine->focus_serial == check->serial && engine->focus == FOCUS_CHECKING) {
+        if (path && g_strcmp0(path, engine->context_path) == 0) {
+            accept_text_focus(engine);
+        } else {
+            ibus_imecore_engine_focus_out(IBUS_ENGINE(engine));
+        }
     }
-    hide_ui(ibus);
+    g_free(path);
+    g_clear_object(&engine);
+    g_weak_ref_clear(&check->engine);
+    g_free(check);
+}
+
+static void ibus_imecore_engine_focus_in_id(IBusEngine *ibus,
+                                           const gchar *path,
+                                           const gchar *client) {
+    IBusImecoreEngine *engine = (IBusImecoreEngine *)ibus;
+    if (!client || g_str_has_prefix(client, "fake")) {
+        ibus_imecore_engine_focus_out(ibus);
+        return;
+    }
+    gboolean returning = g_strcmp0(engine->context_path, path) == 0;
+    if (!returning) {
+        g_clear_pointer(&engine->preceding, g_free);
+        g_free(engine->context_path);
+        engine->context_path = g_strdup(path);
+    }
+    g_free(engine->client);
+    engine->client = g_strdup(client);
+    if (!returning || engine->focus == FOCUS_TEXT) {
+        accept_text_focus(engine);
+        return;
+    }
+
+    // ibus-daemon implicitly focuses a blurred context inside ProcessKeyEvent.
+    // Query the current path asynchronously on the same bus. A key that caused
+    // the focus is already queued ahead of this reply, without a timing cutoff.
+    engine->focus = FOCUS_CHECKING;
+    FocusCheck *check = g_new0(FocusCheck, 1);
+    g_weak_ref_init(&check->engine, engine);
+    check->serial = ++engine->focus_serial;
+    IBusBus *bus = ibus_bus_new(); // process-wide shared IBus connection
+    ibus_bus_current_input_context_async(bus, -1, NULL, check_focus_done, check);
+    g_object_unref(bus);
+}
+
+static void ibus_imecore_engine_focus_out_id(IBusEngine *ibus, const gchar *path) {
+    IBusImecoreEngine *engine = (IBusImecoreEngine *)ibus;
+    if (!engine->context_path || g_strcmp0(path, engine->context_path) == 0) {
+        ibus_imecore_engine_focus_out(ibus);
+    }
+}
+
+// Older daemons can send a plain FocusIn before discovering FocusId.
+static void ibus_imecore_engine_focus_in(IBusEngine *ibus) {
+    accept_text_focus((IBusImecoreEngine *)ibus);
+}
+
+static void ibus_imecore_engine_set_cursor_location(IBusEngine *ibus,
+                                                    gint x, gint y, gint w, gint h) {
+    (void)x;
+    (void)y;
+    IBusImecoreEngine *engine = (IBusImecoreEngine *)ibus;
+    // After implicit focus, the daemon can coalesce a real FocusIn for the
+    // same widget. A fresh caret update also confirms the field is active.
+    if (engine->focus == FOCUS_KEY_ONLY && (w > 0 || h > 0)) {
+        accept_text_focus(engine);
+    }
 }
 
 static void ibus_imecore_engine_reset(IBusEngine *ibus) {
@@ -387,17 +471,9 @@ static void ibus_imecore_engine_reset(IBusEngine *ibus) {
     update_ui(engine);
 }
 
-static void ibus_imecore_engine_disable(IBusEngine *ibus) {
-    IBusImecoreEngine *engine = (IBusImecoreEngine *)ibus;
-    engine->pending_shift = 0;
-    engine->focused = FALSE;
-    ibus_imecore_engine_reset(ibus);
-    hide_ui(ibus);
-}
-
 static void ibus_imecore_engine_page_up(IBusEngine *ibus) {
     IBusImecoreEngine *engine = (IBusImecoreEngine *)ibus;
-    if (engine->session != IME_INVALID_HANDLE && session_composing(engine)) {
+    if (text_input_focused(engine) && !direct_input(engine) && session_composing(engine)) {
         ime_session_page_prev(engine->session);
         update_ui(engine);
     }
@@ -405,7 +481,7 @@ static void ibus_imecore_engine_page_up(IBusEngine *ibus) {
 
 static void ibus_imecore_engine_page_down(IBusEngine *ibus) {
     IBusImecoreEngine *engine = (IBusImecoreEngine *)ibus;
-    if (engine->session != IME_INVALID_HANDLE && session_composing(engine)) {
+    if (text_input_focused(engine) && !direct_input(engine) && session_composing(engine)) {
         ime_session_page_next(engine->session);
         update_ui(engine);
     }
@@ -418,7 +494,7 @@ static void ibus_imecore_engine_candidate_clicked(IBusEngine *ibus,
     (void)button;
     (void)state;
     IBusImecoreEngine *engine = (IBusImecoreEngine *)ibus;
-    if (engine->session != IME_INVALID_HANDLE) {
+    if (text_input_focused(engine) && !direct_input(engine) && engine->session != IME_INVALID_HANDLE) {
         select_on_page(engine, (int32_t)index);
     }
 }
@@ -434,8 +510,13 @@ static void ibus_imecore_engine_set_surrounding_text(IBusEngine *ibus,
         enter_direct(engine);
         return;
     }
+    if (engine->focus == FOCUS_NONE) {
+        return;
+    }
     take_surrounding(engine, text, cursor_index);
-    if (text_input_focused(engine)) {
+    if (engine->focus == FOCUS_KEY_ONLY) {
+        accept_text_focus(engine);
+    } else if (text_input_focused(engine)) {
         refresh_context(engine);
         update_ui(engine);
     }
@@ -457,16 +538,6 @@ static void ibus_imecore_engine_set_content_type(IBusEngine *ibus,
     update_ui(engine);
 }
 
-static void ibus_imecore_engine_focus_in_id(IBusEngine *ibus,
-                                           const gchar *object_path,
-                                           const gchar *client) {
-    (void)object_path;
-    IBusImecoreEngine *engine = (IBusImecoreEngine *)ibus;
-    g_free(engine->client);
-    engine->client = g_strdup(client != NULL ? client : "ibus");
-    ibus_imecore_engine_focus_in(ibus);
-}
-
 static void ibus_imecore_engine_init(IBusImecoreEngine *engine) {
     engine->session = IME_INVALID_HANDLE;
     engine->preceding = NULL;
@@ -474,7 +545,7 @@ static void ibus_imecore_engine_init(IBusImecoreEngine *engine) {
     engine->purpose = IBUS_INPUT_PURPOSE_FREE_FORM;
     engine->hints = IBUS_INPUT_HINT_NONE;
     engine->pending_shift = 0;
-    engine->focused = FALSE;
+    engine->focus = FOCUS_NONE;
     if (dict_ready()) {
         engine->session = ime_session_new(g_engine);
     }
@@ -487,6 +558,7 @@ static void ibus_imecore_engine_finalize(GObject *object) {
         engine->session = IME_INVALID_HANDLE;
     }
     g_free(engine->preceding);
+    g_free(engine->context_path);
     g_free(engine->client);
     G_OBJECT_CLASS(ibus_imecore_engine_parent_class)->finalize(object);
 }
@@ -497,7 +569,7 @@ static void ibus_imecore_engine_class_init(IBusImecoreEngineClass *klass) {
 
     engine_class->process_key_event = ibus_imecore_engine_process_key_event;
     engine_class->enable = ibus_imecore_engine_enable;
-    engine_class->disable = ibus_imecore_engine_disable;
+    engine_class->disable = ibus_imecore_engine_focus_out;
     engine_class->focus_in = ibus_imecore_engine_focus_in;
     engine_class->focus_out = ibus_imecore_engine_focus_out;
     engine_class->reset = ibus_imecore_engine_reset;
@@ -507,5 +579,7 @@ static void ibus_imecore_engine_class_init(IBusImecoreEngineClass *klass) {
     engine_class->set_surrounding_text = ibus_imecore_engine_set_surrounding_text;
     engine_class->set_content_type = ibus_imecore_engine_set_content_type;
     engine_class->focus_in_id = ibus_imecore_engine_focus_in_id;
+    engine_class->focus_out_id = ibus_imecore_engine_focus_out_id;
+    engine_class->set_cursor_location = ibus_imecore_engine_set_cursor_location;
     object_class->finalize = ibus_imecore_engine_finalize;
 }

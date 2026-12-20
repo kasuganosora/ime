@@ -146,47 +146,34 @@ def main():
         print(f"missing nihao candidates, got {lookup[-1:]!r}", file=sys.stderr)
         return 1
     page0 = list(lookup[-1])
-    if not ic.process_key_event(IBus.KEY_equal, 0, 0):
-        print("engine did not handle page key", file=sys.stderr)
+    if len(page0) != 9:
+        print(f"expected nine choices, got {page0!r}", file=sys.stderr)
         return 1
-    deadline = time.time() + 0.2
-    while time.time() < deadline:
-        while GLib.MainContext.default().pending():
-            GLib.MainContext.default().iteration(False)
-        time.sleep(0.01)
-    if not lookup or lookup[-1] == page0 or not lookup[-1]:
-        print(f"page 2 candidates = {lookup[-1:]!r}, want a different page", file=sys.stderr)
-        return 1
-    page1 = list(lookup[-1])
-    if not ic.process_key_event(IBus.KEY_equal, 0, 0):
-        print("engine did not handle second page key", file=sys.stderr)
-        return 1
-    deadline = time.time() + 0.2
-    while time.time() < deadline:
-        while GLib.MainContext.default().pending():
-            GLib.MainContext.default().iteration(False)
-        time.sleep(0.01)
-    if not lookup or lookup[-1] == page1 or not lookup[-1]:
-        print(f"page 3 candidates = {lookup[-1:]!r}, want a third page", file=sys.stderr)
-        return 1
-    later = lookup[-1][0]
     committed.clear()
-    type_keys(ic, "1")
-    if committed[-1:] != [later]:
-        print(f"later-page select = {committed!r}, want {later}", file=sys.stderr)
+    press(ic, ord("9"))
+    if committed != [page0[8]]:
+        print(f"ninth choice = {committed!r}, want {page0[8]}", file=sys.stderr)
         return 1
 
-    ic.process_key_event(IBus.KEY_Escape, 0, 0)
     type_keys(ic, "nihao")
-    for _ in range(3):
-        ic.process_key_event(IBus.KEY_equal, 0, 0)
-        deadline = time.time() + 0.2
-        while time.time() < deadline:
-            while GLib.MainContext.default().pending():
-                GLib.MainContext.default().iteration(False)
-            time.sleep(0.01)
+    press(ic, IBus.KEY_equal)
+    page1 = list(lookup[-1])
+    if len(page1) != 9 or page1 == page0:
+        print(f"unexpected second page: {page1!r}", file=sys.stderr)
+        return 1
+    committed.clear()
+    press(ic, ord("1"))
+    if committed != [page1[0]]:
+        print(f"later-page select = {committed!r}, want {page1[0]}", file=sys.stderr)
+        return 1
+
+    type_keys(ic, "nihao")
+    for _ in range(2):
+        if "你" in lookup[-1]:
+            break
+        press(ic, IBus.KEY_equal)
     if not lookup or "你" not in lookup[-1]:
-        print(f"partial candidate 你 missing on last page, got {lookup[-1:]!r}", file=sys.stderr)
+        print(f"partial candidate 你 missing, got {lookup[-1:]!r}", file=sys.stderr)
         return 1
     partial_index = lookup[-1].index("你") + 1
     committed.clear()
@@ -335,17 +322,46 @@ def main():
         print("idle host context did not show association candidates", file=sys.stderr)
         return 1
 
-    preedit.clear()
-    lookup.clear()
+    # Exercise a live preedit. The daemon automatically calls FocusInId
+    # when it forwards a key to the old context, even after explicit FocusOut.
+    type_keys(ic, "ni")
     ic.focus_out()
     pump()
-    if preedit and preedit[-1]:
-        print(f"preedit remained after focus left the input box, got {preedit[-1]!r}", file=sys.stderr)
+    if (preedit and preedit[-1]) or (lookup and lookup[-1]):
+        print("preedit or candidates remained after blur", file=sys.stderr)
         return 1
-    if lookup and lookup[-1]:
-        print(f"candidates remained after focus left the input box, got {lookup[-1]!r}", file=sys.stderr)
+    committed.clear()
+    preedit.clear()
+    lookup.clear()
+    for ch in "wasd":
+        if ic.process_key_event(ord(ch), 0, 0):
+            print(f"unfocused context intercepted {ch}", file=sys.stderr)
+            return 1
+        pump(0.08)
+    if committed or any(preedit) or any(lookup):
+        print("unfocused input reopened preedit or candidates", file=sys.stderr)
         return 1
 
+    # The daemon can suppress a duplicate FocusIn on the same path.
+    ic.focus_in()
+    ic.set_cursor_location(80, 32, 1, 18)
+    surrounding["text"] = ""
+    push_surrounding()
+    pump()
+    type_keys(ic, "zhongguo ")
+    if committed != ["中国"]:
+        print(f"failed to resume after refocus: {committed!r}", file=sys.stderr)
+        return 1
+    ic.focus_out()
+    pump()
+    ic.focus_in()
+    pump()
+    type_keys(ic, "zhongguo ")
+    if committed != ["中国", "中国"]:
+        print(f"ordinary refocus did not resume input: {committed!r}", file=sys.stderr)
+        return 1
+    ic.focus_out()
+    pump()
     print("ibus verify: committed", " / ".join(committed) if committed else "ok")
     return 0
 

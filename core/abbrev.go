@@ -175,30 +175,6 @@ func (d *Dict) LookupInitials(keys string) []Entry {
 	return out
 }
 
-func (u *UserDict) abbrevEntries() []Entry {
-	if u == nil {
-		return nil
-	}
-	u.mu.RLock()
-	defer u.mu.RUnlock()
-	if len(u.words) == 0 {
-		return nil
-	}
-	out := make([]Entry, 0, len(u.words))
-	for _, w := range u.words {
-		if syllableInitials(w.Syls) == "" {
-			continue
-		}
-		out = append(out, Entry{
-			Word:  w.Word,
-			Syls:  append([]string(nil), w.Syls...),
-			Score: float64(w.Count),
-			Src:   SourceUser,
-		})
-	}
-	return out
-}
-
 type abbrevHit struct {
 	ent       Entry
 	exact     bool
@@ -231,14 +207,15 @@ func convertAbbreviations(keys string, dict *Dict, user *UserDict, cfg Config) [
 		}
 	}
 
-	userEntries := user.abbrevEntries()
 	for _, frags := range parses {
 		key := fragmentInitials(frags)
 		if key == "" {
 			continue
 		}
-		for _, ent := range userEntries {
-			consider(ent, frags)
+		if user != nil {
+			for _, ent := range user.bucket(user.byInitials, key, 0) {
+				consider(ent, frags)
+			}
 		}
 		if dict != nil {
 			for _, ent := range dict.LookupInitials(key) {

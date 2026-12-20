@@ -196,6 +196,7 @@ func (s *Session) CommitRaw() string {
 func (s *Session) commitRawLocked() string {
 	out := s.committedPrefixLocked() + s.rawKeys
 	s.clearLocked()
+	s.preceding = ""
 	return out
 }
 
@@ -230,7 +231,7 @@ func (s *Session) selectLocked(idx int) SelectResult {
 		chosen := s.cands[idx]
 		if s.engine != nil && chosen.Word != "" {
 			if syls := strings.Fields(chosen.Pinyin); len(syls) > 0 {
-				s.engine.Learn(chosen.Word, syls)
+				s.engine.UserDict().LearnWithContext(s.assocPrev, chosen.Word, syls)
 			}
 		}
 		s.assocPrev2 = s.assocPrev
@@ -278,7 +279,8 @@ func (s *Session) selectLocked(idx int) SelectResult {
 			lastWord = s.committed[len(s.committed)-1].word
 		}
 		if s.engine != nil && finalWord != "" && len(allSyls) > 0 && !hasRaw {
-			s.engine.Learn(finalWord, allSyls)
+			_, prev := s.engine.ContextWords(s.preceding)
+			s.engine.UserDict().LearnWithContext(prev, finalWord, allSyls)
 		}
 		s.clearLocked()
 		if s.preceding == "" {
@@ -510,4 +512,55 @@ func (s *Session) totalPagesLocked() int {
 		return 0
 	}
 	return (len(s.cands) + s.pageSize - 1) / s.pageSize
+}
+
+// CandidatePinned reports the pin for the displayed reading on the current page.
+func (s *Session) CandidatePinned(index int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := s.page*s.pageSize + index
+	if s.engine == nil || index < 0 || index >= s.pageSize || i >= len(s.cands) {
+		return false
+	}
+	c := s.cands[i]
+	return s.engine.UserDict().IsPinned(c.Word, strings.Fields(c.Pinyin))
+}
+
+type UserWordAction int
+
+const (
+	PinWord UserWordAction = iota
+	UnpinWord
+	ForgetWord
+)
+
+// EditUserWord edits a zero-based, page-relative candidate without committing it.
+func (s *Session) EditUserWord(index int, action UserWordAction) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.editUserWordLocked(index, action)
+}
+
+func (s *Session) editUserWordLocked(index int, action UserWordAction) bool {
+	i := s.page*s.pageSize + index
+	if s.engine == nil || s.associating || index < 0 || index >= s.pageSize || i >= len(s.cands) {
+		return false
+	}
+	c := s.cands[i]
+	if c.Src == SourceRaw || !c.Full {
+		return false
+	}
+	u := s.engine.UserDict()
+	syls := strings.Fields(c.Pinyin)
+	var changed bool
+	switch action {
+	case PinWord, UnpinWord:
+		changed = u.SetPinned(c.Word, syls, action == PinWord)
+	case ForgetWord:
+		changed = u.Delete(c.Word, syls)
+	}
+	if changed {
+		s.refreshLocked()
+	}
+	return changed
 }

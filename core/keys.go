@@ -33,7 +33,26 @@ func (s *Session) ProcessKey(key uint32, shift, ctrl bool) SelectResult {
 
 	handled := SelectResult{Handled: true}
 	if ctrl {
-		if key == '.' && !shift {
+		if shift {
+			return SelectResult{}
+		}
+		switch key {
+		case keyUp, keyDown, keyDelete:
+			if len(s.rawKeys) == 0 || len(s.cands) == 0 {
+				return SelectResult{}
+			}
+			action := PinWord
+			if key == keyDown {
+				action = UnpinWord
+			}
+			if key == keyDelete {
+				action = ForgetWord
+			}
+			s.editUserWordLocked(s.highlight, action)
+			// Keep Ctrl+Delete away from the editor during composition,
+			// even when the candidate has no personal record to forget.
+			return handled
+		case '.':
 			s.asciiPunct = !s.asciiPunct
 			s.singleQuote, s.doubleQuote = false, false
 			return handled
@@ -67,6 +86,7 @@ func (s *Session) ProcessKey(key uint32, shift, ctrl bool) SelectResult {
 			return commitText(s.commitRawLocked() + string(rune(key)))
 		case key >= 'A' && key <= 'Z':
 			s.latin = latinWord
+			s.preceding = ""
 			if editing {
 				return commitText(s.commitRawLocked() + string(rune(key)))
 			}
@@ -152,6 +172,7 @@ func (s *Session) ProcessKey(key uint32, shift, ctrl bool) SelectResult {
 		}
 	}
 	s.clearLocked()
+	s.preceding = ""
 	return commitText(text + punct)
 }
 

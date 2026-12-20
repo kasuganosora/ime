@@ -296,7 +296,8 @@ func (e *Engine) ConvertWithContext(keys, prevWord string) []Candidate {
 	defer e.mu.RUnlock()
 	prev1, contextLen := resolveConvertContext(e.dict, prevWord)
 	if prev1 == "" {
-		return convertInternal(keys, "", 0, e.dict, e.user, e.mlp, e.cfg)
+		out := convertInternal(keys, "", 0, e.dict, e.user, e.mlp, e.cfg)
+		return e.user.personalize(keys, "", out, e.cfg.MaxCandidates)
 	}
 	maxOut := e.cfg.MaxCandidates
 	if maxOut <= 0 {
@@ -316,10 +317,10 @@ func (e *Engine) ConvertWithContext(keys, prevWord string) []Candidate {
 		out = out[:maxOut]
 	}
 	finalizePresentationScores(out)
-	return out
+	return e.user.personalize(keys, prev1, out, maxOut)
 }
 
-// Associate 根据前词返回上屏后的下一词候选，数据只来自当前已加载的自有词典、bigram 与联想表。
+// Associate 根据前词返回系统词典与用户选词记录中的下一词候选。
 func (e *Engine) Associate(prevWord string) []Candidate {
 	return e.AssociateWithContext("", prevWord)
 }
@@ -332,7 +333,7 @@ func (e *Engine) AssociateWithContext(prev2, prevWord string) []Candidate {
 }
 
 func (e *Engine) associateWithContextLocked(prev2, prevWord string) []Candidate {
-	if e == nil || !e.cfg.EnableAssoc || prevWord == "" || e.dict == nil || e.dict.bigram == nil {
+	if e == nil || !e.cfg.EnableAssoc || prevWord == "" || e.dict == nil {
 		return nil
 	}
 	bg := e.dict.bigram
@@ -353,12 +354,14 @@ func (e *Engine) associateWithContextLocked(prev2, prevWord string) []Candidate 
 		}
 		// Only boost attested continuations. A few previous selections can
 		// break close ties, but cannot bridge the table/fallback score gap.
-		if count := e.user.WordCount(word); count > 0 {
+		if count := e.user.effectiveCount(word); count > 0 {
 			score += 100 * float64(min(count, 4))
 		}
 		if i, ok := index[word]; ok {
 			if score > ranked[i].cand.Score {
 				ranked[i].cand.Score = score
+				ranked[i].cand.Pinyin = strings.Join(ent.Syls, " ")
+				ranked[i].cand.Src = ent.Src
 				ranked[i].cost = -score
 			}
 			return
@@ -369,7 +372,7 @@ func (e *Engine) associateWithContextLocked(prev2, prevWord string) []Candidate 
 				Word:    word,
 				Pinyin:  strings.Join(ent.Syls, " "),
 				Score:   score,
-				Src:     SourceSys,
+				Src:     ent.Src,
 				Full:    true,
 				Aligned: true,
 			},
@@ -437,6 +440,9 @@ func (e *Engine) associateWithContextLocked(prev2, prevWord string) []Candidate 
 		}
 	}
 	for _, key := range tryWords {
+		if bg == nil {
+			break
+		}
 		prevID, ok := bg.WordID(key)
 		if !ok || prevID <= 0 {
 			continue
@@ -467,6 +473,9 @@ func (e *Engine) associateWithContextLocked(prev2, prevWord string) []Candidate 
 		if added > 0 || len(ranked) > 0 {
 			break
 		}
+	}
+	for _, ent := range e.user.continuations(prevWord) {
+		add(ent.Word, ent, ent.Score)
 	}
 	if len(ranked) == 0 {
 		return nil
@@ -667,7 +676,9 @@ func ConvertWithMLP(keys string, dict *Dict, user *UserDict, mlp *RerankMLP) []C
 	if dict != nil && dict.dirtySort {
 		dict.Finalize()
 	}
-	return convertInternal(keys, "", 0, dict, user, mlp, DefaultConfig())
+	cfg := DefaultConfig()
+	out := convertInternal(keys, "", 0, dict, user, mlp, cfg)
+	return user.personalize(keys, "", out, cfg.MaxCandidates)
 }
 
 func convertInternal(keys, prevWord string, contextLen int, dict *Dict, user *UserDict, mlp *RerankMLP, cfg Config) []Candidate {

@@ -1,54 +1,142 @@
 package imecore
 
-// userdict.go — 线程安全的用户自学习词库（多音字保留 + O(1) 哈希索引 + LRU 排序 + 原子文件持久化）。
-
 import (
-	"bufio"
-	"fmt"
-	"os"
-	"path/filepath"
+	"container/heap"
+	"math"
+	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
+	"time"
+	"unicode"
+	"unicode/utf8"
+)
+
+const (
+	DefaultUserCapacity = 50000
+	userBaseScore       = 120
+	pinScore            = 1000
+	frequencyHalfLife   = 30 * 24 * time.Hour
+	recentWindow        = 10 * time.Minute
+	maxContexts         = 8
 )
 
 type UserWord struct {
-	Word  string
-	Syls  []string
-	Count int
-	seq   uint64
+	Word        string
+	Syls        []string
+	Count       int // lifetime selections, independent of the decaying ranking weight
+	Pinned      bool
+	LastUsed    int64 // Unix seconds
+	Weight      float64
+	Contexts    map[string]float64
+	seq         uint64
+	heapIndex   int
+	retainUntil float64
 }
+
+func (w *UserWord) decay(now int64) float64 {
+	age := max(0, now-w.LastUsed)
+	return math.Exp2(-float64(age) / frequencyHalfLife.Seconds())
+}
+
+func (w *UserWord) score(now int64, seq uint64) float64 {
+	if w.Pinned {
+		return pinScore
+	}
+	age := max(0, now-w.LastUsed)
+	// Keep short-term recall bounded so a single choice cannot permanently
+	// displace a frequently used alternative.
+	recent := 4 * max(0, 1-float64(age)/recentWindow.Seconds())
+	return userBaseScore + min(200, w.Weight*w.decay(now)) + recent/(1+float64(seq-w.seq))
+}
+
+// The oldest entry wins eviction ties. Each doubling of effective frequency
+// buys a week of protection; recency eventually wins even for very hot words.
+type evictionQueue []*UserWord
+
+func (q evictionQueue) Len() int { return len(q) }
+func (q evictionQueue) Less(i, j int) bool {
+	if q[i].retainUntil == q[j].retainUntil {
+		return q[i].seq < q[j].seq
+	}
+	return q[i].retainUntil < q[j].retainUntil
+}
+func (q evictionQueue) Swap(i, j int) {
+	q[i], q[j] = q[j], q[i]
+	q[i].heapIndex = i
+	q[j].heapIndex = j
+}
+func (q *evictionQueue) Push(v any) {
+	w := v.(*UserWord)
+	w.heapIndex = len(*q)
+	*q = append(*q, w)
+}
+func (q *evictionQueue) Pop() any {
+	i := len(*q) - 1
+	w := (*q)[i]
+	(*q)[i] = nil
+	*q = (*q)[:i]
+	w.heapIndex = -1
+	return w
+}
+
+type userBucket struct {
+	items       []*UserWord
+	sortedUntil int64
+	revision    uint64
+}
+
+type userIndex map[string]*userBucket
 
 type UserDict struct {
 	mu           sync.RWMutex
-	words        map[string]*UserWord   // key = word + "\x00" + pinyin
-	byKey        map[string][]*UserWord // 精确拼音 -> 词条
-	byLastPrefix map[string][]*UserWord // lead+"\x00"+tailPrefix -> 词条
-	bySylPrefix  map[string][]*UserWord // 前 k 个音节 -> 更长词条（续写）
-	maxWordCount map[string]int         // word -> 最大使用次数（供 MLP 特征 O(1) 查询）
-	dirtyKey     map[string]bool        // 延迟重排标记（byKey）
-	dirtyPrefix  map[string]bool        // 延迟重排标记（byLastPrefix）
-	dirtyCont    map[string]bool        // 延迟重排标记（bySylPrefix）
+	words        map[string]*UserWord
+	byKey        userIndex
+	byLastPrefix userIndex
+	bySylPrefix  userIndex
+	byInput      userIndex
+	byInitials   userIndex
+	byWord       userIndex
+	byContext    userIndex
+	lengths      map[int]int
 	nextSeq      uint64
 	maxSyl       int
+	capacity     int
+	victims      evictionQueue
+	now          func() time.Time
+	// pending is allocated only for a dictionary with an active writer.
+	pending map[string]bool
+	store   userStore
 }
 
 func NewUserDict() *UserDict {
 	return &UserDict{
-		words:        make(map[string]*UserWord),
-		byKey:        make(map[string][]*UserWord),
-		byLastPrefix: make(map[string][]*UserWord),
-		bySylPrefix:  make(map[string][]*UserWord),
-		maxWordCount: make(map[string]int),
-		dirtyKey:     make(map[string]bool),
-		dirtyPrefix:  make(map[string]bool),
-		dirtyCont:    make(map[string]bool),
+		words: make(map[string]*UserWord), byKey: userIndex{}, byLastPrefix: userIndex{},
+		bySylPrefix: userIndex{}, byInput: userIndex{}, byInitials: userIndex{}, byWord: userIndex{}, byContext: userIndex{},
+		lengths: make(map[int]int), capacity: DefaultUserCapacity, now: time.Now,
 	}
 }
 
 func userWordKey(word string, syls []string) string {
 	return word + "\x00" + strings.Join(syls, " ")
+}
+
+func normalizeReading(word string, syls []string) []string {
+	if word == "" || len(syls) == 0 || strings.ContainsAny(word, "\x00\t\r\n") || !utf8.ValidString(word) {
+		return nil
+	}
+	norm := make([]string, len(syls))
+	for i, syl := range syls {
+		if strings.ContainsAny(syl, "\x00\t\r\n") {
+			return nil
+		}
+		ns := NormalizeSyllable(syl)
+		if ns == "" || strings.Contains(ns, " ") || !utf8.ValidString(ns) {
+			return nil
+		}
+		norm[i] = internSyl(ns)
+	}
+	return norm
 }
 
 func (u *UserDict) Len() int {
@@ -69,261 +157,340 @@ func (u *UserDict) MaxSyl() int {
 	return u.maxSyl
 }
 
-// WordCount 并发安全地查询单个词的最大使用次数（O(1)，零分配）。
+// WordCount reports the largest lifetime count across readings of word.
 func (u *UserDict) WordCount(word string) int {
-	if u == nil || word == "" {
+	if u == nil {
 		return 0
 	}
 	u.mu.RLock()
-	c := u.maxWordCount[word]
-	u.mu.RUnlock()
-	return c
+	defer u.mu.RUnlock()
+	var count int
+	if b := u.byWord[word]; b != nil {
+		for _, w := range b.items {
+			count = max(count, w.Count)
+		}
+	}
+	return count
 }
 
-// snapshotWordCounts 并发安全地导出「词 → 最大使用次数」快照。
-func (u *UserDict) snapshotWordCounts() map[string]int {
+func (u *UserDict) effectiveCount(word string) int {
 	if u == nil {
-		return nil
+		return 0
 	}
 	u.mu.RLock()
 	defer u.mu.RUnlock()
-	if len(u.maxWordCount) == 0 {
-		return nil
+	var best float64
+	if b := u.byWord[word]; b != nil {
+		now := u.now().Unix()
+		for _, w := range b.items {
+			best = max(best, w.Weight*w.decay(now))
+		}
 	}
-	out := make(map[string]int, len(u.maxWordCount))
-	for k, v := range u.maxWordCount {
-		out[k] = v
+	return int(math.Round(best))
+}
+
+// SetCapacity includes pinned words in the limit and never discards a pin.
+func (u *UserDict) SetCapacity(n int) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if n < 1 || n < len(u.words)-len(u.victims) {
+		return false
 	}
-	return out
+	u.capacity = n
+	for len(u.words) > n {
+		u.removeLocked(u.victims[0])
+	}
+	return true
 }
 
 func (u *UserDict) Learn(word string, syls []string) {
-	u.learnCount(word, syls, 1)
+	u.LearnWithContext("", word, syls)
 }
 
-func (u *UserDict) learnCount(word string, syls []string, delta int) {
-	if u == nil || word == "" || len(syls) == 0 || delta <= 0 || strings.ContainsAny(word, "\x00\t\r\n") {
+// LearnWithContext stores at most one segmented Han token per selection.
+// Application names, whole text fields and Latin input are never context keys.
+func (u *UserDict) LearnWithContext(prev, word string, syls []string) {
+	if u == nil {
 		return
 	}
-	norm := make([]string, len(syls))
-	for i, s := range syls {
-		ns := NormalizeSyllable(s)
-		if ns == "" {
-			return
-		}
-		norm[i] = internSyl(ns)
+	norm := normalizeReading(word, syls)
+	if norm == nil {
+		return
 	}
-	pyKey := strings.Join(norm, " ")
-	k := word + "\x00" + pyKey
-
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	u.nextSeq++
-	if w, ok := u.words[k]; ok {
-		w.Count += delta
-		w.seq = u.nextSeq
-		if w.Count > u.maxWordCount[word] {
-			u.maxWordCount[word] = w.Count
+	w := u.words[userWordKey(word, norm)]
+	if w == nil {
+		w = &UserWord{Word: word, Syls: norm, heapIndex: -1}
+		if !u.insertLocked(w) {
+			return
 		}
-		u.markDirtyLocked(norm, pyKey)
+	}
+	now := u.now().Unix()
+	decay := w.decay(now)
+	w.Weight = w.Weight*decay + 1
+	for key, n := range w.Contexts {
+		w.Contexts[key] = n * decay
+	}
+	if prev != "" && prev != word && utf8.RuneCountInString(prev) <= 8 && strings.IndexFunc(prev, func(r rune) bool { return !unicode.Is(unicode.Han, r) }) < 0 {
+		u.learnContextLocked(w, prev)
+	}
+	w.LastUsed = now
+	w.Count++
+	u.nextSeq++
+	w.seq = u.nextSeq
+	u.updateLocked(w)
+}
+
+func (u *UserDict) learnContextLocked(w *UserWord, prev string) {
+	if w.Contexts == nil {
+		w.Contexts = make(map[string]float64)
+	}
+	if _, ok := w.Contexts[prev]; !ok {
+		if len(w.Contexts) >= maxContexts {
+			weak := ""
+			for k, n := range w.Contexts {
+				if weak == "" || n < w.Contexts[weak] || n == w.Contexts[weak] && k < weak {
+					weak = k
+				}
+			}
+			delete(w.Contexts, weak)
+			u.byContext.remove(weak, w)
+		}
+		u.byContext.add(prev, w)
+	}
+	w.Contexts[prev]++
+}
+
+func (m userIndex) add(k string, w *UserWord) {
+	b := m[k]
+	if b == nil {
+		b = &userBucket{}
+		m[k] = b
+	}
+	b.items = append(b.items, w)
+	b.sortedUntil = 0
+}
+
+func (m userIndex) remove(k string, w *UserWord) {
+	b := m[k]
+	i := slices.Index(b.items, w)
+	if i < 0 {
 		return
 	}
-
-	w := &UserWord{Word: word, Syls: norm, Count: delta, seq: u.nextSeq}
-	u.words[k] = w
-	if w.Count > u.maxWordCount[word] {
-		u.maxWordCount[word] = w.Count
-	}
-	if len(norm) > u.maxSyl {
-		u.maxSyl = len(norm)
-	}
-
-	u.byKey[pyKey] = append(u.byKey[pyKey], w)
-	u.dirtyKey[pyKey] = true
-
-	lead := ""
-	if len(norm) > 1 {
-		lead = strings.Join(norm[:len(norm)-1], " ")
-	}
-	last := norm[len(norm)-1]
-	for plen := 1; plen <= len(last); plen++ {
-		pk := lead + "\x00" + last[:plen]
-		u.byLastPrefix[pk] = append(u.byLastPrefix[pk], w)
-		u.dirtyPrefix[pk] = true
-	}
-	for kLen := 1; kLen < len(norm); kLen++ {
-		if len(norm)-kLen > maxContExtra {
-			continue
-		}
-		ck := strings.Join(norm[:kLen], " ")
-		u.bySylPrefix[ck] = append(u.bySylPrefix[ck], w)
-		u.dirtyCont[ck] = true
+	last := len(b.items) - 1
+	b.items[i] = b.items[last]
+	b.items[last] = nil
+	b.items = b.items[:last]
+	b.sortedUntil = 0
+	if last == 0 {
+		delete(m, k)
 	}
 }
 
-func (u *UserDict) markDirtyLocked(norm []string, pyKey string) {
-	u.dirtyKey[pyKey] = true
-	lead := ""
-	if len(norm) > 1 {
-		lead = strings.Join(norm[:len(norm)-1], " ")
+// All mutations use the same set of secondary indexes, including eviction.
+func (u *UserDict) indexes(w *UserWord, visit func(userIndex, string, *UserWord)) {
+	s := w.Syls
+	visit(u.byWord, w.Word, w)
+	visit(u.byKey, strings.Join(s, " "), w)
+	visit(u.byInput, strings.Join(s, ""), w)
+	ini := syllableInitials(s)
+	for n := 2; n <= len(ini); n++ {
+		visit(u.byInitials, ini[:n], w)
 	}
-	last := norm[len(norm)-1]
-	for plen := 1; plen <= len(last); plen++ {
-		u.dirtyPrefix[lead+"\x00"+last[:plen]] = true
+	last := s[len(s)-1]
+	lead := strings.Join(s[:len(s)-1], " ") + "\x00"
+	for i := 1; i <= len(last); i++ {
+		visit(u.byLastPrefix, lead+last[:i], w)
 	}
-	for kLen := 1; kLen < len(norm); kLen++ {
-		if len(norm)-kLen > maxContExtra {
-			continue
-		}
-		u.dirtyCont[strings.Join(norm[:kLen], " ")] = true
+	for i := max(1, len(s)-maxContExtra); i < len(s); i++ {
+		visit(u.bySylPrefix, strings.Join(s[:i], " "), w)
+	}
+	for k := range w.Contexts {
+		visit(u.byContext, k, w)
 	}
 }
 
-func sortUserBucketDesc(list []*UserWord, nextSeq uint64) {
-	sort.Slice(list, func(i, j int) bool {
-		si := userScore(list[i].Count, list[i].seq, nextSeq)
-		sj := userScore(list[j].Count, list[j].seq, nextSeq)
-		if si != sj {
-			return si > sj
+func (u *UserDict) insertLocked(w *UserWord) bool {
+	if len(u.words) >= u.capacity {
+		if len(u.victims) == 0 {
+			return false
 		}
-		return list[i].seq > list[j].seq
-	})
+		u.removeLocked(u.victims[0])
+	}
+	u.words[userWordKey(w.Word, w.Syls)] = w
+	u.lengths[len(w.Syls)]++
+	u.maxSyl = max(u.maxSyl, len(w.Syls))
+	u.indexes(w, userIndex.add)
+	return true
 }
 
-func (u *UserDict) ensureSortedBucket(m map[string][]*UserWord, dirty map[string]bool, key string) []*UserWord {
+func (u *UserDict) removeLocked(w *UserWord) {
+	if w.heapIndex >= 0 {
+		heap.Remove(&u.victims, w.heapIndex)
+	}
+	key := userWordKey(w.Word, w.Syls)
+	delete(u.words, key)
+	u.indexes(w, userIndex.remove)
+	u.lengths[len(w.Syls)]--
+	for u.maxSyl > 0 && u.lengths[u.maxSyl] == 0 {
+		u.maxSyl--
+	}
+	if u.pending != nil {
+		u.pending[key] = true
+	}
+}
+
+func (u *UserDict) updateLocked(w *UserWord) {
+	w.retainUntil = float64(w.LastUsed) + math.Log2(max(1, w.Weight))*7*86400
+	switch {
+	case w.Pinned && w.heapIndex >= 0:
+		heap.Remove(&u.victims, w.heapIndex)
+	case !w.Pinned && w.heapIndex < 0:
+		heap.Push(&u.victims, w)
+	case !w.Pinned:
+		heap.Fix(&u.victims, w.heapIndex)
+	}
+	u.indexes(w, func(m userIndex, k string, _ *UserWord) { m[k].sortedUntil = 0 })
+	if u.pending != nil {
+		u.pending[userWordKey(w.Word, w.Syls)] = true
+	}
+}
+
+func (u *UserDict) Delete(word string, syls []string) bool {
+	key := userWordKey(word, normalizeReading(word, syls))
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	w := u.words[key]
+	if w == nil {
+		return false
+	}
+	u.removeLocked(w)
+	return true
+}
+
+func (u *UserDict) IsPinned(word string, syls []string) bool {
+	key := userWordKey(word, normalizeReading(word, syls))
 	u.mu.RLock()
-	list := m[key]
-	isDirty := dirty[key]
-	u.mu.RUnlock()
-	if len(list) == 0 || !isDirty {
-		return list
+	defer u.mu.RUnlock()
+	w := u.words[key]
+	return w != nil && w.Pinned
+}
+
+// SetPinned allows one pin per full spelling. A system candidate is copied
+// into the personal dictionary on first pin; unpinning retains its history.
+func (u *UserDict) SetPinned(word string, syls []string, pin bool) bool {
+	norm := normalizeReading(word, syls)
+	if norm == nil {
+		return false
 	}
 	u.mu.Lock()
-	list = m[key]
-	if dirty[key] {
-		if len(list) > 1 {
-			sortUserBucketDesc(list, u.nextSeq)
+	defer u.mu.Unlock()
+	w := u.words[userWordKey(word, norm)]
+	if pin {
+		if b := u.byInput[strings.Join(norm, "")]; b != nil {
+			for _, other := range b.items {
+				if other.Pinned && other != w {
+					u.unpinLocked(other)
+					break
+				}
+			}
 		}
-		delete(dirty, key)
 	}
-	u.mu.Unlock()
-	return list
+	if w == nil {
+		if !pin {
+			return false
+		}
+		u.nextSeq++
+		w = &UserWord{Word: word, Syls: norm, seq: u.nextSeq, heapIndex: -1, LastUsed: u.now().Unix()}
+		if !u.insertLocked(w) {
+			return false
+		}
+	}
+	if !pin {
+		if !w.Pinned {
+			return false
+		}
+		u.unpinLocked(w)
+	} else {
+		w.Pinned = true
+		u.updateLocked(w)
+	}
+	return true
+}
+
+func (u *UserDict) unpinLocked(w *UserWord) {
+	if w.Count == 0 {
+		u.removeLocked(w)
+		return
+	}
+	w.Pinned = false
+	u.updateLocked(w)
+}
+
+func (u *UserDict) bucket(index userIndex, key string, limit int) []Entry {
+	u.mu.RLock()
+	b := index[key]
+	if b == nil {
+		u.mu.RUnlock()
+		return nil
+	}
+	now := u.now().Unix()
+	if len(b.items) > 1 && (b.sortedUntil <= now || b.revision != u.nextSeq) {
+		u.mu.RUnlock()
+		u.mu.Lock()
+		defer u.mu.Unlock()
+		b = index[key]
+		if b == nil {
+			return nil
+		}
+		if b.sortedUntil <= now || b.revision != u.nextSeq {
+			sort.Slice(b.items, func(i, j int) bool {
+				a, z := b.items[i], b.items[j]
+				x, y := a.score(now, u.nextSeq), z.score(now, u.nextSeq)
+				if x != y {
+					return x > y
+				}
+				return a.seq > z.seq
+			})
+			b.sortedUntil = now + 60
+			b.revision = u.nextSeq
+		}
+	} else {
+		defer u.mu.RUnlock()
+	}
+	n := len(b.items)
+	if limit > 0 {
+		n = min(n, limit)
+	}
+	out := make([]Entry, n)
+	for i, w := range b.items[:n] {
+		out[i] = Entry{Word: w.Word, Syls: w.Syls, Score: w.score(now, u.nextSeq), Src: SourceUser}
+	}
+	return out
 }
 
 func (u *UserDict) Lookup(syls []string, partial bool) []Entry {
 	return u.lookupLimit(syls, partial, true, 0)
 }
-
 func (u *UserDict) lookup(syls []string, partial, enableFuzzy bool) []Entry {
 	return u.lookupLimit(syls, partial, enableFuzzy, 0)
 }
-
 func (u *UserDict) lookupLimit(syls []string, partial, enableFuzzy bool, limit int) []Entry {
 	if u == nil || len(syls) == 0 {
 		return nil
 	}
-	u.mu.RLock()
-	empty := len(u.words) == 0
-	u.mu.RUnlock()
-	if empty {
-		return nil
-	}
-
-	var stack [128]byte
 	if !partial {
-		pyKey := joinSylsKey(stack[:], syls)
-		// Fast path: check if key exists under RLock without allocating string if possible.
-		u.mu.RLock()
-		list := u.byKey[string(pyKey)]
-		isDirty := u.dirtyKey[string(pyKey)]
-		nextSeq := u.nextSeq
-		if len(list) == 0 {
-			u.mu.RUnlock()
-			return nil
-		}
-		if !isDirty {
-			n := len(list)
-			if limit > 0 && n > limit {
-				n = limit
-			}
-			out := make([]Entry, n)
-			for i := 0; i < n; i++ {
-				uw := list[i]
-				out[i] = Entry{Word: uw.Word, Syls: uw.Syls, Score: userScore(uw.Count, uw.seq, nextSeq), Src: SourceUser}
-			}
-			u.mu.RUnlock()
-			return out
-		}
-		u.mu.RUnlock()
-
-		keyStr := string(pyKey)
-		u.ensureSortedBucket(u.byKey, u.dirtyKey, keyStr)
-		u.mu.RLock()
-		list = u.byKey[keyStr]
-		nextSeq = u.nextSeq
-		n := len(list)
-		if limit > 0 && n > limit {
-			n = limit
-		}
-		out := make([]Entry, n)
-		for i := 0; i < n; i++ {
-			uw := list[i]
-			out[i] = Entry{Word: uw.Word, Syls: uw.Syls, Score: userScore(uw.Count, uw.seq, nextSeq), Src: SourceUser}
-		}
-		u.mu.RUnlock()
-		return out
+		return u.bucket(u.byKey, strings.Join(syls, " "), limit)
 	}
-
-	// Partial match on last syllable (+ optional fuzzy variants)
 	typed := syls[len(syls)-1]
-	appendBucket := func(out []Entry, lastPart string) []Entry {
-		pk := joinPrefixKey(stack[:], syls[:len(syls)-1], lastPart)
-		u.mu.RLock()
-		list := u.byLastPrefix[string(pk)]
-		isDirty := u.dirtyPrefix[string(pk)]
-		nextSeq := u.nextSeq
-		if len(list) == 0 {
-			u.mu.RUnlock()
-			return out
-		}
-		if !isDirty {
-			n := len(list)
-			if limit > 0 && n > limit {
-				n = limit
-			}
-			for i := 0; i < n; i++ {
-				uw := list[i]
-				out = append(out, Entry{Word: uw.Word, Syls: uw.Syls, Score: userScore(uw.Count, uw.seq, nextSeq), Src: SourceUser})
-			}
-			u.mu.RUnlock()
-			return out
-		}
-		u.mu.RUnlock()
-
-		pkStr := string(pk)
-		u.ensureSortedBucket(u.byLastPrefix, u.dirtyPrefix, pkStr)
-		u.mu.RLock()
-		list = u.byLastPrefix[pkStr]
-		nextSeq = u.nextSeq
-		n := len(list)
-		if limit > 0 && n > limit {
-			n = limit
-		}
-		for i := 0; i < n; i++ {
-			uw := list[i]
-			out = append(out, Entry{Word: uw.Word, Syls: uw.Syls, Score: userScore(uw.Count, uw.seq, nextSeq), Src: SourceUser})
-		}
-		u.mu.RUnlock()
-		return out
-	}
-
-	out := appendBucket(nil, typed)
+	lead := strings.Join(syls[:len(syls)-1], " ") + "\x00"
+	out := u.bucket(u.byLastPrefix, lead+typed, limit)
 	if enableFuzzy && len(typed) >= 2 {
 		for _, alt := range FuzzyOf(typed) {
-			if len(alt) < len(typed) {
-				continue
+			if len(alt) >= len(typed) {
+				out = append(out, u.bucket(u.byLastPrefix, lead+alt, limit)...)
 			}
-			out = appendBucket(out, alt)
 		}
 	}
 	if limit > 0 && len(out) > limit {
@@ -336,158 +503,9 @@ func (u *UserDict) lookupLimit(syls []string, partial, enableFuzzy bool, limit i
 func (u *UserDict) LookupCont(syls []string) []Entry {
 	return u.lookupContLimit(syls, 0)
 }
-
 func (u *UserDict) lookupContLimit(syls []string, limit int) []Entry {
 	if u == nil || len(syls) == 0 {
 		return nil
 	}
-	u.mu.RLock()
-	empty := len(u.words) == 0
-	u.mu.RUnlock()
-	if empty {
-		return nil
-	}
-
-	var stack [128]byte
-	ck := joinSylsKey(stack[:], syls)
-	u.mu.RLock()
-	list := u.bySylPrefix[string(ck)]
-	isDirty := u.dirtyCont[string(ck)]
-	nextSeq := u.nextSeq
-	if len(list) == 0 {
-		u.mu.RUnlock()
-		return nil
-	}
-	if !isDirty {
-		n := len(list)
-		if limit > 0 && n > limit {
-			n = limit
-		}
-		out := make([]Entry, n)
-		for i := 0; i < n; i++ {
-			uw := list[i]
-			out[i] = Entry{Word: uw.Word, Syls: uw.Syls, Score: userScore(uw.Count, uw.seq, nextSeq), Src: SourceUser}
-		}
-		u.mu.RUnlock()
-		return out
-	}
-	u.mu.RUnlock()
-
-	ckStr := string(ck)
-	u.ensureSortedBucket(u.bySylPrefix, u.dirtyCont, ckStr)
-	u.mu.RLock()
-	list = u.bySylPrefix[ckStr]
-	nextSeq = u.nextSeq
-	n := len(list)
-	if limit > 0 && n > limit {
-		n = limit
-	}
-	out := make([]Entry, n)
-	for i := 0; i < n; i++ {
-		uw := list[i]
-		out[i] = Entry{Word: uw.Word, Syls: uw.Syls, Score: userScore(uw.Count, uw.seq, nextSeq), Src: SourceUser}
-	}
-	u.mu.RUnlock()
-	return out
-}
-
-// SaveFile 以原子方式（写临时文件后 rename）将用户词库按 LRU 顺序持久化为 UTF-8 TSV。
-func (u *UserDict) SaveFile(path string) error {
-	if u == nil {
-		return fmt.Errorf("userdict: nil UserDict")
-	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("userdict: mkdir %s: %w", dir, err)
-	}
-
-	u.mu.RLock()
-	items := make([]*UserWord, 0, len(u.words))
-	for _, uw := range u.words {
-		items = append(items, uw)
-	}
-	sort.Slice(items, func(i, j int) bool { return items[i].seq < items[j].seq })
-	lines := make([]string, 0, len(items)+1)
-	lines = append(lines, "# imecore userdict v1")
-	for _, uw := range items {
-		lines = append(lines, fmt.Sprintf("%s\t%s\t%d", uw.Word, strings.Join(uw.Syls, " "), uw.Count))
-	}
-	u.mu.RUnlock()
-
-	tmp, err := os.CreateTemp(dir, ".imecore-userdict-*.tmp")
-	if err != nil {
-		return fmt.Errorf("userdict: create temp: %w", err)
-	}
-	tmpPath := tmp.Name()
-	bw := bufio.NewWriter(tmp)
-	for _, ln := range lines {
-		if _, err := bw.WriteString(ln + "\n"); err != nil {
-			tmp.Close()
-			os.Remove(tmpPath)
-			return err
-		}
-	}
-	if err := bw.Flush(); err != nil {
-		tmp.Close()
-		os.Remove(tmpPath)
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(tmpPath)
-		return err
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		os.Remove(tmpPath)
-		return fmt.Errorf("userdict: rename to %s: %w", path, err)
-	}
-	return nil
-}
-
-// LoadFile 从 TSV 文件加载持久化用户词库（保持文件中的 LRU 顺序）。
-func (u *UserDict) LoadFile(path string) (int, error) {
-	if u == nil {
-		return 0, fmt.Errorf("userdict: nil UserDict")
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return 0, fmt.Errorf("userdict: open %s: %w", path, err)
-	}
-	defer f.Close()
-
-	sc := bufio.NewScanner(f)
-	loaded := 0
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		parts := strings.Split(line, "\t")
-		if len(parts) < 3 {
-			continue
-		}
-		word := strings.TrimSpace(parts[0])
-		syls := strings.Fields(parts[1])
-		cnt, err := strconv.Atoi(strings.TrimSpace(parts[2]))
-		if err != nil || cnt <= 0 || word == "" || len(syls) == 0 {
-			continue
-		}
-		u.learnCount(word, syls, cnt)
-		loaded++
-	}
-	if err := sc.Err(); err != nil {
-		return loaded, err
-	}
-	return loaded, nil
-}
-
-func userScore(count int, seq, nextSeq uint64) float64 {
-	if count > 200 {
-		count = 200
-	}
-	var age uint64
-	if nextSeq > seq {
-		age = nextSeq - seq
-	}
-	recency := 0.5 / (1.0 + float64(age)*1e-3)
-	return 120 + float64(count) + recency
+	return u.bucket(u.bySylPrefix, strings.Join(syls, " "), limit)
 }

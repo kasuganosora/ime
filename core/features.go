@@ -178,7 +178,7 @@ type featContext struct {
 	nCand int // 参与重排的层内候选数 → f[76]
 }
 
-// featUser 提供并发安全、O(1) 零分配的「词 → 最大使用次数」查询视图。
+// featUser 提供并发安全、零分配的「词 → 衰减后最大使用次数」查询视图。
 type featUser struct {
 	u *UserDict
 }
@@ -191,7 +191,7 @@ func (fu *featUser) count(word string) int {
 	if fu == nil || fu.u == nil {
 		return 0
 	}
-	return fu.u.WordCount(word)
+	return fu.u.effectiveCount(word)
 }
 
 // ---------- 101 维特征提取主入口 ----------

@@ -1,0 +1,40 @@
+name: Linux IME
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Fcitx5 and IBus
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install Linux IME build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            cmake \
+            pkg-config \
+            libibus-1.0-dev \
+            libfcitx5core-dev \
+            extra-cmake-modules
+
+      - name: Build Fcitx5 addon and IBus engine
+        run: make linux
+
+      - name: Check Linux IME artifacts
+        run: |
+          test -f build/libimecore.so
+          test -f build/fcitx5/imecore.so
+          test -x build/ibus/ibus-engine-imecore
+          test -f build/ibus/imecore.xml

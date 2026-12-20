@@ -27,7 +27,7 @@ CPP_TEST_BIN := $(BUILD_DIR)/wrapper_test
 CC ?= gcc
 CXX ?= g++
 
-.PHONY: all shared static cli test test-go test-c test-cpp ibus test-ibus clean
+.PHONY: all shared static cli test test-go test-c test-cpp fcitx5 ibus linux test-ibus clean
 
 all: shared cli
 
@@ -67,10 +67,17 @@ test-cpp: shared
 test: test-go test-c test-cpp cli
 	$(CLI_BIN) nihao zhongguo beijingdaxue rengongzhineng
 
+fcitx5: shared
+	cmake -S wrappers/linux -B $(BUILD_DIR)/fcitx5
+	cmake --build $(BUILD_DIR)/fcitx5
+	@echo "Built $(BUILD_DIR)/fcitx5/imecore.so"
+
 ibus: shared
 	cmake -S wrappers/ibus -B $(BUILD_DIR)/ibus
 	cmake --build $(BUILD_DIR)/ibus
 	@echo "Built $(BUILD_DIR)/ibus/ibus-engine-imecore"
+
+linux: fcitx5 ibus
 
 test-ibus: ibus
 	wrappers/ibus/verify_ibus.sh

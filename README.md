@@ -30,6 +30,19 @@ n, err := eng.LoadDataDir("dicts")
 
 C ABI 使用 `ime_engine_load_data_dir`。Linux / Windows 包装层在数据目录里发现 `imecore_dict.bin` 时，也会加载这套预编译词典。
 
+## Linux 输入法
+
+Linux 上有两套前端：Fcitx5 和 IBus。GitHub Actions 的 `Linux IME` 工作流只编译这两套。
+
+安装 Fcitx5 开发包后编译插件：
+
+```bash
+sudo apt-get install -y libfcitx5core-dev extra-cmake-modules
+make fcitx5
+```
+
+产物是 `build/fcitx5/imecore.so`。
+
 ## Linux IBus
 
 安装 IBus 开发包后编译引擎：

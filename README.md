@@ -40,7 +40,7 @@ sudo ldconfig
 1. Fcitx5：重启 Fcitx5，打开 `fcitx5-configtool`，添加 **Sora**。
 2. IBus：执行 `ibus restart`，打开 `ibus-setup`，添加 **Sora**。
 
-切换到 Sora 后，直接输入拼音即可，例如 `nihao`，再按空格上屏「你好」。也可以只输入每个字的声母，例如 `bjdx` 上屏「北京大学」，`wcnm` 上屏「我操你妈」或「我草泥马」。如果按到了相邻键，例如把 `shenzhenshi` 打成 `shenzhendi`，按原样读音的候选仍排在前面，纠正后的「深圳市」会出现在后续候选里。
+切换到 Sora 后，直接输入拼音即可，例如 `nihao`，再按空格上屏「你好」。也可以只输入每个字的声母，例如 `bjdx` 上屏「北京大学」，`wcnm` 上屏「我操你妈」或「我草泥马」。如果按键出错，例如把 `shenzhenshi` 打成 `shenzhendi`，或把 `shenme` 打成 `shenem`、把 `diannao` 打成 `dianao`，按原样读音的候选仍排在前面，纠正后的「深圳市」「什么」「电脑」会出现在后续候选里。
 
 ## 按键
 

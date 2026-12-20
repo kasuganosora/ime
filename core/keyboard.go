@@ -1,8 +1,9 @@
 package imecore
 
-// keyboard.go — 邻键纠错。按原样拼音排出的首选保持不动，
-// 把相邻键误触后仍能成词的结果放到后续候选里。
-// 例如 shenzhendi 的首选仍按 di 读出，深圳市排在后面。
+// keyboard.go — 按键纠错。按原样拼音排出的首选保持不动，
+// 把相邻键误触、字母颠倒、多按一键、漏按一键后仍能成词的结果放到后续候选里。
+// 例如 shenzhendi 的首选仍按 di 读出，深圳市排在后面；
+// shenem 的首选仍按原样读出，什么排在后面。
 
 import "sort"
 
@@ -20,8 +21,9 @@ var keyNeighbors = [256]string{
 const (
 	maxKeyboardInput   = 32
 	maxKeyboardConvert = 3
-	maxKeyboardKeep    = 5
+	maxKeyboardKeep    = 8
 	maxKeyboardSegs    = 8
+	maxKeyboardHits    = 6
 )
 
 func keyboardCorrections(keys, prevWord string, contextLen int, dict *Dict, user *UserDict, mlp *RerankMLP, cfg Config) []Candidate {
@@ -44,60 +46,81 @@ func keyboardCorrections(keys, prevWord string, contextLen int, dict *Dict, user
 	var words []Candidate
 	var promises []promise
 
+	consider := func(edited string) {
+		if edited == "" || seenEdit[edited] {
+			return
+		}
+		seenEdit[edited] = true
+		segs := SegmentSyllables(edited, cfg.EnableFuzzy)
+		if len(segs) == 0 {
+			return
+		}
+		best := 0.0
+		limit := len(segs)
+		if limit > maxKeyboardSegs {
+			limit = maxKeyboardSegs
+		}
+		for _, seg := range segs[:limit] {
+			if seg.Partial || len(seg.Syls) < 1 {
+				continue
+			}
+			for _, ent := range exactEntries(seg.Syls, dict, user) {
+				if ent.Word == "" || seenWord[ent.Word] {
+					continue
+				}
+				seenWord[ent.Word] = true
+				cand := candidateFromEntry(ent, len(keys))
+				cand.Score = contextBoost(cand.Score, prevWord, cand.Word, dict)
+				words = append(words, cand)
+				if cand.Score > best {
+					best = cand.Score
+				}
+			}
+			// 长句的尾部词也可能单独成词，用来判断这次纠正值不值得整句重转。
+			if len(seg.Syls) > 4 {
+				tail := seg.Syls[len(seg.Syls)-3:]
+				for _, ent := range exactEntries(tail, dict, user) {
+					score := ent.Score
+					if ent.RawCost > 0 {
+						score = SysCostToScore(int(ent.RawCost))
+					}
+					score = contextBoost(score, prevWord, ent.Word, dict)
+					if score > best {
+						best = score
+					}
+				}
+			}
+		}
+		if best > 0 {
+			promises = append(promises, promise{keys: edited, score: best})
+		}
+	}
+
 	buf := []byte(keys)
 	for i := 0; i < len(buf); i++ {
 		orig := buf[i]
 		neighbors := keyNeighbors[orig]
 		for j := 0; j < len(neighbors); j++ {
 			buf[i] = neighbors[j]
-			edited := string(buf)
-			if seenEdit[edited] {
-				continue
-			}
-			seenEdit[edited] = true
-			segs := SegmentSyllables(edited, cfg.EnableFuzzy)
-			if len(segs) == 0 {
-				continue
-			}
-			best := 0.0
-			limit := len(segs)
-			if limit > maxKeyboardSegs {
-				limit = maxKeyboardSegs
-			}
-			for _, seg := range segs[:limit] {
-				if seg.Partial || len(seg.Syls) < 2 {
-					continue
-				}
-				for _, ent := range exactEntries(seg.Syls, dict, user) {
-					if ent.Word == "" || seenWord[ent.Word] {
-						continue
-					}
-					seenWord[ent.Word] = true
-					cand := candidateFromEntry(ent, len(keys))
-					words = append(words, cand)
-					if cand.Score > best {
-						best = cand.Score
-					}
-				}
-				// 长句的尾部词也可能单独成词，用来判断这次误触值不值得整句重转。
-				if len(seg.Syls) > 4 {
-					tail := seg.Syls[len(seg.Syls)-3:]
-					for _, ent := range exactEntries(tail, dict, user) {
-						score := ent.Score
-						if ent.RawCost > 0 {
-							score = SysCostToScore(int(ent.RawCost))
-						}
-						if score > best {
-							best = score
-						}
-					}
-				}
-			}
-			if best > 0 {
-				promises = append(promises, promise{keys: edited, score: best})
-			}
+			consider(string(buf))
 		}
 		buf[i] = orig
+	}
+	for i := 0; i+1 < len(buf); i++ {
+		if buf[i] == buf[i+1] {
+			continue
+		}
+		buf[i], buf[i+1] = buf[i+1], buf[i]
+		consider(string(buf))
+		buf[i], buf[i+1] = buf[i+1], buf[i]
+	}
+	for i := 0; i < len(keys); i++ {
+		consider(keys[:i] + keys[i+1:])
+	}
+	for i := 0; i <= len(keys); i++ {
+		for ch := byte('a'); ch <= 'z'; ch++ {
+			consider(keys[:i] + string(ch) + keys[i:])
+		}
 	}
 
 	if len(words) > 1 {
@@ -123,6 +146,7 @@ func keyboardCorrections(keys, prevWord string, contextLen int, dict *Dict, user
 		seenWord[got[0].Word] = true
 		top := got[0]
 		top.ConsumedChars = len(keys)
+		top.Score = contextBoost(top.Score, prevWord, top.Word, dict)
 		words = append(words, top)
 	}
 	if len(words) > 1 {
@@ -147,7 +171,24 @@ func exactEntries(syls []string, dict *Dict, user *UserDict) []Entry {
 	if dict != nil {
 		out = append(out, dict.LookupExact(syls)...)
 	}
-	return out
+	if len(out) <= maxKeyboardHits {
+		return out
+	}
+	out = append([]Entry(nil), out...)
+	sort.SliceStable(out, func(i, j int) bool {
+		si, sj := out[i].Score, out[j].Score
+		if out[i].RawCost > 0 {
+			si = SysCostToScore(int(out[i].RawCost))
+		}
+		if out[j].RawCost > 0 {
+			sj = SysCostToScore(int(out[j].RawCost))
+		}
+		if si != sj {
+			return si > sj
+		}
+		return out[i].Word < out[j].Word
+	})
+	return out[:maxKeyboardHits]
 }
 
 func candidateFromEntry(ent Entry, consumed int) Candidate {
@@ -164,6 +205,22 @@ func candidateFromEntry(ent Entry, consumed int) Candidate {
 		Full:          true,
 		Aligned:       true,
 	}
+}
+
+func contextBoost(score float64, prevWord, word string, dict *Dict) float64 {
+	if prevWord == "" || word == "" || dict == nil {
+		return score
+	}
+	bg := dict.Bigram()
+	if bg == nil {
+		return score
+	}
+	cost := bg.BigramCost(prevWord, word)
+	fallback := bg.fallbackCost()
+	if cost >= fallback {
+		return score
+	}
+	return score + (fallback - cost)
 }
 
 func joinSyls(syls []string) string {
@@ -184,16 +241,16 @@ func joinSyls(syls []string) string {
 	return string(buf)
 }
 
-// insertKeyboardCandidates 把邻键纠正候选放在原有候选后面。
+// insertKeyboardCandidates 把纠正候选放在原有候选后面。
 func insertKeyboardCandidates(normal, keyboard []Candidate) []Candidate {
 	if len(keyboard) == 0 {
 		return normal
 	}
-	if len(normal) == 0 {
-		return keyboard
-	}
 	if len(keyboard) > maxKeyboardKeep {
 		keyboard = keyboard[:maxKeyboardKeep]
+	}
+	if len(normal) == 0 {
+		return keyboard
 	}
 	seen := make(map[string]bool, len(normal)+len(keyboard))
 	for _, c := range normal {

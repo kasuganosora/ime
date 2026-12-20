@@ -42,6 +42,13 @@ sudo ldconfig
 
 切换到 Sora 后，直接输入拼音即可，例如 `nihao`，再按空格上屏「你好」。也可以用简拼或简拼加全拼混输：`bjdx` 上屏「北京大学」，`wcnm` 上屏「我操你妈」或「我草泥马」，`srf`、`sruf`、`shrfa` 都可以上屏「输入法」，`zhly` 或 `zly` 可以上屏「张靓颖」。如果按键出错，例如把 `shenzhenshi` 打成 `shenzhendi`，或把 `shenme` 打成 `shenem`、把 `diannao` 打成 `dianao`，按原样读音的候选仍排在前面，纠正后的「深圳市」「什么」「电脑」会出现在后续候选里。
 
+## 纠错行为
+
+- 模糊音和固定拼写规则由 `EnableFuzzy` / `ime_config_t.enable_fuzzy` 控制；键盘错键（邻键替换、相邻字母颠倒、多按、漏按）由独立的 Go 配置 `EnableTypoCorrection` 控制。C 接口保持 `ime_config_t` 的 v1 布局，通过 `ime_engine_set_correction(eng, enable_typo_correction, prefer_correction)` 设置这两项纠错策略。两者默认都开启，关闭模糊音不会再连带关闭键盘纠错。
+- 默认（`PreferCorrection=false`）保留有效的原样首选，高置信键盘纠错会按整句路径分清进前面的候选，而不再一律排到正常候选之后。原样完全不可切分时，纠错候选可以直接成为首选。
+- 设置 Go 配置 `PreferCorrection=true`（命令行 `imecore-cli -prefer-correction`，或 C 的 `ime_engine_set_correction` 第三参数为 1）后，有足够路径分优势的多字整句纠错可以超过有效的原样首选；单字偶然成词、简拼和混拼首选不会被自动压过。
+- `MaxCandidates` / `max_candidates` 是严格上限，返回的 `Score` 随排名递减。命令行可用 `-no-typo` 单独关闭键盘纠错、用 `-no-fuzzy` 关闭模糊音。
+
 ## 按键
 
 | 按键 | 作用 |

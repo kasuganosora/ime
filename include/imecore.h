@@ -63,7 +63,7 @@ typedef enum ime_source {
 typedef struct ime_config {
     int32_t page_size;      /* Candidates per page (default: 5) */
     int32_t max_candidates; /* Max candidates per query (default: 20) */
-    int32_t enable_fuzzy;   /* Non-zero to enable fuzzy pinyin & typo tolerance (default: 1) */
+    int32_t enable_fuzzy;   /* Non-zero to enable fuzzy pinyin & fixed spelling rules (default: 1) */
 } ime_config_t;
 
 typedef struct ime_engine_stats {
@@ -127,6 +127,14 @@ IMECORE_API ime_engine_t ime_engine_new(const ime_config_t *cfg);
 IMECORE_API ime_status_t ime_engine_free(ime_engine_t eng);
 
 IMECORE_API ime_status_t ime_engine_set_config(ime_engine_t eng, const ime_config_t *cfg);
+/* Independent typo-correction controls, added without changing ime_config_t's v1 layout.
+ * New engines default to keyboard typo correction on and literal-first ranking.
+ * ime_engine_set_config preserves these two values. */
+IMECORE_API ime_status_t ime_engine_set_correction(
+    ime_engine_t eng,
+    int32_t enable_typo_correction,
+    int32_t prefer_correction
+);
 IMECORE_API ime_status_t ime_engine_get_stats(ime_engine_t eng, ime_engine_stats_t *out_stats);
 
 IMECORE_API ime_status_t ime_engine_load_bigram(ime_engine_t eng, const char *path);

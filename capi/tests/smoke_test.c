@@ -5,10 +5,17 @@
 #include <stdlib.h>
 #include <string.h>
 
+_Static_assert(sizeof(ime_config_t) == 12, "ime_config_t must keep its v1 three-int32 layout");
+
 static void test_metadata_and_errors(void) {
     assert(ime_abi_version() == IMECORE_ABI_VERSION);
     const char *ver = ime_version();
     assert(ver != NULL && strlen(ver) > 0);
+    ime_config_t defaults = ime_config_default();
+    assert(defaults.page_size == 5);
+    assert(defaults.max_candidates == 20);
+    assert(defaults.enable_fuzzy == 1);
+    assert(ime_engine_set_correction(IME_INVALID_HANDLE, 1, 0) == IME_ERR_INVALID_HANDLE);
 
     /* Invalid handle and NULL argument checks */
     assert(ime_engine_free(IME_INVALID_HANDLE) == IME_ERR_INVALID_HANDLE);

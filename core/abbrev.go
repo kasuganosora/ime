@@ -272,6 +272,8 @@ func convertAbbreviations(keys string, dict *Dict, user *UserDict, cfg Config) [
 			Word:          ent.Word,
 			Pinyin:        strings.Join(ent.Syls, " "),
 			Score:         score,
+			rankScore:     score,
+			fromAbbrev:    true,
 			Src:           ent.Src,
 			ConsumedChars: len(keys),
 			Full:          true,

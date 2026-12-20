@@ -4,6 +4,7 @@ package imecore
 
 import (
 	"cmp"
+	"math"
 	"os"
 	"slices"
 	"sort"
@@ -15,21 +16,24 @@ const Version = "1.0.0"
 
 // Config 控制引擎运行参数。
 type Config struct {
-	EnableFuzzy   bool // 是否开启模糊音与纠错（默认 true）
-	EnableRerank  bool // 已加载 MLP 模型时是否启用层内重排（默认 true）
-	EnableAssoc   bool // 上屏后是否给出下一词联想（默认 true）
-	MaxCandidates int  // 单次转换最多返回候选数（默认 20）
-	PageSize      int  // 会话默认每页候选数（默认 5）
+	EnableFuzzy          bool // 是否开启模糊音与固定音素纠错（默认 true）
+	EnableTypoCorrection bool // 是否开启键盘错键纠错（默认 true，独立于模糊音）
+	PreferCorrection     bool // 是否允许有证据的整句纠错胜过有效的原样首选（默认 false）
+	EnableRerank         bool // 已加载 MLP 模型时是否启用层内重排（默认 true）
+	EnableAssoc          bool // 上屏后是否给出下一词联想（默认 true）
+	MaxCandidates        int  // 单次转换最多返回候选数（默认 20）
+	PageSize             int  // 会话默认每页候选数（默认 5）
 }
 
 // DefaultConfig 返回推荐默认配置。
 func DefaultConfig() Config {
 	return Config{
-		EnableFuzzy:   true,
-		EnableRerank:  true,
-		EnableAssoc:   true,
-		MaxCandidates: 20,
-		PageSize:      5,
+		EnableFuzzy:          true,
+		EnableTypoCorrection: true,
+		EnableRerank:         true,
+		EnableAssoc:          true,
+		MaxCandidates:        20,
+		PageSize:             5,
 	}
 }
 
@@ -68,6 +72,15 @@ type Candidate struct {
 	ConsumedChars int     // 该候选消耗规范化原始按键串的前缀字节数（供部分选词上屏）
 	Full          bool    // 是否覆盖全部已输入按键
 	Aligned       bool    // 是否音节完全对齐（非前缀补全/延伸预测）
+
+	// 以下字段只在 core 内部用于统一排序和反馈，不改变 C ABI。
+	// rankScore 是 MLP 改写 Score 之前的 Viterbi 路径分；纠正路径会把它减去
+	// 原串长度差的奖励和编辑代价，换成可与原样路径比较的分数。
+	rankScore         float64
+	fromAbbrev        bool
+	correction        bool
+	correctionKind    correctionKind
+	correctionPenalty float64
 }
 
 // Engine 封装只读词典、bigram 与用户自学习词库，支持多会话并发安全访问。
@@ -285,9 +298,25 @@ func (e *Engine) ConvertWithContext(keys, prevWord string) []Candidate {
 	if prev1 == "" {
 		return convertInternal(keys, "", 0, e.dict, e.user, e.mlp, e.cfg)
 	}
-	base := convertInternal(keys, "", 0, e.dict, e.user, e.mlp, e.cfg)
-	ctx := convertInternal(keys, prev1, contextLen, e.dict, e.user, e.mlp, e.cfg)
-	return stabilizeContextCandidates(base, ctx, prev1, e.dict)
+	maxOut := e.cfg.MaxCandidates
+	if maxOut <= 0 {
+		maxOut = 20
+	}
+	// 单音节近音/错键词在上下文重排时需要更多候选才能找到真正的搭配；
+	// 仅对单音节输入把内部池扩到受控的 100 条，多音节仍用用户原上限。
+	// 最终结果一律截回 MaxCandidates，不再把未截断的上百条候选暴露出去。
+	poolCfg := e.cfg
+	if isSingleSyllableInput(normalizeKeys(keys), e.cfg) {
+		poolCfg.MaxCandidates = 100
+	}
+	base := convertInternal(keys, "", 0, e.dict, e.user, e.mlp, poolCfg)
+	ctx := convertInternal(keys, prev1, contextLen, e.dict, e.user, e.mlp, poolCfg)
+	out := stabilizeContextCandidates(base, ctx, prev1, e.dict)
+	if len(out) > maxOut {
+		out = out[:maxOut]
+	}
+	finalizePresentationScores(out)
+	return out
 }
 
 // Associate 根据前词返回上屏后的下一词候选，数据只来自当前已加载的自有词典、bigram 与联想表。
@@ -640,13 +669,40 @@ func ConvertWithMLP(keys string, dict *Dict, user *UserDict, mlp *RerankMLP) []C
 
 func convertInternal(keys, prevWord string, contextLen int, dict *Dict, user *UserDict, mlp *RerankMLP, cfg Config) []Candidate {
 	out := convertDecoded(keys, prevWord, contextLen, dict, user, mlp, cfg)
-	if !cfg.EnableFuzzy {
+	normalized := normalizeKeys(keys)
+	wideContext := prevWord != "" && isSingleSyllableInput(normalized, cfg)
+	// 无前文的极短输入大多还处在逐键输入过程；短串的键盘纠错收益低而
+	// 枚举占比高。有前文时仍允许短串借助 bigram 找到“很好吃”这类搭配。
+	if !cfg.EnableTypoCorrection || (prevWord == "" && len(normalized) < 4) || !shouldTryTypoCorrection(out, normalized) {
 		return out
 	}
-	return insertKeyboardCandidates(out, keyboardCorrections(keys, prevWord, contextLen, dict, user, mlp, cfg))
+	corrections := keyboardCorrections(out, keys, prevWord, contextLen, dict, user, mlp, cfg, wideContext)
+	showLimit := maxKeyboardShown
+	if wideContext {
+		// 有前文时先保留更多纠错候选，让后置的 bigram 重排能发现
+		// “很好吃/很好睡”这类虽无原样分优势、但搭配成立的候选。
+		showLimit = maxKeyboardKeep
+	}
+	return mergeCorrectionCandidates(out, corrections, cfg, showLimit)
 }
 
+// convertDecoded 返回只含正常解码（不递归运行键盘纠错）的候选。最终 Score
+// 由 finalizePresentationScores 统一成单调的展示分；MLP/词频等原始分值仍
+// 保留在内部 rankScore 中，供纠错与正常路径在同一量纲上比较。
 func convertDecoded(keys, prevWord string, contextLen int, dict *Dict, user *UserDict, mlp *RerankMLP, cfg Config) []Candidate {
+	out := convertDecodedRaw(keys, prevWord, contextLen, dict, user, mlp, cfg)
+	maxOut := cfg.MaxCandidates
+	if maxOut <= 0 {
+		maxOut = 20
+	}
+	if len(out) > maxOut {
+		out = out[:maxOut]
+	}
+	finalizePresentationScores(out)
+	return out
+}
+
+func convertDecodedRaw(keys, prevWord string, contextLen int, dict *Dict, user *UserDict, mlp *RerankMLP, cfg Config) []Candidate {
 	syls := normalizeKeys(keys)
 	if syls == "" {
 		return nil
@@ -829,6 +885,7 @@ func convertDecoded(keys, prevWord string, contextLen int, dict *Dict, user *Use
 			rec = &sc.recs[oldIdx]
 			rec.c.Pinyin = pyStr
 			rec.c.Score = score
+			rec.c.rankScore = score
 			rec.c.Src = src
 			rec.c.ConsumedChars = consumedOffset
 			rec.c.Full = full
@@ -849,6 +906,7 @@ func convertDecoded(keys, prevWord string, contextLen int, dict *Dict, user *Use
 					Word:          wordStr,
 					Pinyin:        pyStr,
 					Score:         score,
+					rankScore:     score,
 					Src:           src,
 					ConsumedChars: consumedOffset,
 					Full:          full,
@@ -1376,4 +1434,30 @@ func nodeCost(e Entry, hasSys bool) float64 {
 		return 2.4 + 10.0/(1.0+e.Score)
 	}
 	return 10.0 / (1.0 + e.Score)
+}
+
+// finalizePresentationScores 保留已有候选顺序，同时把公开 Score 变成严格
+// 递减的展示排序分。原分（MLP 或词频分）只作为一个有界的次序扰动嵌入，
+// 不再直接暴露为可跨来源比较的“概率”。这样候选数组、分页与 Score 的
+// “越大越优”承诺一致；内部排序仍使用独立的 rankScore。
+func finalizePresentationScores(out []Candidate) {
+	n := len(out)
+	if n == 0 {
+		return
+	}
+	for i := range out {
+		old := out[i].Score
+		bonus := 0.5
+		switch {
+		case math.IsNaN(old):
+			bonus = 0.5
+		case math.IsInf(old, 1):
+			bonus = 1
+		case math.IsInf(old, -1):
+			bonus = 0
+		default:
+			bonus = 0.5 + math.Atan(old)/math.Pi
+		}
+		out[i].Score = float64(n-i) + bonus
+	}
 }

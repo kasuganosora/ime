@@ -8,6 +8,8 @@
 
 #include "imecore.h"
 
+static_assert(sizeof(ime_config_t) == 12, "ime_config_t must keep its v1 three-int32 layout");
+
 namespace imecore {
 
 class Error : public std::runtime_error {
@@ -49,14 +51,26 @@ struct Config {
     int32_t page_size = 5;
     int32_t max_candidates = 20;
     bool enable_fuzzy = true;
+    bool enable_typo_correction = true;
+    bool prefer_correction = false;
 
     static Config defaults() {
         const ime_config_t c = ime_config_default();
-        return Config{c.page_size, c.max_candidates, c.enable_fuzzy != 0};
+        return Config{
+            c.page_size,
+            c.max_candidates,
+            c.enable_fuzzy != 0,
+            true,
+            false,
+        };
     }
 
     ime_config_t to_c() const noexcept {
-        return ime_config_t{page_size, max_candidates, enable_fuzzy ? 1 : 0};
+        return ime_config_t{
+            page_size,
+            max_candidates,
+            enable_fuzzy ? 1 : 0,
+        };
     }
 };
 
@@ -259,6 +273,12 @@ public:
         if (handle_ == IME_INVALID_HANDLE) {
             throw Error(IME_ERR_INTERNAL, "ime_engine_new returned invalid handle");
         }
+        try {
+            apply_correction_config(cfg);
+        } catch (...) {
+            close();
+            throw;
+        }
     }
 
     ~Engine() { close(); }
@@ -298,6 +318,7 @@ public:
     void set_config(const Config &cfg) const {
         const ime_config_t c = cfg.to_c();
         check_status(ime_engine_set_config(handle_, &c), "ime_engine_set_config");
+        apply_correction_config(cfg);
     }
 
     EngineStats stats() const {
@@ -388,6 +409,15 @@ public:
     }
 
 private:
+    void apply_correction_config(const Config &cfg) const {
+        check_status(
+            ime_engine_set_correction(
+                handle_,
+                cfg.enable_typo_correction ? 1 : 0,
+                cfg.prefer_correction ? 1 : 0),
+            "ime_engine_set_correction");
+    }
+
     ime_engine_t handle_ = IME_INVALID_HANDLE;
 };
 

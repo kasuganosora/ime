@@ -18,6 +18,9 @@ bool file_exists(const char *path) {
 void test_cpp_raii_and_partial_session() {
     imecore::Config cfg = imecore::Config::defaults();
     cfg.page_size = 5;
+    assert(cfg.enable_fuzzy);
+    assert(cfg.enable_typo_correction);
+    assert(!cfg.prefer_correction);
     imecore::Engine eng(cfg);
 
     assert(imecore::Engine::abi_version() == IMECORE_ABI_VERSION);

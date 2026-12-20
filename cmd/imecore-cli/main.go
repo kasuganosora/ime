@@ -18,16 +18,20 @@ func main() {
 	pageSize := flag.Int("page-size", 5, "candidates per page")
 	maxCands := flag.Int("max-cands", 20, "maximum candidates returned")
 	noFuzzy := flag.Bool("no-fuzzy", false, "disable fuzzy pinyin matching")
+	noTypo := flag.Bool("no-typo", false, "disable keyboard typo correction")
+	preferCorrection := flag.Bool("prefer-correction", false, "let well-supported corrections outrank a valid literal top-1")
 	noRerank := flag.Bool("no-rerank", false, "disable MLP reranking even if model is loaded")
 	bench := flag.Bool("bench", false, "run latency benchmark on sample queries")
 	interactive := flag.Bool("interactive", false, "run interactive Session REPL")
 	flag.Parse()
 
 	cfg := imecore.Config{
-		PageSize:      *pageSize,
-		MaxCandidates: *maxCands,
-		EnableFuzzy:   !*noFuzzy,
-		EnableRerank:  !*noRerank,
+		PageSize:             *pageSize,
+		MaxCandidates:        *maxCands,
+		EnableFuzzy:          !*noFuzzy,
+		EnableTypoCorrection: !*noTypo,
+		PreferCorrection:     *preferCorrection,
+		EnableRerank:         !*noRerank,
 	}
 	eng := imecore.NewEngine(cfg)
 

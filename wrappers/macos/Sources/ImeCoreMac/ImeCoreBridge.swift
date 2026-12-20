@@ -59,15 +59,32 @@ private func checkStatus(_ status: ime_status_t, op: String) throws {
 public final class ImeEngine {
     internal let handle: ime_engine_t
 
-    public init(pageSize: Int32 = 5, maxCandidates: Int32 = 20, enableFuzzy: Bool = true) throws {
+    public init(
+        pageSize: Int32 = 5,
+        maxCandidates: Int32 = 20,
+        enableFuzzy: Bool = true,
+        enableTypoCorrection: Bool = true,
+        preferCorrection: Bool = false
+    ) throws {
         var cfg = ime_config_t(
             page_size: pageSize,
             max_candidates: maxCandidates,
-            enable_fuzzy: enableFuzzy ? 1 : 0
+            enable_fuzzy: enableFuzzy ? 1 : 0,
+            enable_typo_correction: enableTypoCorrection ? 1 : 0,
+            prefer_correction: preferCorrection ? 1 : 0
         )
         let h = ime_engine_new(&cfg)
         guard h != IME_INVALID_HANDLE else {
             throw ImeCoreError.failed(status: IME_ERR_INTERNAL, message: "ime_engine_new failed")
+        }
+        let correctionStatus = ime_engine_set_correction(
+            h,
+            enableTypoCorrection ? 1 : 0,
+            preferCorrection ? 1 : 0
+        )
+        guard correctionStatus == IME_OK else {
+            _ = ime_engine_free(h)
+            throw ImeCoreError.failed(status: correctionStatus, message: "ime_engine_set_correction failed")
         }
         self.handle = h
     }

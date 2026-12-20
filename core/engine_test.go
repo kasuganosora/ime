@@ -132,6 +132,7 @@ func TestConvertFuzzyAndCorrection(t *testing.T) {
 func TestEngineFuzzyToggle(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.EnableFuzzy = false
+	cfg.EnableTypoCorrection = false
 	eng := NewEngine(cfg)
 	eng.AddWord("中国", []string{"zhong", "guo"}, 92, SourceSys)
 

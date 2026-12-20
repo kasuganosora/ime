@@ -229,6 +229,20 @@ func ime_engine_set_config(eng C.ime_engine_t, cfg *C.ime_config_t) C.ime_status
 	return C.IME_OK
 }
 
+//export ime_engine_set_correction
+func ime_engine_set_correction(eng C.ime_engine_t, enableTypoCorrection C.int32_t, preferCorrection C.int32_t) C.ime_status_t {
+	e := getEngine(eng)
+	if e == nil {
+		setLastErrorMsg("invalid engine handle")
+		return C.IME_ERR_INVALID_HANDLE
+	}
+	next := e.Config()
+	next.EnableTypoCorrection = enableTypoCorrection != 0
+	next.PreferCorrection = preferCorrection != 0
+	e.SetConfig(next)
+	return C.IME_OK
+}
+
 //export ime_engine_get_stats
 func ime_engine_get_stats(eng C.ime_engine_t, outStats *C.ime_engine_stats_t) C.ime_status_t {
 	if outStats == nil {

@@ -639,6 +639,14 @@ func ConvertWithMLP(keys string, dict *Dict, user *UserDict, mlp *RerankMLP) []C
 }
 
 func convertInternal(keys, prevWord string, contextLen int, dict *Dict, user *UserDict, mlp *RerankMLP, cfg Config) []Candidate {
+	out := convertDecoded(keys, prevWord, contextLen, dict, user, mlp, cfg)
+	if !cfg.EnableFuzzy {
+		return out
+	}
+	return insertKeyboardCandidates(out, keyboardCorrections(keys, prevWord, contextLen, dict, user, mlp, cfg))
+}
+
+func convertDecoded(keys, prevWord string, contextLen int, dict *Dict, user *UserDict, mlp *RerankMLP, cfg Config) []Candidate {
 	syls := normalizeKeys(keys)
 	if syls == "" {
 		return nil

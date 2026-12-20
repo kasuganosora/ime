@@ -100,10 +100,7 @@ func main() {
 		qStart := time.Now()
 		cands := eng.Convert(q)
 		dur := time.Since(qStart)
-		limit := 8
-		if len(cands) < limit {
-			limit = len(cands)
-		}
+		limit := min(eng.Config().PageSize, len(cands))
 		words := make([]string, limit)
 		for i := 0; i < limit; i++ {
 			words[i] = fmt.Sprintf("%d.%s", i+1, cands[i].Word)

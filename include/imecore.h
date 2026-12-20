@@ -178,7 +178,16 @@ IMECORE_API ime_status_t ime_session_set_page_size(ime_session_t sess, int32_t p
  * Pass an empty string when the outer service cannot read host text. */
 IMECORE_API ime_status_t ime_session_set_context(ime_session_t sess, const char *app_id, const char *preceding_text);
 
+/* One translated XKB press. Filter Alt/Super shortcuts and releases in the host.
+ * Free out_res with ime_free_select_result, as for ime_session_select. */
+IMECORE_API ime_status_t ime_session_process_key(ime_session_t sess, uint32_t keysym,
+    int32_t shift, int32_t ctrl, ime_select_result_t *out_res);
+
 IMECORE_API ime_status_t ime_session_get_state(ime_session_t sess, ime_session_state_t *out_state);
+/* Atomic snapshot without changing the v1 state layout. Optional outputs give
+ * a UTF-8 byte offset in preedit and a zero-based candidate index on this page. */
+IMECORE_API ime_status_t ime_session_get_state_with_cursor(ime_session_t sess,
+    ime_session_state_t *out_state, int32_t *cursor_bytes, int32_t *highlighted);
 
 /* ---------- Memory cleanup ---------- */
 

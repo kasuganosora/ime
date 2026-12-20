@@ -31,6 +31,8 @@ type SessionState struct {
 	RawKeys         string
 	CommittedPrefix string
 	Preedit         string
+	PreeditCursor   int // UTF-8 byte offset in Preedit
+	Highlighted     int // zero-based index within the current page
 	Page            int
 	TotalPages      int
 	PageSize        int
@@ -50,6 +52,14 @@ type Session struct {
 	mu          sync.Mutex
 	engine      *Engine
 	rawKeys     string
+	caret       int // byte offset within rawKeys
+	highlight   int
+	asciiPunct  bool
+	fullWidth   bool
+	singleQuote bool
+	doubleQuote bool
+	lastDigit   bool
+	latin       latinMode
 	committed   []committedPart
 	cands       []Candidate
 	page        int
@@ -75,7 +85,11 @@ func (s *Session) PushKey(ch byte) bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if ch == '\'' && len(s.rawKeys) == 0 {
+	return s.pushKeyLocked(ch)
+}
+
+func (s *Session) pushKeyLocked(ch byte) bool {
+	if ch == '\'' && s.caret == 0 {
 		return false
 	}
 	if len(s.rawKeys) >= 128 {
@@ -83,7 +97,8 @@ func (s *Session) PushKey(ch byte) bool {
 	}
 	s.associating = false
 	s.assocQuiet = false
-	s.rawKeys += string(ch)
+	s.rawKeys = s.rawKeys[:s.caret] + string(ch) + s.rawKeys[s.caret:]
+	s.caret++
 	s.refreshLocked()
 	return true
 }
@@ -95,12 +110,14 @@ func (s *Session) SetInput(keys string) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.latin = latinOff
 	s.committed = nil
 	s.associating = false
 	s.assocQuiet = false
 	s.assocPrev = ""
 	s.assocPrev2 = ""
 	s.rawKeys = normalizeKeys(keys)
+	s.caret = len(s.rawKeys)
 	s.refreshLocked()
 }
 
@@ -111,24 +128,26 @@ func (s *Session) Backspace() bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.backspaceLocked()
+}
+
+func (s *Session) backspaceLocked() bool {
 	if s.associating {
-		s.associating = false
-		s.assocQuiet = true
-		s.assocPrev = ""
-		s.assocPrev2 = ""
-		s.cands = nil
-		s.page = 0
+		s.clearLocked()
 		return true
 	}
-	if len(s.rawKeys) > 0 {
-		s.rawKeys = s.rawKeys[:len(s.rawKeys)-1]
+	if s.caret > 0 {
+		_, width := utf8.DecodeLastRuneInString(s.rawKeys[:s.caret])
+		s.rawKeys = s.rawKeys[:s.caret-width] + s.rawKeys[s.caret:]
+		s.caret -= width
 		s.refreshLocked()
 		return true
 	}
 	if len(s.committed) > 0 {
 		last := s.committed[len(s.committed)-1]
 		s.committed = s.committed[:len(s.committed)-1]
-		s.rawKeys = last.rawKeys
+		s.rawKeys = last.rawKeys + s.rawKeys
+		s.caret = len(last.rawKeys)
 		s.refreshLocked()
 		return true
 	}
@@ -145,12 +164,21 @@ func (s *Session) Reset() {
 	// Focus can return to the very same app and text. Forget the previous
 	// context so the next SetContext can rebuild the idle candidates.
 	s.appID, s.preceding = "", ""
+	s.singleQuote, s.doubleQuote, s.lastDigit = false, false, false
+	s.latin = latinOff
+	s.clearLocked()
+	s.assocQuiet = false
+}
+
+// Finish or cancel without letting a host text echo immediately reopen the list.
+func (s *Session) clearLocked() {
 	s.rawKeys = ""
+	s.caret = 0
 	s.committed = nil
 	s.cands = nil
-	s.page = 0
+	s.page, s.highlight = 0, 0
 	s.associating = false
-	s.assocQuiet = false
+	s.assocQuiet = true
 	s.assocPrev = ""
 	s.assocPrev2 = ""
 }
@@ -162,20 +190,12 @@ func (s *Session) CommitRaw() string {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.associating {
-		s.associating = false
-		s.assocQuiet = true
-		s.assocPrev = ""
-		s.assocPrev2 = ""
-		s.cands = nil
-		s.page = 0
-		return ""
-	}
+	return s.commitRawLocked()
+}
+
+func (s *Session) commitRawLocked() string {
 	out := s.committedPrefixLocked() + s.rawKeys
-	s.rawKeys = ""
-	s.committed = nil
-	s.cands = nil
-	s.page = 0
+	s.clearLocked()
 	return out
 }
 
@@ -239,6 +259,7 @@ func (s *Session) selectLocked(idx int) SelectResult {
 		src:     chosen.Src,
 	})
 	s.rawKeys = rest
+	s.caret = len(rest)
 
 	if s.rawKeys == "" {
 		var wordBuf strings.Builder
@@ -259,13 +280,7 @@ func (s *Session) selectLocked(idx int) SelectResult {
 		if s.engine != nil && finalWord != "" && len(allSyls) > 0 && !hasRaw {
 			s.engine.Learn(finalWord, allSyls)
 		}
-		s.committed = nil
-		s.cands = nil
-		s.page = 0
-		s.associating = false
-		s.assocQuiet = true
-		s.assocPrev = ""
-		s.assocPrev2 = ""
+		s.clearLocked()
 		if s.preceding == "" {
 			s.preceding = lastWord
 		} else if !strings.HasSuffix(s.preceding, finalWord) {
@@ -285,11 +300,15 @@ func (s *Session) PageNext() bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	tp := s.totalPagesLocked()
-	if s.page+1 >= tp {
+	return s.pageLocked(1)
+}
+
+func (s *Session) pageLocked(delta int) bool {
+	page := s.page + delta
+	if page < 0 || page >= s.totalPagesLocked() {
 		return false
 	}
-	s.page++
+	s.page, s.highlight = page, 0
 	return true
 }
 
@@ -300,11 +319,7 @@ func (s *Session) PagePrev() bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.page <= 0 {
-		return false
-	}
-	s.page--
-	return true
+	return s.pageLocked(-1)
 }
 
 // SetPageSize 动态调整会话分页大小（1..20）。
@@ -321,6 +336,7 @@ func (s *Session) SetPageSize(n int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.pageSize = n
+	s.highlight = 0
 	tp := s.totalPagesLocked()
 	if tp == 0 {
 		s.page = 0
@@ -396,12 +412,25 @@ func (s *Session) State() SessionState {
 			copy(pageCands, s.cands[start:end])
 		}
 	}
+	preedit := s.formatPreeditLocked(prefix)
+	// Skip display-only separators when mapping the raw caret. Explicit
+	// apostrophes are part of rawKeys and remain editable.
+	cursor := len(prefix) + s.caret
+	if len(preedit) > len(prefix)+len(s.rawKeys) {
+		for i := len(prefix); i < cursor; i++ {
+			if preedit[i] == '\'' {
+				cursor++
+			}
+		}
+	}
 	return SessionState{
+		PreeditCursor:   cursor,
+		Highlighted:     s.highlight,
 		Composing:       len(s.rawKeys) > 0 || len(s.committed) > 0 || s.associating,
 		Associating:     s.associating,
 		RawKeys:         s.rawKeys,
 		CommittedPrefix: prefix,
-		Preedit:         s.formatPreeditLocked(prefix),
+		Preedit:         preedit,
 		Page:            s.page,
 		TotalPages:      tp,
 		PageSize:        s.pageSize,
@@ -411,7 +440,7 @@ func (s *Session) State() SessionState {
 }
 
 func (s *Session) refreshLocked() {
-	s.page = 0
+	s.page, s.highlight = 0, 0
 	if s.associating {
 		s.refreshAssocLocked()
 		return
@@ -425,7 +454,7 @@ func (s *Session) refreshLocked() {
 }
 
 func (s *Session) refreshAssocLocked() {
-	s.page = 0
+	s.page, s.highlight = 0, 0
 	s.associating = false
 	s.cands = nil
 	if s.engine == nil || s.assocPrev == "" {
@@ -458,8 +487,8 @@ func (s *Session) committedPrefixLocked() string {
 }
 
 func (s *Session) formatPreeditLocked(prefix string) string {
-	if s.rawKeys == "" {
-		return prefix
+	if s.rawKeys == "" || strings.Contains(s.rawKeys, "'") {
+		return prefix + s.rawKeys
 	}
 	// 用首选候选的音节划分或最佳精确切分把未提交按键格式化为带分隔符的 Preedit（如 ni'hao）。
 	rem := s.rawKeys
@@ -468,8 +497,10 @@ func (s *Session) formatPreeditLocked(prefix string) string {
 	} else if segs := SegmentSyllables(s.rawKeys, false); len(segs) > 0 {
 		rem = strings.Join(segs[0].Syls, "'")
 	}
-	if prefix == "" {
-		return rem
+	// Keep abbreviations and mistyped keys editable as entered. Only
+	// display automatic separators when every original key still matches.
+	if strings.ReplaceAll(rem, "'", "") != s.rawKeys {
+		rem = s.rawKeys
 	}
 	return prefix + rem
 }

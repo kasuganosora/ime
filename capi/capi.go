@@ -555,6 +555,32 @@ func ime_session_commit_raw(sess C.ime_session_t, outText **C.char) C.ime_status
 	return C.IME_OK
 }
 
+func writeResult(outRes *C.ime_select_result_t, res imecore.SelectResult) C.ime_status_t {
+	outRes.handled = boolToInt32(res.Handled)
+	outRes.done = boolToInt32(res.Done)
+	if res.Done {
+		outRes.committed = C.CString(res.Committed)
+	} else {
+		outRes.committed = nil
+	}
+	return C.IME_OK
+}
+
+//export ime_session_process_key
+func ime_session_process_key(sess C.ime_session_t, keysym C.uint32_t, shift, ctrl C.int32_t, outRes *C.ime_select_result_t) C.ime_status_t {
+	if outRes == nil {
+		setLastErrorMsg("out_res must not be NULL")
+		return C.IME_ERR_INVALID_ARG
+	}
+	*outRes = C.ime_select_result_t{}
+	s := getSession(sess)
+	if s == nil {
+		setLastErrorMsg("invalid session handle")
+		return C.IME_ERR_INVALID_HANDLE
+	}
+	return writeResult(outRes, s.ProcessKey(uint32(keysym), shift != 0, ctrl != 0))
+}
+
 //export ime_session_select
 func ime_session_select(sess C.ime_session_t, index C.int32_t, outRes *C.ime_select_result_t) C.ime_status_t {
 	if outRes == nil {
@@ -568,14 +594,7 @@ func ime_session_select(sess C.ime_session_t, index C.int32_t, outRes *C.ime_sel
 		return C.IME_ERR_INVALID_HANDLE
 	}
 	res := s.Select(int(index))
-	outRes.handled = boolToInt32(res.Handled)
-	outRes.done = boolToInt32(res.Done)
-	if res.Done {
-		outRes.committed = C.CString(res.Committed)
-	} else {
-		outRes.committed = nil
-	}
-	return C.IME_OK
+	return writeResult(outRes, res)
 }
 
 //export ime_session_select_on_page
@@ -591,14 +610,7 @@ func ime_session_select_on_page(sess C.ime_session_t, pageIndex C.int32_t, outRe
 		return C.IME_ERR_INVALID_HANDLE
 	}
 	res := s.SelectOnPage(int(pageIndex))
-	outRes.handled = boolToInt32(res.Handled)
-	outRes.done = boolToInt32(res.Done)
-	if res.Done {
-		outRes.committed = C.CString(res.Committed)
-	} else {
-		outRes.committed = nil
-	}
-	return C.IME_OK
+	return writeResult(outRes, res)
 }
 
 //export ime_session_page_next
@@ -652,6 +664,17 @@ func ime_session_set_context(sess C.ime_session_t, appID *C.char, precedingText 
 
 //export ime_session_get_state
 func ime_session_get_state(sess C.ime_session_t, outState *C.ime_session_state_t) C.ime_status_t {
+	return ime_session_get_state_with_cursor(sess, outState, nil, nil)
+}
+
+//export ime_session_get_state_with_cursor
+func ime_session_get_state_with_cursor(sess C.ime_session_t, outState *C.ime_session_state_t, cursorBytes, highlighted *C.int32_t) C.ime_status_t {
+	if cursorBytes != nil {
+		*cursorBytes = 0
+	}
+	if highlighted != nil {
+		*highlighted = 0
+	}
 	if outState == nil {
 		setLastErrorMsg("out_state must not be NULL")
 		return C.IME_ERR_INVALID_ARG
@@ -663,6 +686,12 @@ func ime_session_get_state(sess C.ime_session_t, outState *C.ime_session_state_t
 		return C.IME_ERR_INVALID_HANDLE
 	}
 	st := s.State()
+	if cursorBytes != nil {
+		*cursorBytes = C.int32_t(st.PreeditCursor)
+	}
+	if highlighted != nil {
+		*highlighted = C.int32_t(st.Highlighted)
+	}
 	outState.raw_keys = C.CString(st.RawKeys)
 	outState.preedit = C.CString(st.Preedit)
 	outState.committed_prefix = C.CString(st.CommittedPrefix)

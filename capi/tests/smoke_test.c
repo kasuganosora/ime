@@ -101,6 +101,22 @@ static void test_synthetic_session_and_userdict(void) {
     assert(strcmp(sel.committed, "您好") == 0);
     ime_free_select_result(&sel);
 
+    /* The extended snapshot returns positions without extending the v1 struct. */
+    int32_t cursor = -1, highlighted = -1;
+    assert(ime_session_set_input(sess, "niho") == IME_OK);
+    assert(ime_session_process_key(sess, 0xff51, 0, 0, &sel) == IME_OK && sel.handled);
+    ime_free_select_result(&sel);
+    assert(ime_session_process_key(sess, 'a', 0, 0, &sel) == IME_OK && sel.handled);
+    ime_free_select_result(&sel);
+    assert(ime_session_process_key(sess, 0xff54, 0, 0, &sel) == IME_OK && sel.handled);
+    ime_free_select_result(&sel);
+    assert(ime_session_get_state_with_cursor(sess, &st, &cursor, &highlighted) == IME_OK);
+    assert(cursor == 5 && highlighted == 1 && strcmp(st.raw_keys, "nihao") == 0);
+    ime_free_session_state(&st);
+    assert(ime_session_process_key(sess, ' ', 0, 0, NULL) == IME_ERR_INVALID_ARG);
+    assert(ime_session_process_key(IME_INVALID_HANDLE, 'a', 0, 0, &sel) == IME_ERR_INVALID_HANDLE);
+    assert(ime_session_reset(sess) == IME_OK);
+
     /* Save & reload userdict */
     const char *tmp_path = "/tmp/imecore_c_smoke_userdict.tsv";
     assert(ime_engine_save_user_dict(eng, tmp_path) == IME_OK);

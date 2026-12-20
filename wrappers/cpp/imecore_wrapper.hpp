@@ -103,6 +103,8 @@ struct SessionState {
     int32_t total_pages = 0;
     int32_t total_candidates = 0;
     std::vector<Candidate> candidates;
+    int32_t cursor_bytes = 0;
+    int32_t highlighted = 0;
 };
 
 struct SelectResult {
@@ -192,24 +194,22 @@ public:
         return raw != nullptr ? std::string(raw) : std::string();
     }
 
+    SelectResult process_key(uint32_t keysym, bool shift = false, bool ctrl = false) const {
+        ime_select_result_t raw{};
+        check_status(ime_session_process_key(handle_, keysym, shift, ctrl, &raw), "ime_session_process_key");
+        return take_result(raw);
+    }
+
     SelectResult select(int32_t index) const {
         ime_select_result_t raw{};
         check_status(ime_session_select(handle_, index, &raw), "ime_session_select");
-        struct Guard {
-            ime_select_result_t *p;
-            ~Guard() { ime_free_select_result(p); }
-        } guard{&raw};
-        return SelectResult{raw.handled != 0, raw.done != 0, raw.committed != nullptr ? std::string(raw.committed) : std::string()};
+        return take_result(raw);
     }
 
     SelectResult select_on_page(int32_t page_index) const {
         ime_select_result_t raw{};
         check_status(ime_session_select_on_page(handle_, page_index, &raw), "ime_session_select_on_page");
-        struct Guard {
-            ime_select_result_t *p;
-            ~Guard() { ime_free_select_result(p); }
-        } guard{&raw};
-        return SelectResult{raw.handled != 0, raw.done != 0, raw.committed != nullptr ? std::string(raw.committed) : std::string()};
+        return take_result(raw);
     }
 
     bool page_next() const noexcept {
@@ -232,13 +232,14 @@ public:
 
     SessionState state() const {
         ime_session_state_t raw{};
-        check_status(ime_session_get_state(handle_, &raw), "ime_session_get_state");
+        SessionState st;
+        check_status(ime_session_get_state_with_cursor(handle_, &raw, &st.cursor_bytes, &st.highlighted),
+                     "ime_session_get_state_with_cursor");
         struct Guard {
             ime_session_state_t *p;
             ~Guard() { ime_free_session_state(p); }
         } guard{&raw};
 
-        SessionState st;
         if (raw.raw_keys != nullptr) {
             st.raw_keys = raw.raw_keys;
         }
@@ -262,6 +263,14 @@ public:
     }
 
 private:
+    static SelectResult take_result(ime_select_result_t &raw) {
+        struct Guard {
+            ime_select_result_t *p;
+            ~Guard() { ime_free_select_result(p); }
+        } guard{&raw};
+        return SelectResult{raw.handled != 0, raw.done != 0, raw.committed ? raw.committed : ""};
+    }
+
     ime_session_t handle_ = IME_INVALID_HANDLE;
 };
 

@@ -106,6 +106,7 @@ public:
     explicit ImeCoreState(imecore::Engine &eng) : session_(eng.new_session()) {}
 
     imecore::Session &session() { return session_; }
+    KeySym pendingShift = FcitxKey_None;
 
 private:
     imecore::Session session_;
@@ -181,7 +182,9 @@ public:
 
     void reset(const InputMethodEntry &, InputContextEvent &event) override {
         auto *ic = event.inputContext();
-        ic->propertyFor(&factory_)->session().reset();
+        auto *state = ic->propertyFor(&factory_);
+        state->pendingShift = FcitxKey_None;
+        state->session().reset();
         updateUI(ic);
     }
 
@@ -196,108 +199,57 @@ public:
     }
 
     void keyEvent(const InputMethodEntry &, KeyEvent &event) override {
-        if (event.isRelease()) {
-            return;
-        }
         auto *ic = event.inputContext();
-        auto &sess = ic->propertyFor(&factory_)->session();
-        if (!text_input_focused(ic)) {
+        auto *state = ic->propertyFor(&factory_);
+        auto &sess = state->session();
+        const auto key = event.key();
+        const bool tap = event.isRelease() && state->pendingShift != FcitxKey_None &&
+                         key.sym() == state->pendingShift;
+        state->pendingShift = FcitxKey_None;
+        if (!text_input_focused(ic) || password_field(ic)) {
             if (sess.state().composing) {
                 sess.reset();
                 updateUI(ic);
             }
             return;
         }
-        const auto key = event.key();
-        if (key.check(FcitxKey_space, KeyState::Ctrl)) {
+        const auto mods = key.states();
+        if (mods.testAny(KeyStates(KeyState::Alt) | KeyState::Super | KeyState::Super2 |
+                         KeyState::Meta | KeyState::Hyper) || (event.isRelease() && !tap)) {
+            return;
+        }
+        const bool ctrl = mods.test(KeyState::Ctrl);
+        const bool shift = mods.test(KeyState::Shift);
+        if (!event.isRelease() && (key.sym() == FcitxKey_Shift_L || key.sym() == FcitxKey_Shift_R)) {
+            if (!ctrl && !shift) {
+                state->pendingShift = key.sym();
+            }
+            return;
+        }
+        if ((tap && !ctrl) || key.check(FcitxKey_space, KeyState::Ctrl)) {
+            if (!direct_) {
+                auto raw = sess.commit_raw();
+                if (!raw.empty()) {
+                    ic->commitString(raw);
+                }
+            }
             direct_ = !direct_;
             sess.reset();
             updateUI(ic);
             event.filterAndAccept();
             return;
         }
-        if (directInput(ic)) {
-            if (sess.state().composing) {
-                sess.reset();
-                updateUI(ic);
-            }
+        if (direct_ || (ctrl && key.sym() != FcitxKey_period)) {
             return;
         }
         sess.set_context(ic->program(), preceding_text(ic));
-        const auto st = sess.state();
-
-        if (key.check(FcitxKey_BackSpace)) {
-            if (!st.composing) {
-                return;
-            }
-            sess.backspace();
-            updateUI(ic);
+        const auto res = sess.process_key(key.sym(), shift, ctrl);
+        if (res.done && !res.committed.empty()) {
+            ic->commitString(res.committed);
+        }
+        updateUI(ic);
+        if (res.handled) {
             event.filterAndAccept();
-            return;
-        }
-        if (key.check(FcitxKey_Escape)) {
-            if (!st.composing) {
-                return;
-            }
-            sess.reset();
-            updateUI(ic);
-            event.filterAndAccept();
-            return;
-        }
-        if (key.check(FcitxKey_Return)) {
-            if (!st.composing) {
-                return;
-            }
-            const std::string raw = sess.commit_raw();
-            if (!raw.empty()) {
-                ic->commitString(raw);
-            }
-            updateUI(ic);
-            event.filterAndAccept();
-            return;
-        }
-        if (key.check(FcitxKey_space)) {
-            if (!st.composing) {
-                return;
-            }
-            selectCandidateOnPage(ic, 0);
-            event.filterAndAccept();
-            return;
-        }
-        if (st.composing && (key.check(FcitxKey_minus) || key.check(FcitxKey_Page_Up))) {
-            sess.page_prev();
-            updateUI(ic);
-            event.filterAndAccept();
-            return;
-        }
-        if (st.composing && (key.check(FcitxKey_equal) || key.check(FcitxKey_Page_Down))) {
-            sess.page_next();
-            updateUI(ic);
-            event.filterAndAccept();
-            return;
-        }
-
-        if (st.composing && key.states() == KeyState::NoState &&
-            key.sym() >= FcitxKey_1 && key.sym() <= FcitxKey_9) {
-            const int32_t idx = static_cast<int32_t>(key.sym() - FcitxKey_1);
-            const auto res = sess.select_on_page(idx);
-            if (res.handled) {
-                if (res.done && !res.committed.empty()) {
-                    ic->commitString(res.committed);
-                    sess.set_context(ic->program(), preceding_text(ic));
-                }
-                updateUI(ic);
-                event.filterAndAccept();
-                return;
-            }
-        }
-
-        if (key.states() == KeyState::NoState &&
-            ((key.sym() >= FcitxKey_a && key.sym() <= FcitxKey_z) || key.sym() == FcitxKey_apostrophe)) {
-            if (sess.push_key(static_cast<char>(key.sym()))) {
-                updateUI(ic);
-                event.filterAndAccept();
-            }
         }
     }
 
@@ -317,13 +269,17 @@ private:
         const auto st = ic->propertyFor(&factory_)->session().state();
         if (st.composing) {
             Text preedit(st.associating ? "" : st.preedit);
-            preedit.setCursor(static_cast<int>(st.associating ? 0 : st.preedit.size()));
+            preedit.setCursor(st.cursor_bytes);
             if (ic->capabilityFlags().test(CapabilityFlag::Preedit)) {
                 panel.setClientPreedit(preedit);
             } else {
                 panel.setPreedit(preedit);
             }
 
+            if (st.total_pages > 1 || st.associating) {
+                panel.setAuxDown(Text((st.associating ? "联想 " : "") +
+                                     std::to_string(st.page + 1) + "/" + std::to_string(st.total_pages)));
+            }
             auto candList = std::make_unique<CommonCandidateList>();
             candList->setPageSize(st.page_size);
             candList->setLayoutHint(CandidateLayoutHint::Horizontal);
@@ -332,7 +288,7 @@ private:
                     this, static_cast<int32_t>(i), Text(st.candidates[i].word));
             }
             if (!st.candidates.empty()) {
-                candList->setGlobalCursorIndex(0);
+                candList->setGlobalCursorIndex(st.highlighted);
             }
             panel.setCandidateList(std::move(candList));
         }

@@ -57,9 +57,16 @@ void test_cpp_raii_and_partial_session() {
     assert(st.raw_keys == "tianqi");
     assert(!st.candidates.empty() && st.candidates[0].word == "天气");
 
+    assert(sess.process_key(0xff50).handled); // Home
+    assert(sess.state().cursor_bytes == static_cast<int32_t>(std::string("今天").size()));
+    assert(sess.process_key(0xff57).handled); // End
     auto r2 = sess.select_on_page(0);
     assert(r2.handled && r2.done && r2.committed == "今天天气");
     assert(!sess.state().composing);
+
+    sess.set_input("tianqi");
+    const auto punct = sess.process_key('!');
+    assert(punct.handled && punct.done && punct.committed == "天气！");
 
     // Move semantics
     imecore::Session moved = std::move(sess);

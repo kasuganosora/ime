@@ -18,6 +18,7 @@ struct _IBusImecoreEngine {
     guint purpose;
     guint hints;
     gboolean focused;
+    guint pending_shift;
 };
 
 struct _IBusImecoreEngineClass {
@@ -175,6 +176,7 @@ static void enter_direct(IBusImecoreEngine *engine) {
 static void hide_ui(IBusEngine *engine) {
     ibus_engine_hide_preedit_text(engine);
     ibus_engine_hide_lookup_table(engine);
+    ibus_engine_hide_auxiliary_text(engine);
 }
 
 static void update_ui(IBusImecoreEngine *engine) {
@@ -186,7 +188,8 @@ static void update_ui(IBusImecoreEngine *engine) {
 
     ime_session_state_t st;
     memset(&st, 0, sizeof(st));
-    if (ime_session_get_state(engine->session, &st) != IME_OK) {
+    int32_t cursor_bytes = 0, highlighted = 0;
+    if (ime_session_get_state_with_cursor(engine->session, &st, &cursor_bytes, &highlighted) != IME_OK) {
         hide_ui(ibus);
         return;
     }
@@ -199,14 +202,21 @@ static void update_ui(IBusImecoreEngine *engine) {
 
     const gchar *preedit = st.associating ? "" : (st.preedit != NULL ? st.preedit : "");
     IBusText *preedit_text = ibus_text_new_from_string(preedit);
-    guint cursor = (guint)g_utf8_strlen(preedit, -1);
+    guint cursor = (guint)g_utf8_strlen(preedit, cursor_bytes);
     ibus_engine_update_preedit_text(ibus, preedit_text, cursor, preedit[0] != '\0');
 
+    if (st.total_pages > 1 || st.associating) {
+        gchar *hint = g_strdup_printf("%s%d/%d", st.associating ? "联想 " : "", st.page + 1, st.total_pages);
+        ibus_engine_update_auxiliary_text(ibus, ibus_text_new_from_string(hint), TRUE);
+        g_free(hint);
+    } else {
+        ibus_engine_hide_auxiliary_text(ibus);
+    }
     guint page_size = st.page_size > 0 ? (guint)st.page_size : 5;
     if (page_size > 16) {
         page_size = 16;
     }
-    IBusLookupTable *table = ibus_lookup_table_new(page_size, 0, TRUE, FALSE);
+    IBusLookupTable *table = ibus_lookup_table_new(page_size, highlighted, TRUE, FALSE);
     ibus_lookup_table_set_orientation(table, IBUS_ORIENTATION_HORIZONTAL);
     for (size_t i = 0; i < st.candidate_count; i++) {
         const gchar *word = st.candidates[i].word != NULL ? st.candidates[i].word : "";
@@ -288,92 +298,59 @@ static gboolean ibus_imecore_engine_process_key_event(IBusEngine *ibus,
     if (!dict_ready() || engine->session == IME_INVALID_HANDLE) {
         return FALSE;
     }
-    if ((state & IBUS_RELEASE_MASK) != 0) {
-        return FALSE;
-    }
-    if (!text_input_focused(engine)) {
+    if (!text_input_focused(engine) || password_field(engine)) {
+        engine->pending_shift = 0;
         if (session_composing(engine)) {
             enter_direct(engine);
         }
         return FALSE;
     }
 
-    if (keyval == IBUS_KEY_space &&
-        (state & IBUS_CONTROL_MASK) != 0 &&
-        (state & (IBUS_SHIFT_MASK | IBUS_MOD1_MASK | IBUS_SUPER_MASK)) == 0) {
+    gboolean release = (state & IBUS_RELEASE_MASK) != 0;
+    gboolean shift = (state & IBUS_SHIFT_MASK) != 0;
+    gboolean ctrl = (state & IBUS_CONTROL_MASK) != 0;
+    gboolean shortcut = (state & (IBUS_MOD1_MASK | IBUS_MOD4_MASK | IBUS_SUPER_MASK |
+                                  IBUS_META_MASK | IBUS_HYPER_MASK)) != 0;
+    gboolean tap = release && engine->pending_shift == keyval && keyval != 0;
+    engine->pending_shift = 0;
+    if (shortcut || (release && !tap)) {
+        return FALSE;
+    }
+    if (!release && (keyval == IBUS_KEY_Shift_L || keyval == IBUS_KEY_Shift_R)) {
+        if (!ctrl && !shift) {
+            engine->pending_shift = keyval;
+        }
+        return FALSE;
+    }
+    if ((tap && !ctrl) || (keyval == IBUS_KEY_space && ctrl && !shift)) {
+        if (!g_direct) {
+            gchar *raw = NULL;
+            if (ime_session_commit_raw(engine->session, &raw) == IME_OK) {
+                commit_text(engine, raw);
+            }
+            ime_free_string(raw);
+        }
         g_direct = !g_direct;
         enter_direct(engine);
         return TRUE;
     }
-    if (direct_input(engine)) {
-        if (session_composing(engine)) {
-            enter_direct(engine);
-        }
-        return FALSE;
-    }
-    if ((state & (IBUS_CONTROL_MASK | IBUS_MOD1_MASK | IBUS_SUPER_MASK)) != 0) {
+    if (g_direct || (ctrl && keyval != IBUS_KEY_period)) {
         return FALSE;
     }
 
     ibus_engine_get_surrounding_text(ibus, NULL, NULL, NULL);
     refresh_context(engine);
-    gboolean composing = session_composing(engine);
-
-    if (keyval == IBUS_KEY_BackSpace) {
-        if (!composing) {
-            return FALSE;
-        }
-        ime_session_backspace(engine->session);
-        update_ui(engine);
-        return TRUE;
+    ime_select_result_t res = {0};
+    if (ime_session_process_key(engine->session, keyval, shift, ctrl, &res) != IME_OK) {
+        return FALSE;
     }
-    if (keyval == IBUS_KEY_Escape) {
-        if (!composing) {
-            return FALSE;
-        }
-        ime_session_reset(engine->session);
-        update_ui(engine);
-        return TRUE;
+    gboolean handled = res.handled != 0;
+    if (res.done) {
+        commit_text(engine, res.committed);
     }
-    if (keyval == IBUS_KEY_Return) {
-        if (!composing) {
-            return FALSE;
-        }
-        gchar *raw = NULL;
-        if (ime_session_commit_raw(engine->session, &raw) == IME_OK && raw != NULL) {
-            commit_text(engine, raw);
-        }
-        ime_free_string(raw);
-        update_ui(engine);
-        return TRUE;
-    }
-    if (keyval == IBUS_KEY_space) {
-        if (!composing) {
-            return FALSE;
-        }
-        select_on_page(engine, 0);
-        return TRUE;
-    }
-    if (composing && (keyval == IBUS_KEY_minus || keyval == IBUS_KEY_Page_Up)) {
-        ime_session_page_prev(engine->session);
-        update_ui(engine);
-        return TRUE;
-    }
-    if (composing && (keyval == IBUS_KEY_equal || keyval == IBUS_KEY_Page_Down)) {
-        ime_session_page_next(engine->session);
-        update_ui(engine);
-        return TRUE;
-    }
-    if (composing && keyval >= IBUS_KEY_1 && keyval <= IBUS_KEY_9) {
-        return select_on_page(engine, (int32_t)(keyval - IBUS_KEY_1));
-    }
-    if ((keyval >= IBUS_KEY_a && keyval <= IBUS_KEY_z) || keyval == IBUS_KEY_apostrophe) {
-        if (ime_session_push_key(engine->session, (char)keyval)) {
-            update_ui(engine);
-            return TRUE;
-        }
-    }
-    return FALSE;
+    ime_free_select_result(&res);
+    update_ui(engine);
+    return handled;
 }
 
 static void ibus_imecore_engine_enable(IBusEngine *ibus) {
@@ -394,6 +371,7 @@ static void ibus_imecore_engine_focus_in(IBusEngine *ibus) {
 
 static void ibus_imecore_engine_focus_out(IBusEngine *ibus) {
     IBusImecoreEngine *engine = (IBusImecoreEngine *)ibus;
+    engine->pending_shift = 0;
     engine->focused = FALSE;
     if (engine->session != IME_INVALID_HANDLE) {
         ime_session_reset(engine->session);
@@ -411,6 +389,7 @@ static void ibus_imecore_engine_reset(IBusEngine *ibus) {
 
 static void ibus_imecore_engine_disable(IBusEngine *ibus) {
     IBusImecoreEngine *engine = (IBusImecoreEngine *)ibus;
+    engine->pending_shift = 0;
     engine->focused = FALSE;
     ibus_imecore_engine_reset(ibus);
     hide_ui(ibus);
@@ -466,6 +445,7 @@ static void ibus_imecore_engine_set_content_type(IBusEngine *ibus,
                                                 guint purpose,
                                                 guint hints) {
     IBusImecoreEngine *engine = (IBusImecoreEngine *)ibus;
+    engine->pending_shift = 0;
     engine->purpose = purpose;
     engine->hints = hints;
     if (direct_input(engine)) {
@@ -493,6 +473,7 @@ static void ibus_imecore_engine_init(IBusImecoreEngine *engine) {
     engine->client = g_strdup("ibus");
     engine->purpose = IBUS_INPUT_PURPOSE_FREE_FORM;
     engine->hints = IBUS_INPUT_HINT_NONE;
+    engine->pending_shift = 0;
     engine->focused = FALSE;
     if (dict_ready()) {
         engine->session = ime_session_new(g_engine);

@@ -109,14 +109,11 @@ make rpm   # 原生 rpmbuild 或通过 Fedora 41 容器生成 dist/sora-ime-<ver
 
 可以从 Fcitx5 状态栏菜单或 IBus 语言栏菜单点击 **Sora 首选项…**，也可以在 `fcitx5-configtool` / GNOME 输入源设置 / `ibus-setup` 中点击 Sora 的配置按钮、从桌面应用列表搜索打开 **Sora 首选项**，或直接运行 `sora-preferences`。在源码目录可以用 `make preferences && ./build/sora-preferences` 单独运行窗口。
 
-<p align="center">
-  <a href="docs/images/preferences-general.png"><img src="docs/images/preferences-general.png" width="400" alt="常规设置，可调节输入语言、简繁体和每页候选数"></a>
-  <a href="docs/images/preferences-pinyin.png"><img src="docs/images/preferences-pinyin.png" width="400" alt="拼音模式设置，可开关简拼、拼写与键盘纠错及 v 模式拆字与笔画输入"></a>
-</p>
-<p align="center">
-  <a href="docs/images/preferences-userdict.png"><img src="docs/images/preferences-userdict.png" width="400" alt="用户词典管理，支持可视化增删改查、自动推导拼音、内置拼音输入与即时热加载"></a>
-  <a href="docs/images/preferences-fuzzy.png"><img src="docs/images/preferences-fuzzy.png" width="400" alt="模糊音设置，展示 z / zh、in / ing 等常用读音匹配"></a>
-</p>
+| 常规 | 拼音模式 |
+| :---: | :---: |
+| [![常规设置，可调节输入语言、简繁体和每页候选数](docs/images/preferences-basic.png)](docs/images/preferences-basic.png) | [![拼音模式设置，可开关简拼、拼写与键盘纠错及 v 模式拆字与笔画输入](docs/images/preferences-pinyin.png)](docs/images/preferences-pinyin.png) |
+| **用户词典** | **模糊音** |
+| [![用户词典管理，支持可视化增删改查、自动推导拼音、内置拼音输入与即时热加载](docs/images/preferences-user-dictionary.png)](docs/images/preferences-user-dictionary.png) | [![模糊音设置，展示 z / zh、in / ing 等常用读音匹配](docs/images/preferences-fuzzy.png)](docs/images/preferences-fuzzy.png) |
 
 - 「常规」可选初始中英文、全半角、标点、简繁体、候选排列方向和拼音标注。默认每页 9 个候选，可调为 1 到 9 个。实际方向取决于桌面候选面板是否支持。
 - 「拼音模式」和「模糊音」可分别调整简拼、**`v` 模式拆字与笔画输入**、拼写与键盘纠错以及近音匹配。「词典」控制智能排序与下一词联想，也可以选择在同类候选中优先显示匹配拼音较长的词。

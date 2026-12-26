@@ -112,7 +112,7 @@ jobs:
           fetch-depth: 0
 
       - name: Build .rpm package in Fedora 41 container
-        run: ./scripts/build-rpm.sh
+        run: SORA_RPM_USE_DOCKER=1 ./scripts/build-rpm.sh
 
       - name: Clean Fedora 41 container dnf install smoke test
         run: |

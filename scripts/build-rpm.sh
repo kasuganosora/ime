@@ -75,7 +75,10 @@ tar -C "$ROOT" \
 
 cp "$ROOT/packaging/rpm/sora-ime.spec" "$WORK/SPECS/sora-ime.spec"
 
-if [[ "${SORA_RPM_USE_DOCKER:-0}" != "1" ]] && command -v rpmbuild >/dev/null 2>&1; then
+if [[ "${SORA_RPM_USE_DOCKER:-0}" != "1" ]] \
+  && command -v rpmbuild >/dev/null 2>&1 \
+  && command -v rpm >/dev/null 2>&1 \
+  && rpm -q rpm >/dev/null 2>&1; then
   export GOTOOLCHAIN="${GOTOOLCHAIN:-auto}"
   export GOPROXY="${GOPROXY:-https://proxy.golang.org,direct}"
   export GOSUMDB="${GOSUMDB:-sum.golang.org}"

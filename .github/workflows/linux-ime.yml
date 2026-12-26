@@ -74,6 +74,7 @@ jobs:
           make install DESTDIR="$stage" PREFIX=/usr
           desktop-file-validate "$stage/usr/share/applications/ibus-setup-sora.desktop"
           test -f "$stage/usr/share/imecore/imecore_dict.bin"
+          test -f "$stage/usr/share/imecore/imecore_radical.bin"
           test -f "$stage/usr/lib/x86_64-linux-gnu/libimecore.so"
           test -L "$stage/usr/lib/x86_64-linux-gnu/libimecore.so.0"
           test -f "$stage/usr/lib/x86_64-linux-gnu/fcitx5/libimecore-fcitx5.so"

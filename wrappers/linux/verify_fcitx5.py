@@ -989,6 +989,49 @@ def main():
         if committed != [want]:
             return fail(f"input {keys!r} committed {committed!r}, want {[want]!r}")
 
+    # v-mode radical decomposition (vhuohuohuo -> 焱 (yàn)), stroke lookup (vszszh -> 凹 (āo)),
+    # '?' single-stroke wildcard (vs?szh -> 凸 (tū)), aux bar hints, pure-Hanzi commit, and vhi->吃 typo fallback.
+    kim_aux.clear()
+    committed.clear()
+    type_keys("v")
+    if not any("拆字" in item and "vhuohuo" in item for item in kim_aux[-2:]):
+        return fail(f"bare 'v' missing usage guide in UpdateAux: aux={kim_aux[-4:]!r}")
+    type_keys("huohuohuo")
+    if not kim_tables or not kim_tables[-1]["texts"] or kim_tables[-1]["texts"][0] != "焱 (yàn)":
+        return fail(f"vhuohuohuo top candidate = {kim_tables[-1:]!r}, want '焱 (yàn)'")
+    if not any("拆字" in item and "yàn" in item for item in kim_aux[-3:]):
+        return fail(f"vhuohuohuo missing '拆字' & 'yàn' UpdateAux hint: aux={kim_aux[-4:]!r}")
+    type_keys(" ")
+    if committed != ["焱"]:
+        return fail(f"vhuohuohuo committed {committed!r}, want pure ['焱']")
+
+    kim_aux.clear()
+    committed.clear()
+    type_keys("vszszh")
+    if not kim_tables or not kim_tables[-1]["texts"] or kim_tables[-1]["texts"][0] != "凹 (āo)":
+        return fail(f"vszszh top candidate = {kim_tables[-1:]!r}, want '凹 (āo)'")
+    if not any("笔画" in item and "āo" in item for item in kim_aux[-3:]):
+        return fail(f"vszszh missing '笔画' & 'āo' UpdateAux hint: aux={kim_aux[-4:]!r}")
+    type_keys(" ")
+    if committed != ["凹"]:
+        return fail(f"vszszh committed {committed!r}, want pure ['凹']")
+
+    committed.clear()
+    for ch in "vs?szh":
+        press(ord(ch), STATE_SHIFT if ch == "?" else 0)
+    if committed:
+        return fail(f"'?' wildcard in vs?szh prematurely committed punctuation: {committed!r}")
+    if not kim_tables or len(kim_tables[-1]["texts"]) < 2 or kim_tables[-1]["texts"][0] != "凸 (tū)" or kim_tables[-1]["texts"][1] != "凹 (āo)":
+        return fail(f"vs?szh wildcard candidates = {kim_tables[-1:]!r}, want ['凸 (tū)', '凹 (āo)', ...]")
+    type_keys(" ")
+    if committed != ["凸"]:
+        return fail(f"vs?szh committed {committed!r}, want pure ['凸']")
+
+    committed.clear()
+    type_keys("vhi ")
+    if committed != ["吃"]:
+        return fail(f"first-key v-typo fallback 'vhi ' committed {committed!r}, want ['吃']")
+
     # Clean association on refocus after "你好" (must exclude offensive "恶心").
     focus_out()
     pump(0.05)
@@ -1133,6 +1176,42 @@ def main():
         if committed[-2:] != ["中國", "７"]:
             return fail(f"unexpected configured output: {committed[-2:]!r}")
 
+        # 4) Live v_mode=false toggle disables v-mode without refocus; restoring {} re-enables it.
+        write_prefs(dict(v_mode=False))
+        if not wait_until(lambda: kim_props.get("/Fcitx/sora-trad", {}).get("label") == "简", timeout=1.5):
+            return fail(f"live reset to v_mode=False did not sync StatusArea: {kim_props!r}")
+        type_keys("vhuohuohuo")
+        if kim_tables and kim_tables[-1]["texts"] and any("焱" in t for t in kim_tables[-1]["texts"]):
+            return fail(f"v_mode=False still produced v-mode 焱 candidates: {kim_tables[-1]!r}")
+        raw_key(KEY_Escape)
+
+        write_prefs({})
+        pump(0.12)
+        committed.clear()
+        type_keys("vhuohuo ")
+        if committed != ["炎"]:
+            return fail(f"restoring default prefs did not re-enable v-mode (vhuohuo): {committed!r}")
+
+        # 5) Live custom.dict.yaml inotify hot-reload (add & delete without refocus).
+        write_prefs(dict(learn=False, personalize=False))
+        pump(0.1)
+        custom_dict = config.parent / "custom.dict.yaml"
+        custom_tmp = config.parent / ".custom-dict.tmp"
+        custom_tmp.write_text("穹妹词库热载\tqiong mei ci ku re zai\t5000000\n", encoding="utf-8")
+        custom_tmp.replace(custom_dict)
+        pump(0.15)
+        committed.clear()
+        type_keys("qiongmeicikurezai ")
+        if committed != ["穹妹词库热载"]:
+            return fail(f"live custom.dict.yaml hot-reload committed {committed!r}, want ['穹妹词库热载']")
+
+        custom_dict.unlink()
+        pump(0.15)
+        type_keys("qiongmeicikurezai")
+        if kim_tables and "穹妹词库热载" in kim_tables[-1]["texts"]:
+            return fail(f"deleting custom.dict.yaml did not clear overlay word 穹妹词库热载: {kim_tables[-1]!r}")
+        press(KEY_Escape)
+
     focus_out()
     pump(0.05)
     print(
@@ -1150,6 +1229,26 @@ def main():
         2000,
         None,
     )
+
+    user_dict_env = os.environ.get("IMECORE_USER_DICT", "")
+    if user_dict_env:
+        ud_path = Path(user_dict_env)
+        if not wait_until(
+            lambda: ud_path.is_file() and "# imecore userdict v2" in ud_path.read_text(encoding="utf-8", errors="ignore"),
+            timeout=3.0,
+        ):
+            return fail(f"user.dict at {ud_path} was not flushed after Controller1.Exit")
+        ud_lines = [
+            ln for ln in ud_path.read_text(encoding="utf-8").splitlines()
+            if ln and not ln.startswith("#")
+        ]
+        if not any(ln.startswith("焱\tyan\t") for ln in ud_lines):
+            return fail(f"expected v-mode word '焱' learned under true syllable 'yan' in user.dict, got: {ud_lines!r}")
+        for ln in ud_lines:
+            parts = ln.split("\t")
+            if len(parts) >= 2 and parts[1].startswith("v"):
+                return fail(f"user.dict recorded raw 'v...' key instead of true syllable: {ln!r}")
+
     return 0
 
 

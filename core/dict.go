@@ -312,13 +312,17 @@ type Dict struct {
 	byInitials     map[string][]Entry
 	byInitialsPref map[string][]Entry
 
-	bigram     *Bigram
-	hasSys     bool
-	dirtySort  bool
-	dirtyDelta bool
-	finalized  bool
-	maxSyl     int
-	nEntry     int
+	bigram         *Bigram
+	hasSys         bool
+	dirtySort      bool
+	dirtyDelta     bool
+	finalized      bool
+	maxSyl         int
+	nEntry         int
+	hasOverlayBase bool
+	baseHasSys     bool
+	baseMaxSyl     int
+	baseNEntry     int
 }
 
 // NewDict 创建空词典（零 map 预分配；动态覆盖层仅在首次写入词条时按需分配）。
@@ -327,6 +331,12 @@ func NewDict() *Dict {
 }
 
 func (d *Dict) ensureDeltaMaps() {
+	if !d.hasOverlayBase {
+		d.baseHasSys = d.hasSys
+		d.baseMaxSyl = d.maxSyl
+		d.baseNEntry = d.nEntry
+		d.hasOverlayBase = true
+	}
 	if d.byKey != nil {
 		return
 	}
@@ -334,6 +344,30 @@ func (d *Dict) ensureDeltaMaps() {
 	d.byLastPrefix = make(map[string][]Entry)
 	d.bySylPrefix = make(map[string][]Entry)
 	d.byWordBest = make(map[string]Entry)
+}
+
+// ResetOverlay 清空动态覆盖词条（如 custom.dict.yaml 热重载前），完整保留底层静态只读 mmap IMCD v2 / v1 词典映像。
+func (d *Dict) ResetOverlay() {
+	if d == nil {
+		return
+	}
+	d.byKey = nil
+	d.byWordBest = nil
+	d.byLastPrefix = nil
+	d.bySylPrefix = nil
+	d.byInitials = nil
+	d.byInitialsPref = nil
+	d.phrasePrefix = nil
+	d.dirtySort = false
+	d.dirtyDelta = false
+	d.finalized = false
+	if d.hasOverlayBase {
+		d.hasSys = d.baseHasSys
+		d.maxSyl = d.baseMaxSyl
+		d.nEntry = d.baseNEntry
+		d.hasOverlayBase = false
+	}
+	d.Finalize()
 }
 
 // Close 释放词典（及关联 Bigram）持有的只读 mmap 映射，幂等安全。
@@ -402,6 +436,10 @@ func (d *Dict) closeStaticOnly() error {
 	d.finalized = false
 	d.maxSyl = 0
 	d.nEntry = 0
+	d.hasOverlayBase = false
+	d.baseHasSys = false
+	d.baseMaxSyl = 0
+	d.baseNEntry = 0
 	return munmapReadOnly(mapped, owned)
 }
 
@@ -682,9 +720,13 @@ func (d *Dict) Add(word string, syls []string, score float64, src int) {
 }
 
 func (d *Dict) AddSysWord(word string, syls []string, rawCost int, bigramID int) {
+	if d == nil {
+		return
+	}
 	if rawCost <= 0 {
 		rawCost = 2046
 	}
+	d.ensureDeltaMaps()
 	d.hasSys = true
 	d.addEntry(word, syls, SysCostToScore(rawCost), float64(rawCost), bigramID, SourceSys, true)
 }

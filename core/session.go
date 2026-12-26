@@ -22,6 +22,7 @@ type committedPart struct {
 	syls    []string
 	rawKeys string
 	src     int
+	vmode   bool
 }
 
 // SessionState 是某一时刻的会话快照，可直接映射给 C ABI 与各 OS Wrapper 渲染。
@@ -31,8 +32,9 @@ type SessionState struct {
 	RawKeys         string
 	CommittedPrefix string
 	Preedit         string
-	PreeditCursor   int // UTF-8 byte offset in Preedit
-	Highlighted     int // zero-based index within the current page
+	PreeditCursor   int    // UTF-8 byte offset in Preedit
+	Highlighted     int    // zero-based index within the current page
+	CorrectionHint  string // 辅助提示栏文本（v 模式拆字/笔画提示、v 引导提示或错键纠错提示）
 	Page            int
 	TotalPages      int
 	PageSize        int
@@ -76,7 +78,16 @@ type Session struct {
 	assocPrev2  string
 }
 
-// PushKey 接收单个 ASCII 拼音按键（a-z/A-Z/'）。非拼音键返回 false 交由外层 Wrapper 路由。
+func (s *Session) vmodeWildcardAllowedLocked() bool {
+	return s.engine != nil &&
+		!s.engine.Config().DisableVMode &&
+		len(s.committed) == 0 &&
+		len(s.rawKeys) >= 1 &&
+		s.rawKeys[0] == 'v' &&
+		s.caret > 0
+}
+
+// PushKey 接收单个 ASCII 拼音按键（a-z/A-Z/'，及 v 模式下的 ? 单笔画通配符）。非拼音键返回 false 交由外层 Wrapper 路由。
 func (s *Session) PushKey(ch byte) bool {
 	if s == nil {
 		return false
@@ -84,16 +95,25 @@ func (s *Session) PushKey(ch byte) bool {
 	if ch >= 'A' && ch <= 'Z' {
 		ch = ch - 'A' + 'a'
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ch == '?' {
+		if !s.vmodeWildcardAllowedLocked() {
+			return false
+		}
+		return s.pushKeyLocked(ch)
+	}
 	if !((ch >= 'a' && ch <= 'z') || ch == '\'') {
 		return false
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	return s.pushKeyLocked(ch)
 }
 
 func (s *Session) pushKeyLocked(ch byte) bool {
 	if ch == '\'' && s.caret == 0 {
+		return false
+	}
+	if ch == '?' && !s.vmodeWildcardAllowedLocked() {
 		return false
 	}
 	if len(s.rawKeys) >= 128 {
@@ -121,7 +141,11 @@ func (s *Session) SetInput(keys string) {
 	s.assocQuiet = false
 	s.assocPrev = ""
 	s.assocPrev2 = ""
-	s.rawKeys = normalizeKeys(keys)
+	if s.engine != nil && isVModeTrigger(keys, s.engine.Config()) {
+		s.rawKeys = normalizeVModeInput(keys)
+	} else {
+		s.rawKeys = normalizeKeys(keys)
+	}
 	s.caret = len(s.rawKeys)
 	s.refreshLocked()
 }
@@ -200,7 +224,7 @@ func (s *Session) CommitRaw() string {
 }
 
 func (s *Session) commitRawLocked() string {
-	out := s.display(s.committedPrefixLocked()) + s.rawKeys
+	out := s.committedDisplayPrefixLocked() + s.rawKeys
 	s.clearLocked()
 	s.preceding = ""
 	return out
@@ -264,22 +288,30 @@ func (s *Session) selectLocked(idx int) SelectResult {
 		syls:    syls,
 		rawKeys: consumedRaw,
 		src:     chosen.Src,
+		vmode:   chosen.IsVMode(),
 	})
 	s.rawKeys = rest
 	s.caret = len(rest)
 
 	if s.rawKeys == "" {
 		var wordBuf strings.Builder
+		var dispBuf strings.Builder
 		var allSyls []string
 		hasRaw := false
 		for _, p := range s.committed {
 			wordBuf.WriteString(p.word)
+			if p.vmode {
+				dispBuf.WriteString(p.word)
+			} else {
+				dispBuf.WriteString(s.display(p.word))
+			}
 			allSyls = append(allSyls, p.syls...)
 			if p.src == SourceRaw {
 				hasRaw = true
 			}
 		}
 		finalWord := wordBuf.String()
+		committedText := dispBuf.String()
 		lastWord := finalWord
 		if len(s.committed) > 0 {
 			lastWord = s.committed[len(s.committed)-1].word
@@ -294,7 +326,7 @@ func (s *Session) selectLocked(idx int) SelectResult {
 		} else if !strings.HasSuffix(s.preceding, finalWord) {
 			s.preceding += finalWord
 		}
-		return SelectResult{Handled: true, Done: true, Committed: s.display(finalWord)}
+		return SelectResult{Handled: true, Done: true, Committed: committedText}
 	}
 
 	s.refreshLocked()
@@ -402,7 +434,10 @@ func (s *Session) displayCandidatesLocked(cands []Candidate) []Candidate {
 	out := make([]Candidate, len(cands))
 	copy(out, cands)
 	for i := range out {
-		out[i].Word = s.display(out[i].Word)
+		// v 模式按具体字形拆字或按笔画查字（目标本身可能就是简体“云/赟”或繁体“雲/贇”），保留精确命中字形不做 s2t 改写。
+		if !out[i].IsVMode() {
+			out[i].Word = s.display(out[i].Word)
+		}
 	}
 	return out
 }
@@ -414,7 +449,7 @@ func (s *Session) State() SessionState {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	prefix := s.display(s.committedPrefixLocked())
+	prefix := s.committedDisplayPrefixLocked()
 	tp := s.totalPagesLocked()
 	var pageCands []Candidate
 	if len(s.cands) > 0 {
@@ -438,9 +473,18 @@ func (s *Session) State() SessionState {
 			}
 		}
 	}
+	var hint string
+	if !s.associating {
+		if len(s.committed) == 0 && s.rawKeys == "v" && s.engine != nil && !s.engine.Config().DisableVMode && s.engine.HasRadicalDict() {
+			hint = vmodeBareGuideHint
+		} else if s.highlight >= 0 && s.highlight < len(pageCands) {
+			hint = pageCands[s.highlight].AuxHint()
+		}
+	}
 	return SessionState{
 		PreeditCursor:   cursor,
 		Highlighted:     s.highlight,
+		CorrectionHint:  hint,
 		Composing:       len(s.rawKeys) > 0 || len(s.committed) > 0 || s.associating,
 		Associating:     s.associating,
 		RawKeys:         s.rawKeys,
@@ -466,7 +510,7 @@ func (s *Session) refreshLocked() {
 	}
 	prevWord := s.convertContextLocked()
 	s.cands = s.engine.ConvertWithContext(s.rawKeys, prevWord)
-	if s.prefs != nil && s.prefs.LongPinyinFirst {
+	if s.prefs != nil && s.prefs.LongPinyinFirst && !(len(s.cands) > 0 && s.cands[0].IsVMode()) {
 		preferLongPinyin(s.cands)
 	}
 }
@@ -500,6 +544,21 @@ func (s *Session) committedPrefixLocked() string {
 	var b strings.Builder
 	for _, p := range s.committed {
 		b.WriteString(p.word)
+	}
+	return b.String()
+}
+
+func (s *Session) committedDisplayPrefixLocked() string {
+	if len(s.committed) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for _, p := range s.committed {
+		if p.vmode {
+			b.WriteString(p.word)
+		} else {
+			b.WriteString(s.display(p.word))
+		}
 	}
 	return b.String()
 }
@@ -557,6 +616,20 @@ func (s *Session) CandidateCorrected(index int) bool {
 		return false
 	}
 	return s.cands[i].correction
+}
+
+// CandidateReading returns the tone-marked reading annotation (e.g. "yàn") for a v-mode candidate on the current page, or "".
+func (s *Session) CandidateReading(index int) string {
+	if s == nil {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := s.page*s.pageSize + index
+	if s.associating || index < 0 || index >= s.pageSize || i >= len(s.cands) {
+		return ""
+	}
+	return s.cands[i].ReadingAnnotation
 }
 
 // SetAppID updates the host application identifier while preserving any

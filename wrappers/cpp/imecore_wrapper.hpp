@@ -53,6 +53,7 @@ struct Config {
     bool enable_fuzzy = true;
     bool enable_typo_correction = true;
     bool prefer_correction = false;
+    bool enable_vmode = true;
 
     static Config defaults() {
         const ime_config_t c = ime_config_default();
@@ -62,6 +63,7 @@ struct Config {
             c.enable_fuzzy != 0,
             true,
             false,
+            true,
         };
     }
 
@@ -266,6 +268,26 @@ public:
         return ime_session_candidate_corrected(handle_, page_index) != 0;
     }
 
+    std::string aux_hint() const {
+        char *raw = nullptr;
+        check_status(ime_session_get_aux_hint(handle_, &raw), "ime_session_get_aux_hint");
+        struct Guard {
+            char *p;
+            ~Guard() { ime_free_string(p); }
+        } guard{raw};
+        return raw != nullptr ? std::string(raw) : std::string();
+    }
+
+    std::string candidate_reading(int32_t page_index) const {
+        char *raw = nullptr;
+        check_status(ime_session_candidate_reading(handle_, page_index, &raw), "ime_session_candidate_reading");
+        struct Guard {
+            char *p;
+            ~Guard() { ime_free_string(p); }
+        } guard{raw};
+        return raw != nullptr ? std::string(raw) : std::string();
+    }
+
     SessionState state() const {
         ime_session_state_t raw{};
         SessionState st;
@@ -426,6 +448,28 @@ public:
             "ime_engine_set_rerank_enabled");
     }
 
+    void set_vmode(bool enabled) const {
+        check_status(
+            ime_engine_set_vmode(handle_, enabled ? 1 : 0),
+            "ime_engine_set_vmode");
+    }
+
+    int32_t load_radical_dict(const std::string &path) const {
+        int32_t count = 0;
+        check_status(
+            ime_engine_load_radical_dict(handle_, path.c_str(), &count),
+            "ime_engine_load_radical_dict");
+        return count;
+    }
+
+    int32_t reload_custom_dict() const {
+        int32_t count = 0;
+        check_status(
+            ime_engine_reload_custom_dict(handle_, &count),
+            "ime_engine_reload_custom_dict");
+        return count;
+    }
+
     void add_word(const std::string &word, const std::string &pinyin, double score, ime_source_t src = IME_SRC_SYS) const {
         check_status(
             ime_engine_add_word(handle_, word.c_str(), pinyin.c_str(), score, static_cast<int32_t>(src)),
@@ -469,6 +513,7 @@ private:
                 cfg.enable_typo_correction ? 1 : 0,
                 cfg.prefer_correction ? 1 : 0),
             "ime_engine_set_correction");
+        set_vmode(cfg.enable_vmode);
     }
 
     ime_engine_t handle_ = IME_INVALID_HANDLE;

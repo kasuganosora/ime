@@ -82,12 +82,17 @@ static GFileMonitor *g_pref_monitor = NULL;
 static PrefStamp g_pref_stamp = {0};
 static guint64 g_pref_gen = 1;
 
+static GFileMonitor *g_custom_dict_monitor = NULL;
+static PrefStamp g_custom_dict_stamp = {0};
+
 static void hide_ui(IBusEngine *engine);
 static void update_ui(IBusImecoreEngine *engine);
 static void refresh_context(IBusImecoreEngine *engine);
 static void sync_properties(IBusImecoreEngine *engine, gboolean emit_update);
 static void register_properties(IBusImecoreEngine *engine);
 static void maybe_reload_preferences(IBusImecoreEngine *active, gboolean force);
+static void maybe_reload_custom_dict(gboolean force);
+static gboolean session_actively_editing(IBusImecoreEngine *engine);
 
 static gboolean data_dir_ready(const gchar *dir) {
     if (dir == NULL || dir[0] == '\0') {
@@ -155,6 +160,18 @@ static gchar *preferences_file_path(void) {
         return g_build_filename(home, ".config", "imecore", "preferences.json", NULL);
     }
     return g_build_filename(g_get_user_config_dir(), "imecore", "preferences.json", NULL);
+}
+
+static gchar *custom_dict_file_path(void) {
+    const gchar *xdg = g_getenv("XDG_CONFIG_HOME");
+    if (xdg != NULL && xdg[0] != '\0') {
+        return g_build_filename(xdg, "imecore", "custom.dict.yaml", NULL);
+    }
+    const gchar *home = g_get_home_dir();
+    if (home != NULL && home[0] != '\0') {
+        return g_build_filename(home, ".config", "imecore", "custom.dict.yaml", NULL);
+    }
+    return g_build_filename(g_get_user_config_dir(), "imecore", "custom.dict.yaml", NULL);
 }
 
 static const gchar *resolve_icon_path(void) {
@@ -238,10 +255,9 @@ static void enter_direct(IBusImecoreEngine *engine) {
     hide_ui(IBUS_ENGINE(engine));
 }
 
-static void read_pref_stamp(PrefStamp *out) {
+static void read_file_stamp(const gchar *path, PrefStamp *out) {
     memset(out, 0, sizeof(*out));
     out->initialized = TRUE;
-    gchar *path = preferences_file_path();
     struct stat st;
     if (path != NULL && stat(path, &st) == 0) {
         out->exists = TRUE;
@@ -251,6 +267,17 @@ static void read_pref_stamp(PrefStamp *out) {
         out->mtime_nsec = (gint64)st.st_mtim.tv_nsec;
         out->size = (gint64)st.st_size;
     }
+}
+
+static void read_pref_stamp(PrefStamp *out) {
+    gchar *path = preferences_file_path();
+    read_file_stamp(path, out);
+    g_free(path);
+}
+
+static void read_custom_dict_stamp(PrefStamp *out) {
+    gchar *path = custom_dict_file_path();
+    read_file_stamp(path, out);
     g_free(path);
 }
 
@@ -318,7 +345,42 @@ static void maybe_reload_preferences(IBusImecoreEngine *active, gboolean force) 
     }
 }
 
+static void maybe_reload_custom_dict(gboolean force) {
+    if (!dict_ready()) {
+        return;
+    }
+    PrefStamp cur;
+    read_custom_dict_stamp(&cur);
+    if (!force && pref_stamp_equal(&g_custom_dict_stamp, &cur)) {
+        return;
+    }
+    g_custom_dict_stamp = cur;
+    ime_engine_reload_custom_dict(g_engine, NULL);
+    if (g_instances != NULL) {
+        for (guint i = 0; i < g_instances->len; i++) {
+            IBusImecoreEngine *inst = g_ptr_array_index(g_instances, i);
+            if (inst->session == IME_INVALID_HANDLE || !text_input_focused(inst) || direct_input(inst)) {
+                continue;
+            }
+            ime_session_state_t st;
+            memset(&st, 0, sizeof(st));
+            if (ime_session_get_state(inst->session, &st) == IME_OK) {
+                if (st.composing && !st.associating &&
+                    (st.committed_prefix == NULL || st.committed_prefix[0] == '\0') &&
+                    st.raw_keys != NULL && st.raw_keys[0] != '\0') {
+                    ime_session_set_input(inst->session, st.raw_keys);
+                    update_ui(inst);
+                }
+                ime_free_session_state(&st);
+            }
+        }
+    }
+}
+
 static void sync_instance_preferences_if_needed(IBusImecoreEngine *engine) {
+    if (engine != NULL && !session_actively_editing(engine)) {
+        maybe_reload_custom_dict(FALSE);
+    }
     if (g_pref_monitor == NULL) {
         maybe_reload_preferences(engine, FALSE);
         return;
@@ -347,6 +409,30 @@ static void on_pref_file_changed(GFileMonitor *monitor,
     case G_FILE_MONITOR_EVENT_MOVED_OUT:
     case G_FILE_MONITOR_EVENT_RENAMED:
         maybe_reload_preferences(NULL, TRUE);
+        break;
+    default:
+        break;
+    }
+}
+
+static void on_custom_dict_file_changed(GFileMonitor *monitor,
+                                        GFile *file,
+                                        GFile *other_file,
+                                        GFileMonitorEvent event_type,
+                                        gpointer user_data) {
+    (void)monitor;
+    (void)file;
+    (void)other_file;
+    (void)user_data;
+    switch (event_type) {
+    case G_FILE_MONITOR_EVENT_CHANGED:
+    case G_FILE_MONITOR_EVENT_CHANGES_DONE_HINT:
+    case G_FILE_MONITOR_EVENT_CREATED:
+    case G_FILE_MONITOR_EVENT_DELETED:
+    case G_FILE_MONITOR_EVENT_MOVED_IN:
+    case G_FILE_MONITOR_EVENT_MOVED_OUT:
+    case G_FILE_MONITOR_EVENT_RENAMED:
+        maybe_reload_custom_dict(TRUE);
         break;
     default:
         break;
@@ -384,6 +470,7 @@ static void take_and_publish_loaded_engine(void) {
     }
 
     g_engine = loaded;
+    read_custom_dict_stamp(&g_custom_dict_stamp);
     if (g_instances != NULL) {
         for (guint i = 0; i < g_instances->len; i++) {
             IBusImecoreEngine *inst = g_ptr_array_index(g_instances, i);
@@ -499,6 +586,18 @@ gboolean ibus_imecore_engine_setup(void) {
         g_free(pref_path);
     }
 
+    gchar *custom_path = custom_dict_file_path();
+    if (custom_path != NULL) {
+        GFile *custom_file = g_file_new_for_path(custom_path);
+        g_custom_dict_monitor = g_file_monitor_file(custom_file, G_FILE_MONITOR_NONE, NULL, NULL);
+        if (g_custom_dict_monitor != NULL) {
+            g_file_monitor_set_rate_limit(g_custom_dict_monitor, 20);
+            g_signal_connect(g_custom_dict_monitor, "changed", G_CALLBACK(on_custom_dict_file_changed), NULL);
+        }
+        g_object_unref(custom_file);
+        g_free(custom_path);
+    }
+
     g_mutex_lock(&g_load_mu);
     g_shutting_down = FALSE;
     g_load_finished = FALSE;
@@ -552,6 +651,11 @@ void ibus_imecore_engine_teardown(void) {
         g_signal_handlers_disconnect_by_func(g_pref_monitor, (gpointer)(uintptr_t)on_pref_file_changed, NULL);
         g_file_monitor_cancel(g_pref_monitor);
         g_clear_object(&g_pref_monitor);
+    }
+    if (g_custom_dict_monitor != NULL) {
+        g_signal_handlers_disconnect_by_func(g_custom_dict_monitor, (gpointer)(uintptr_t)on_custom_dict_file_changed, NULL);
+        g_file_monitor_cancel(g_custom_dict_monitor);
+        g_clear_object(&g_custom_dict_monitor);
     }
 
     if (g_instances != NULL) {
@@ -796,19 +900,15 @@ static void update_ui(IBusImecoreEngine *engine) {
                                               preedit_visible,
                                               IBUS_ENGINE_PREEDIT_CLEAR);
 
-    gboolean hl_corrected = !st.associating &&
-                            highlighted >= 0 &&
-                            (size_t)highlighted < st.candidate_count &&
-                            ime_session_candidate_corrected(engine->session, highlighted);
-    const gchar *hl_pinyin = (hl_corrected && st.candidates[highlighted].pinyin != NULL &&
-                              st.candidates[highlighted].pinyin[0] != '\0')
-                                 ? st.candidates[highlighted].pinyin
-                                 : NULL;
+    char *aux_hint = NULL;
+    if (!st.associating) {
+        ime_session_get_aux_hint(engine->session, &aux_hint);
+    }
 
-    if (hl_pinyin != NULL) {
+    if (aux_hint != NULL && aux_hint[0] != '\0') {
         gchar *hint = st.total_pages > 1
-                          ? g_strdup_printf("纠错: %s  %d/%d", hl_pinyin, st.page + 1, st.total_pages)
-                          : g_strdup_printf("纠错: %s", hl_pinyin);
+                          ? g_strdup_printf("%s  %d/%d", aux_hint, st.page + 1, st.total_pages)
+                          : g_strdup(aux_hint);
         ibus_engine_update_auxiliary_text(ibus, ibus_text_new_from_string(hint), TRUE);
         g_free(hint);
     } else if (st.total_pages > 1 || st.associating) {
@@ -818,6 +918,7 @@ static void update_ui(IBusImecoreEngine *engine) {
     } else {
         ibus_engine_hide_auxiliary_text(ibus);
     }
+    ime_free_string(aux_hint);
 
     guint page_size = st.page_size > 0 ? (guint)st.page_size : (guint)ime_config_default().page_size;
     if (page_size > 16) {
@@ -828,10 +929,21 @@ static void update_ui(IBusImecoreEngine *engine) {
     for (size_t i = 0; i < st.candidate_count; i++) {
         const gchar *word = st.candidates[i].word != NULL ? st.candidates[i].word : "";
         gboolean pinned = !st.associating && ime_session_candidate_pinned(engine->session, (int32_t)i);
+        char *reading = NULL;
+        if (!st.associating) {
+            ime_session_candidate_reading(engine->session, (int32_t)i, &reading);
+        }
+        gboolean has_reading = reading != NULL && reading[0] != '\0';
         const gchar *pinyin = st.candidates[i].pinyin;
-        gboolean annotate = options.show_pinyin && pinyin && *pinyin;
-        IBusText *label = ibus_text_new_from_printf("%s%s%s%s", word, pinned ? " ★" : "",
-                                                  annotate ? "  " : "", annotate ? pinyin : "");
+        gboolean annotate = !has_reading && options.show_pinyin && pinyin && *pinyin;
+        IBusText *label;
+        if (has_reading) {
+            label = ibus_text_new_from_printf("%s (%s)%s", word, reading, pinned ? " ★" : "");
+        } else {
+            label = ibus_text_new_from_printf("%s%s%s%s", word, pinned ? " ★" : "",
+                                              annotate ? "  " : "", annotate ? pinyin : "");
+        }
+        ime_free_string(reading);
         ibus_lookup_table_append_candidate(table, label);
     }
     ibus_engine_update_lookup_table(ibus, table, st.candidate_count > 0);
@@ -1046,6 +1158,7 @@ static void ibus_imecore_engine_enable(IBusEngine *ibus) {
 static void accept_text_focus(IBusImecoreEngine *engine) {
     engine->focus = FOCUS_TEXT;
     maybe_reload_preferences(engine, FALSE);
+    maybe_reload_custom_dict(FALSE);
     register_properties(engine);
     if (direct_input(engine)) {
         enter_direct(engine);

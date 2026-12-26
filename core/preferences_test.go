@@ -103,6 +103,7 @@ func TestPreferencesDisablePersonalization(t *testing.T) {
 	s := e.NewSession()
 	p := DefaultPreferences()
 	p.Personalize, p.Association, p.Abbreviations = false, false, false
+	p.VMode = false
 	p.TypoCorrection, p.Fuzzy, p.Rerank = false, false, false
 	s.ApplyPreferences(p)
 	e.LearnPinyin("您好", "ni hao")
@@ -115,7 +116,7 @@ func TestPreferencesDisablePersonalization(t *testing.T) {
 		t.Fatalf("explicit pin ignored: %v", got)
 	}
 	cfg := e.Config()
-	if cfg.EnableAssoc || cfg.EnableFuzzy || cfg.EnableTypoCorrection || cfg.EnableRerank || !cfg.DisableAbbreviations {
+	if cfg.EnableAssoc || cfg.EnableFuzzy || cfg.EnableTypoCorrection || cfg.EnableRerank || !cfg.DisableAbbreviations || !cfg.DisableVMode {
 		t.Fatalf("switches did not reach decoder: %+v", cfg)
 	}
 }

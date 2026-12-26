@@ -679,6 +679,55 @@ def main():
     push_surrounding()
     pump(0.1)
 
+    # v-mode component decomposition (vhuohuohuo -> 焱 (yàn)), stroke lookup (vszszh -> 凹 (āo)),
+    # and single-stroke '?' wildcard (vs?szh) with pure-Hanzi commit.
+    aux.clear()
+    lookup.clear()
+    committed.clear()
+    type_keys(ic, "v")
+    if not any("拆字" in item for item in aux):
+        print(f"bare 'v' did not display v-mode guide in auxiliary text: aux={aux!r}", file=sys.stderr)
+        return 1
+    type_keys(ic, "huohuohuo")
+    if not lookup or not lookup[-1] or lookup[-1][0] != "焱 (yàn)":
+        print(f"vhuohuohuo lookup = {lookup[-1:]!r}, want first candidate '焱 (yàn)'", file=sys.stderr)
+        return 1
+    if not any("拆字" in item and "yàn" in item for item in aux[-2:]):
+        print(f"vhuohuohuo missing '拆字' + 'yàn' auxiliary hint: aux={aux[-3:]!r}", file=sys.stderr)
+        return 1
+    type_keys(ic, " ")
+    if committed != ["焱"]:
+        print(f"vhuohuohuo commit = {committed!r}, want pure ['焱'] without annotation", file=sys.stderr)
+        return 1
+
+    aux.clear()
+    lookup.clear()
+    committed.clear()
+    type_keys(ic, "vszszh")
+    if not lookup or not lookup[-1] or lookup[-1][0] != "凹 (āo)":
+        print(f"vszszh lookup = {lookup[-1:]!r}, want first candidate '凹 (āo)'", file=sys.stderr)
+        return 1
+    if not any("笔画" in item and "āo" in item for item in aux[-2:]):
+        print(f"vszszh missing '笔画' + 'āo' auxiliary hint: aux={aux[-3:]!r}", file=sys.stderr)
+        return 1
+    type_keys(ic, " ")
+    if committed != ["凹"]:
+        print(f"vszszh commit = {committed!r}, want pure ['凹']", file=sys.stderr)
+        return 1
+
+    committed.clear()
+    lookup.clear()
+    type_keys(ic, "vs")
+    press(ic, IBus.KEY_question, shift)
+    type_keys(ic, "szh")
+    if committed:
+        print(f"'?' wildcard inside vs?szh prematurely committed {committed!r}", file=sys.stderr)
+        return 1
+    if not lookup or not lookup[-1] or not any(c.startswith("凸 (") for c in lookup[-1]) or not any(c.startswith("凹 (") for c in lookup[-1]):
+        print(f"vs?szh wildcard lookup = {lookup[-1:]!r}, expected 凸 and 凹", file=sys.stderr)
+        return 1
+    press(ic, IBus.KEY_Escape)
+
     if "--test-preferences" in sys.argv:
         if not engine.get_setup() or not os.access(engine.get_setup(), os.X_OK):
             print("missing IBus preferences command", file=sys.stderr)
@@ -754,8 +803,103 @@ def main():
         if committed[-2:] != ["中國", "７"]:
             print(f"unexpected configured output: {committed[-2:]}", file=sys.stderr)
             return 1
+
+        # 3) Live-reload v_mode=False disables v-mode without refocus; restoring {} re-enables it!
+        write_prefs(dict(v_mode=False))
+        pump(0.15)
+        lookup.clear()
+        type_keys(ic, "vhuohuohuo")
+        if lookup and lookup[-1] and any("焱 (yàn)" in c for c in lookup[-1]):
+            print(f"v_mode=False still returned v-mode candidate: {lookup[-1]!r}", file=sys.stderr)
+            return 1
+        press(ic, IBus.KEY_Escape)
+
+        write_prefs({})
+        pump(0.15)
+        lookup.clear()
+        type_keys(ic, "vhuohuohuo")
+        if not lookup or not lookup[-1] or lookup[-1][0] != "焱 (yàn)":
+            print(f"restoring default preferences did not re-enable v_mode: {lookup[-1:]!r}", file=sys.stderr)
+            return 1
+        press(ic, IBus.KEY_Escape)
+
+        # 4) Live custom.dict.yaml hot-reload (add -> mid-composition update -> delete) without refocus!
+        custom_dict = config.parent / "custom.dict.yaml"
+        custom_seq = 0
+
+        def write_custom_dict(body):
+            nonlocal custom_seq
+            custom_seq += 1
+            tmp = config.parent / f".custom-{custom_seq}.tmp"
+            tmp.write_text(body, encoding="utf-8")
+            tmp.replace(custom_dict)
+
+        write_custom_dict("穹妹热载验\tqiong mei re zai yan\t5000000\n")
+        pump(0.15)
+        committed.clear()
+        type_keys(ic, "qiongmeirezaiyan ")
+        if committed != ["穹妹热载验"]:
+            print(f"live custom.dict.yaml hot-reload commit = {committed!r}, want ['穹妹热载验']", file=sys.stderr)
+            return 1
+
+        # Also verify live GFileMonitor refresh while actively mid-composition!
+        lookup.clear()
+        committed.clear()
+        type_keys(ic, "suiyinrezai")
+        write_custom_dict(
+            "穗音热载\tsui yin re zai\t5000000\n"
+            "浮云热载删\tfu yun re zai shan\t5000000\n"
+        )
+        if not wait_until(lambda: bool(lookup and lookup[-1] and lookup[-1][0] == "穗音热载"), timeout=2.0):
+            print(f"mid-composition custom.dict.yaml hot-reload did not update lookup: {lookup[-1:]!r}", file=sys.stderr)
+            return 1
+        type_keys(ic, " ")
+        if committed != ["穗音热载"]:
+            print(f"mid-composition custom.dict.yaml commit = {committed!r}, want ['穗音热载']", file=sys.stderr)
+            return 1
+
+        # Confirm uncommitted custom word is present before unlinking custom.dict.yaml, then gone after unlink!
+        lookup.clear()
+        type_keys(ic, "fuyunrezaishan")
+        if not lookup or not lookup[-1] or lookup[-1][0] != "浮云热载删":
+            print(f"expected 浮云热载删 before unlink, got {lookup[-1:]!r}", file=sys.stderr)
+            return 1
+        press(ic, IBus.KEY_Escape)
+
+        custom_dict.unlink()
+        pump(0.15)
+        lookup.clear()
+        type_keys(ic, "fuyunrezaishan")
+        if lookup and lookup[-1] and "浮云热载删" in lookup[-1]:
+            print(f"deleted custom.dict.yaml word remained in lookup: {lookup[-1]!r}", file=sys.stderr)
+            return 1
+        press(ic, IBus.KEY_Escape)
+
     ic.focus_out()
     pump()
+
+    user_dict_env = os.environ.get("IMECORE_USER_DICT")
+    if user_dict_env:
+        ud_path = Path(user_dict_env)
+        bus.exit(False)
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and not ud_path.exists():
+            time.sleep(0.02)
+        if not ud_path.exists():
+            print(f"expected user.dict flushed on exit at {ud_path}", file=sys.stderr)
+            return 1
+        ud_text = ud_path.read_text(encoding="utf-8")
+        if "焱\tyan\t" not in ud_text:
+            print(f"user.dict did not record 焱 under true syllable 'yan':\n{ud_text}", file=sys.stderr)
+            return 1
+        for raw_line in ud_text.splitlines():
+            if not raw_line or raw_line.startswith("#"):
+                continue
+            cols = raw_line.split("\t")
+            if len(cols) >= 2 and cols[1].startswith("v"):
+                print(f"user.dict erroneously recorded v-mode raw key as pinyin: {raw_line!r}", file=sys.stderr)
+                return 1
+
     print(f"ibus verify ({activate_elapsed * 1000:.0f}ms cold activate): committed", " / ".join(committed) if committed else "ok")
     return 0
 

@@ -51,6 +51,7 @@ static void imecore_set_cand(
 import "C"
 
 import (
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -67,7 +68,34 @@ var (
 
 	errMu   sync.RWMutex
 	lastErr string
+
+	envMu          sync.Mutex
+	cXDGConfigHome = [16]byte{'X', 'D', 'G', '_', 'C', 'O', 'N', 'F', 'I', 'G', '_', 'H', 'O', 'M', 'E', 0}
+	cHome          = [5]byte{'H', 'O', 'M', 'E', 0}
 )
+
+// syncConfigEnvFromC propagates live C setenv/unsetenv updates on XDG_CONFIG_HOME/HOME
+// into Go's runtime environment snapshot (which c-shared initializes once at library load).
+func syncConfigEnvFromC() {
+	envMu.Lock()
+	defer envMu.Unlock()
+	syncOne := func(key string, cName *C.char) {
+		cv := C.getenv(cName)
+		gv, gok := os.LookupEnv(key)
+		if cv == nil {
+			if gok {
+				_ = os.Unsetenv(key)
+			}
+			return
+		}
+		sv := C.GoString(cv)
+		if !gok || gv != sv {
+			_ = os.Setenv(key, sv)
+		}
+	}
+	syncOne("XDG_CONFIG_HOME", (*C.char)(unsafe.Pointer(&cXDGConfigHome[0])))
+	syncOne("HOME", (*C.char)(unsafe.Pointer(&cHome[0])))
+}
 
 func setLastError(err error) {
 	errMu.Lock()
@@ -299,6 +327,7 @@ func ime_engine_load_data_dir(eng C.ime_engine_t, dir *C.char, outCount *C.int32
 		setLastErrorMsg("invalid engine handle")
 		return C.IME_ERR_INVALID_HANDLE
 	}
+	syncConfigEnvFromC()
 	n, err := e.LoadDataDir(C.GoString(dir))
 	if err != nil {
 		setLastError(err)
@@ -437,6 +466,67 @@ func ime_engine_set_rerank_enabled(eng C.ime_engine_t, enabled C.int32_t) C.ime_
 		return C.IME_ERR_INVALID_HANDLE
 	}
 	e.SetRerankEnabled(enabled != 0)
+	return C.IME_OK
+}
+
+//export ime_engine_set_vmode
+func ime_engine_set_vmode(eng C.ime_engine_t, enabled C.int32_t) C.ime_status_t {
+	e := getEngine(eng)
+	if e == nil {
+		setLastErrorMsg("invalid engine handle")
+		return C.IME_ERR_INVALID_HANDLE
+	}
+	e.SetVModeEnabled(enabled != 0)
+	setLastError(nil)
+	return C.IME_OK
+}
+
+//export ime_engine_load_radical_dict
+func ime_engine_load_radical_dict(eng C.ime_engine_t, path *C.char, outCount *C.int32_t) C.ime_status_t {
+	if outCount != nil {
+		*outCount = 0
+	}
+	if path == nil {
+		setLastErrorMsg("path must not be NULL")
+		return C.IME_ERR_INVALID_ARG
+	}
+	e := getEngine(eng)
+	if e == nil {
+		setLastErrorMsg("invalid engine handle")
+		return C.IME_ERR_INVALID_HANDLE
+	}
+	n, err := e.LoadRadicalDict(C.GoString(path))
+	if err != nil {
+		setLastError(err)
+		return C.IME_ERR_IO
+	}
+	if outCount != nil {
+		*outCount = C.int32_t(n)
+	}
+	setLastError(nil)
+	return C.IME_OK
+}
+
+//export ime_engine_reload_custom_dict
+func ime_engine_reload_custom_dict(eng C.ime_engine_t, outCount *C.int32_t) C.ime_status_t {
+	if outCount != nil {
+		*outCount = 0
+	}
+	e := getEngine(eng)
+	if e == nil {
+		setLastErrorMsg("invalid engine handle")
+		return C.IME_ERR_INVALID_HANDLE
+	}
+	syncConfigEnvFromC()
+	n, err := e.ReloadCustomDict()
+	if err != nil {
+		setLastError(err)
+		return C.IME_ERR_IO
+	}
+	if outCount != nil {
+		*outCount = C.int32_t(n)
+	}
+	setLastError(nil)
 	return C.IME_OK
 }
 
@@ -617,6 +707,46 @@ func ime_session_candidate_corrected(sess C.ime_session_t, index C.int32_t) C.in
 	return boolToInt32(s != nil && s.CandidateCorrected(int(index)))
 }
 
+//export ime_session_get_aux_hint
+func ime_session_get_aux_hint(sess C.ime_session_t, outHint **C.char) C.ime_status_t {
+	if outHint == nil {
+		setLastErrorMsg("out_hint must not be NULL")
+		return C.IME_ERR_INVALID_ARG
+	}
+	*outHint = nil
+	s := getSession(sess)
+	if s == nil {
+		setLastErrorMsg("invalid session handle")
+		return C.IME_ERR_INVALID_HANDLE
+	}
+	hint := s.State().CorrectionHint
+	if hint != "" {
+		*outHint = C.CString(hint)
+	}
+	setLastError(nil)
+	return C.IME_OK
+}
+
+//export ime_session_candidate_reading
+func ime_session_candidate_reading(sess C.ime_session_t, pageIndex C.int32_t, outReading **C.char) C.ime_status_t {
+	if outReading == nil {
+		setLastErrorMsg("out_reading must not be NULL")
+		return C.IME_ERR_INVALID_ARG
+	}
+	*outReading = nil
+	s := getSession(sess)
+	if s == nil {
+		setLastErrorMsg("invalid session handle")
+		return C.IME_ERR_INVALID_HANDLE
+	}
+	reading := s.CandidateReading(int(pageIndex))
+	if reading != "" {
+		*outReading = C.CString(reading)
+	}
+	setLastError(nil)
+	return C.IME_OK
+}
+
 //export ime_session_get_modes
 func ime_session_get_modes(sess C.ime_session_t, outFullWidth, outASCIIPunct, outTraditional *C.int32_t) C.ime_status_t {
 	if outFullWidth != nil {
@@ -746,6 +876,7 @@ func ime_session_load_preferences(sess C.ime_session_t, out *C.ime_desktop_optio
 		setLastErrorMsg("missing options output")
 		return C.IME_ERR_INVALID_ARG
 	}
+	syncConfigEnvFromC()
 	p, err := imecore.LoadPreferences()
 	if err != nil {
 		setLastError(err)

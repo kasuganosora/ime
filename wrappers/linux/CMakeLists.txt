@@ -14,7 +14,7 @@ set(IMECORE_INCLUDE_DIR "${IMECORE_ROOT}/include")
 set(IMECORE_CPP_DIR "${IMECORE_ROOT}/wrappers/cpp")
 set(IMECORE_LIB_DIR "${IMECORE_ROOT}/build" CACHE PATH "Directory containing libimecore.so")
 set(IMECORE_INSTALL_LIBDIR "${CMAKE_INSTALL_FULL_LIBDIR}" CACHE PATH "Directory for the installed libimecore.so")
-set(IMECORE_VERSION "1.2.0" CACHE STRING "Sora version")
+set(IMECORE_VERSION "1.3.0" CACHE STRING "Sora version")
 
 if(DEFINED FCITX_INSTALL_ADDONDIR)
     set(IMECORE_FCITX_ADDONDIR "${FCITX_INSTALL_ADDONDIR}")

@@ -2259,13 +2259,43 @@ func ParseCustomDictYAML(data []byte, d *Dict) (int, error) {
 	return parseCustomDictYAMLOpts(data, d, true)
 }
 
-func stripYAMLInlineComment(s string) string {
-	for i := 0; i < len(s); i++ {
-		if s[i] == '#' && (i == 0 || s[i-1] == ' ' || s[i-1] == '\t') {
-			return s[:i]
+// splitCustomDictTSVRow 解析单行自定义词典 TSV（词条<TAB>拼音[<TAB>权重]）。
+// 第 0 列（词面）完整保留 '#'（支持 "#热搜"、"Issue #1"、"C#编程" 等词条无损往返）；
+// 仅在第 1 列（拼音）或第 2 列（权重）及之后剥离行内 '#' 注释。
+func splitCustomDictTSVRow(rawLine string) (word, pyStr, weightStr string, hasWeight bool, ok bool) {
+	trimmedRight := strings.TrimRight(rawLine, "\r\n")
+	parts := strings.Split(trimmedRight, "\t")
+	if len(parts) < 2 {
+		return "", "", "", false, false
+	}
+	word = strings.TrimSpace(parts[0])
+	if word == "" || !utf8.ValidString(word) {
+		return "", "", "", false, false
+	}
+
+	pyRaw := parts[1]
+	commentInPinyin := false
+	if idx := strings.IndexByte(pyRaw, '#'); idx >= 0 {
+		pyRaw = pyRaw[:idx]
+		commentInPinyin = true
+	}
+	pyStr = strings.TrimSpace(pyRaw)
+	if pyStr == "" {
+		return "", "", "", false, false
+	}
+
+	if !commentInPinyin && len(parts) >= 3 {
+		wRaw := parts[2]
+		if idx := strings.IndexByte(wRaw, '#'); idx >= 0 {
+			wRaw = wRaw[:idx]
+		}
+		wRaw = strings.TrimSpace(wRaw)
+		if wRaw != "" {
+			weightStr = wRaw
+			hasWeight = true
 		}
 	}
-	return s
+	return word, pyStr, weightStr, hasWeight, true
 }
 
 func parseYAMLWeight(raw string) int {
@@ -2324,7 +2354,7 @@ func parseCustomDictYAMLOpts(data []byte, d *Dict, finalize bool) (int, error) {
 	loaded := 0
 	for _, rawLine := range lines {
 		line := strings.TrimSpace(rawLine)
-		if line == "" || strings.HasPrefix(line, "#") {
+		if line == "" {
 			continue
 		}
 		if line == "---" {
@@ -2335,21 +2365,15 @@ func parseCustomDictYAMLOpts(data []byte, d *Dict, finalize bool) (int, error) {
 			inHeader = false
 			continue
 		}
-		if inHeader && !strings.Contains(line, "\t") {
+		if inHeader {
+			if strings.HasPrefix(line, "#") || !strings.Contains(rawLine, "\t") {
+				continue
+			}
+		} else if strings.HasPrefix(line, "#") && !strings.Contains(rawLine, "\t") {
 			continue
 		}
-		cleanLine := stripYAMLInlineComment(rawLine)
-		parts := strings.Split(cleanLine, "\t")
-		if len(parts) < 2 {
-			continue
-		}
-		word := strings.TrimSpace(parts[0])
-		pyStr := parts[1]
-		if idx := strings.IndexByte(pyStr, '#'); idx >= 0 {
-			pyStr = pyStr[:idx]
-		}
-		pyStr = strings.TrimSpace(pyStr)
-		if word == "" || pyStr == "" || !utf8.ValidString(word) {
+		word, pyStr, weightStr, hasWeight, ok := splitCustomDictTSVRow(rawLine)
+		if !ok {
 			continue
 		}
 		syls := strings.Fields(pyStr)
@@ -2372,8 +2396,8 @@ func parseCustomDictYAMLOpts(data []byte, d *Dict, finalize bool) (int, error) {
 			continue
 		}
 		weight := 150000
-		if len(parts) >= 3 {
-			weight = parseYAMLWeight(parts[2])
+		if hasWeight {
+			weight = parseYAMLWeight(weightStr)
 		}
 		rc := yamlWeightToRawCost(weight, utf8.RuneCountInString(word))
 		bid := 0

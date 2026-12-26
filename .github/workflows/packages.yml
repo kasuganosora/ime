@@ -74,6 +74,7 @@ jobs:
             (! ldd /usr/libexec/ibus-engine-imecore | grep "not found")
             (! ldd /usr/bin/sora-preferences | grep "not found")
             test -f /usr/share/imecore/imecore_dict.bin
+            test -f /usr/share/imecore/imecore_radical.bin
             test -f /usr/share/fcitx5/addon/imecore.conf
             test -f /usr/share/fcitx5/inputmethod/sora.conf
             test -f /usr/share/ibus/component/sora.xml
@@ -126,6 +127,7 @@ jobs:
             (! ldd /usr/libexec/ibus-engine-imecore | grep "not found")
             (! ldd /usr/bin/sora-preferences | grep "not found")
             test -f /usr/share/imecore/imecore_dict.bin
+            test -f /usr/share/imecore/imecore_radical.bin
             test -f /usr/share/fcitx5/addon/imecore.conf
             test -f /usr/share/fcitx5/inputmethod/sora.conf
             test -f /usr/share/ibus/component/sora.xml
@@ -152,6 +154,7 @@ jobs:
             (! ldd /usr/libexec/ibus-engine-imecore | grep "not found")
             (! ldd /usr/bin/sora-preferences | grep "not found")
             test -f /usr/share/imecore/imecore_dict.bin
+            test -f /usr/share/imecore/imecore_radical.bin
             test -f /usr/share/fcitx5/addon/imecore.conf
             test -f /usr/share/fcitx5/inputmethod/sora.conf
             test -f /usr/share/ibus/component/sora.xml

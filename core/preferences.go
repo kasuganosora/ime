@@ -28,6 +28,7 @@ type Preferences struct {
 	LearnPhrases     bool `json:"learn_phrases"`
 	LearnContext     bool `json:"learn_context"`
 	Abbreviations    bool `json:"abbreviations"`
+	VMode            bool `json:"v_mode"`
 	TypoCorrection   bool `json:"typo_correction"`
 	PreferCorrection bool `json:"prefer_correction"`
 	Fuzzy            bool `json:"fuzzy"`
@@ -42,6 +43,7 @@ func DefaultPreferences() Preferences {
 	return Preferences{
 		PageSize:         cfg.PageSize,
 		Abbreviations:    !cfg.DisableAbbreviations,
+		VMode:            !cfg.DisableVMode,
 		TypoCorrection:   cfg.EnableTypoCorrection,
 		PreferCorrection: cfg.PreferCorrection,
 		Fuzzy:            cfg.EnableFuzzy,
@@ -158,6 +160,7 @@ func (e *Engine) applyPreferences(p Preferences) {
 	e.cfg.EnableAssoc = p.Association
 	e.cfg.EnableRerank = p.Rerank
 	e.cfg.DisableAbbreviations = !p.Abbreviations
+	e.cfg.DisableVMode = !p.VMode
 	e.cfg.DisablePersonalization = !p.Personalize
 }
 

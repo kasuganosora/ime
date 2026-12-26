@@ -209,7 +209,7 @@ func (s *Session) ProcessKey(key uint32, shift, ctrl bool) SelectResult {
 			return SelectResult{}
 		}
 	}
-	if key >= 'a' && key <= 'z' || key == '\'' && s.caret > 0 {
+	if key >= 'a' && key <= 'z' || key == '\'' && s.caret > 0 || key == '?' && s.vmodeWildcardAllowedLocked() {
 		return SelectResult{Handled: s.pushKeyLocked(byte(key))}
 	}
 	if active {

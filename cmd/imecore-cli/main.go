@@ -22,6 +22,7 @@ func main() {
 	maxCands := flag.Int("max-cands", 20, "maximum candidates returned")
 	noFuzzy := flag.Bool("no-fuzzy", false, "disable fuzzy pinyin matching (z/zh, c/ch, s/sh, n/l, in/ing, etc.)")
 	noTypo := flag.Bool("no-typo", false, "disable keyboard typo correction and fixed phonetic spelling rules (gn/mg->ng, uen->un, iou->iu, uei->ui)")
+	noVMode := flag.Bool("no-vmode", false, "disable v-prefix radical decomposition and h/s/p/n/z stroke lookup")
 	preferCorrection := flag.Bool("prefer-correction", false, "let well-supported corrections outrank a valid literal top-1")
 	noRerank := flag.Bool("no-rerank", false, "disable MLP reranking even if model is loaded")
 	bench := flag.Bool("bench", false, "run latency and memory benchmark on normal & typo queries")
@@ -31,6 +32,7 @@ func main() {
 	cfg := imecore.Config{
 		PageSize:             *pageSize,
 		MaxCandidates:        *maxCands,
+		DisableVMode:         *noVMode,
 		EnableAssoc:          true,
 		EnableFuzzy:          !*noFuzzy,
 		EnableTypoCorrection: !*noTypo,
@@ -145,7 +147,7 @@ func main() {
 			if c.IsCorrected() {
 				tags += "[纠错]"
 			}
-			words[i] = fmt.Sprintf("%d.%s%s", i+1, c.Word, tags)
+			words[i] = fmt.Sprintf("%d.%s%s", i+1, c.DisplayWord(), tags)
 		}
 		fmt.Printf("%-24s (%6v) -> %s\n", q, dur.Round(time.Microsecond), strings.Join(words, " "))
 	}
@@ -286,7 +288,11 @@ func runInteractive(eng *imecore.Engine) {
 			if st.Associating {
 				label = "联想"
 			}
-			fmt.Printf("\n[%s] page %d/%d\n", label, st.Page+1, st.TotalPages)
+			if st.CorrectionHint != "" {
+				fmt.Printf("\n[%s] %s | page %d/%d\n", label, st.CorrectionHint, st.Page+1, st.TotalPages)
+			} else {
+				fmt.Printf("\n[%s] page %d/%d\n", label, st.Page+1, st.TotalPages)
+			}
 			for i, c := range st.Candidates {
 				var tags strings.Builder
 				if sess.CandidatePinned(i) {
@@ -295,7 +301,11 @@ func runInteractive(eng *imecore.Engine) {
 				if sess.CandidateCorrected(i) || c.IsCorrected() {
 					tags.WriteString(" [纠错]")
 				}
-				fmt.Printf("  %d. %s%s (%s)\n", i+1, c.Word, tags.String(), c.Pinyin)
+				if c.IsVMode() {
+					fmt.Printf("  %d. %s%s\n", i+1, c.DisplayWord(), tags.String())
+				} else {
+					fmt.Printf("  %d. %s%s (%s)\n", i+1, c.Word, tags.String(), c.Pinyin)
+				}
 			}
 		}
 		fmt.Print("> ")

@@ -47,6 +47,7 @@ namespace {
 
 constexpr auto kShiftTapWindow = std::chrono::milliseconds(800);
 constexpr const char *kPrefFileName = "preferences.json";
+constexpr const char *kCustomDictFileName = "custom.dict.yaml";
 
 struct PrefStamp {
     bool initialized = false;
@@ -87,10 +88,14 @@ std::string preferences_file_path() {
     return dir.empty() ? std::string() : (dir + "/" + kPrefFileName);
 }
 
-PrefStamp read_pref_stamp() {
+std::string custom_dict_file_path() {
+    const std::string dir = preferences_dir_path();
+    return dir.empty() ? std::string() : (dir + "/" + kCustomDictFileName);
+}
+
+PrefStamp read_file_stamp(const std::string &path) {
     PrefStamp out;
     out.initialized = true;
-    const std::string path = preferences_file_path();
     struct stat st {};
     if (!path.empty() && ::stat(path.c_str(), &st) == 0) {
         out.exists = true;
@@ -101,6 +106,14 @@ PrefStamp read_pref_stamp() {
         out.size = static_cast<int64_t>(st.st_size);
     }
     return out;
+}
+
+PrefStamp read_pref_stamp() {
+    return read_file_stamp(preferences_file_path());
+}
+
+PrefStamp read_custom_dict_stamp() {
+    return read_file_stamp(custom_dict_file_path());
 }
 
 std::string resolve_preferences_exec() {
@@ -264,13 +277,21 @@ public:
         words_.reserve(st.candidates.size());
         labels_.reserve(st.candidates.size());
         for (std::size_t i = 0; i < st.candidates.size(); ++i) {
-            const bool pinned = !st.associating && session.candidate_pinned(static_cast<int32_t>(i));
-            std::string display = st.candidates[i].word + (pinned ? " ★" : "");
-            if (showPinyin && !st.candidates[i].pinyin.empty()) {
+            const int32_t pageIdx = static_cast<int32_t>(i);
+            const bool pinned = !st.associating && session.candidate_pinned(pageIdx);
+            const std::string reading = !st.associating ? session.candidate_reading(pageIdx) : std::string();
+            std::string display = st.candidates[i].word;
+            if (!reading.empty()) {
+                display += " (" + reading + ")";
+            }
+            if (pinned) {
+                display += " ★";
+            }
+            if (showPinyin && reading.empty() && !st.candidates[i].pinyin.empty()) {
                 display += "  " + st.candidates[i].pinyin;
             }
             words_.push_back(std::make_unique<ImeCoreCandidateWord>(
-                engine_, static_cast<int32_t>(i), Text(std::move(display))));
+                engine_, pageIdx, Text(std::move(display))));
             labels_.emplace_back(std::to_string(i + 1) + ". ");
         }
     }
@@ -360,6 +381,8 @@ public:
         open_desktop_user_dictionary(engine_.handle(), default_user_dict_path().c_str());
         instance_->inputContextManager().registerProperty("imecoreState", &factory_);
 
+        prefStamp_ = read_pref_stamp();
+        customDictStamp_ = read_custom_dict_stamp();
         initActions();
         initInotify();
         initEventWatchers();
@@ -898,7 +921,8 @@ private:
 
     void onInotifyEvent(int fd) {
         alignas(struct inotify_event) char buf[4096];
-        bool relevant = false;
+        bool prefChanged = false;
+        bool customDictChanged = false;
         bool dirGone = false;
         while (true) {
             const ssize_t n = ::read(fd, buf, sizeof(buf));
@@ -920,8 +944,12 @@ private:
                 if ((ev->mask & (IN_DELETE_SELF | IN_MOVE_SELF)) != 0) {
                     dirGone = true;
                 }
-                if (ev->len > 0 && std::strcmp(ev->name, kPrefFileName) == 0) {
-                    relevant = true;
+                if (ev->len > 0) {
+                    if (std::strcmp(ev->name, kPrefFileName) == 0) {
+                        prefChanged = true;
+                    } else if (std::strcmp(ev->name, kCustomDictFileName) == 0) {
+                        customDictChanged = true;
+                    }
                 }
             }
         }
@@ -929,9 +957,13 @@ private:
             if (const std::string dir = preferences_dir_path(); !dir.empty()) {
                 rewatchPrefDir(dir);
             }
-            relevant = true;
+            prefChanged = true;
+            customDictChanged = true;
         }
-        if (relevant) {
+        if (customDictChanged) {
+            reloadCustomDictFromDisk();
+        }
+        if (prefChanged) {
             reloadAllContextsPreferences();
         }
     }
@@ -1095,6 +1127,36 @@ private:
         optionsLoaded_ = true;
     }
 
+    void refreshComposingSessionIfNeeded(InputContext *ic, ImeCoreState *st) {
+        if (!isActiveOn(ic) || !ic->hasFocus() || directInput(ic) || !textInputFocused(ic, st)) {
+            return;
+        }
+        const auto cur = st->session().state();
+        if (cur.composing && !cur.associating && cur.committed_prefix.empty() && !cur.raw_keys.empty()) {
+            try {
+                st->session().set_input(cur.raw_keys);
+            } catch (...) {
+            }
+        }
+    }
+
+    void reloadCustomDictFromDisk() {
+        customDictStamp_ = read_custom_dict_stamp();
+        try {
+            engine_.reload_custom_dict();
+        } catch (...) {
+            return;
+        }
+        instance_->inputContextManager().foreach([this](InputContext *ic) {
+            if (isActiveOn(ic) && ic->hasFocus()) {
+                auto *st = ic->propertyFor(&factory_);
+                refreshComposingSessionIfNeeded(ic, st);
+                updateUI(ic);
+            }
+            return true;
+        });
+    }
+
     void reloadPreferencesFromDisk(ImeCoreState *state) {
         ime_desktop_options_t next{};
         if (ime_session_load_preferences(state->session().handle(), &next) == IME_OK) {
@@ -1104,6 +1166,7 @@ private:
     }
 
     void reloadAllContextsPreferences() {
+        prefStamp_ = read_pref_stamp();
         ++prefGen_;
         bool updatedGlobal = false;
         instance_->inputContextManager().foreach([this, &updatedGlobal](InputContext *ic) {
@@ -1119,6 +1182,8 @@ private:
             if (isActiveOn(ic)) {
                 if (directInput(ic)) {
                     st->session().reset();
+                } else {
+                    refreshComposingSessionIfNeeded(ic, st);
                 }
                 if (ic->hasFocus()) {
                     updateStatusArea(ic);
@@ -1141,6 +1206,10 @@ private:
             }
         }
         if (!prefIoEvent_ || prefWatchWd_ < 0) {
+            const PrefStamp curCustom = read_custom_dict_stamp();
+            if (!(curCustom == customDictStamp_)) {
+                reloadCustomDictFromDisk();
+            }
             const PrefStamp cur = read_pref_stamp();
             if (!(cur == prefStamp_)) {
                 prefStamp_ = cur;
@@ -1189,12 +1258,9 @@ private:
                 panel.setPreedit(preedit);
             }
 
-            const bool hlCorrected = !st.associating &&
-                                     st.highlighted >= 0 &&
-                                     static_cast<std::size_t>(st.highlighted) < st.candidates.size() &&
-                                     session.candidate_corrected(st.highlighted);
-            if (hlCorrected && !st.candidates[st.highlighted].pinyin.empty()) {
-                std::string hint = "纠错: " + st.candidates[st.highlighted].pinyin;
+            const std::string auxHint = !st.associating ? session.aux_hint() : std::string();
+            if (!auxHint.empty()) {
+                std::string hint = auxHint;
                 if (st.total_pages > 1) {
                     hint += "  " + std::to_string(st.page + 1) + "/" + std::to_string(st.total_pages);
                 }
@@ -1232,6 +1298,7 @@ private:
 
     ime_desktop_options_t options_{0, 0, 0, 1, 1};
     PrefStamp prefStamp_{};
+    PrefStamp customDictStamp_{};
     uint64_t prefGen_ = 1;
     bool optionsLoaded_ = false;
     bool direct_ = false;

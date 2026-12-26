@@ -156,6 +156,13 @@ IMECORE_API ime_status_t ime_engine_load_user_dict(ime_engine_t eng, const char 
 IMECORE_API ime_status_t ime_engine_save_user_dict(ime_engine_t eng, const char *path);
 IMECORE_API ime_status_t ime_engine_load_mlp(ime_engine_t eng, const char *path);
 IMECORE_API ime_status_t ime_engine_set_rerank_enabled(ime_engine_t eng, int32_t enabled);
+/* Controls v-mode component/stroke lookup without changing ime_config_t's v1 layout.
+ * New engines default to v-mode enabled (1). ime_engine_set_config preserves this flag. */
+IMECORE_API ime_status_t ime_engine_set_vmode(ime_engine_t eng, int32_t enabled);
+IMECORE_API ime_status_t ime_engine_load_radical_dict(ime_engine_t eng, const char *path, int32_t *out_count);
+/* Hot-reloads custom.dict.yaml overlay(s) (< 1 ms) without unmapping imecore_dict.bin.
+ * Missing custom.dict.yaml clears dynamic overlay entries and returns IME_OK with *out_count = 0. */
+IMECORE_API ime_status_t ime_engine_reload_custom_dict(ime_engine_t eng, int32_t *out_count);
 
 IMECORE_API ime_status_t ime_engine_add_word(ime_engine_t eng, const char *word, const char *pinyin, double score, int32_t src);
 IMECORE_API ime_status_t ime_engine_learn(ime_engine_t eng, const char *word, const char *pinyin);
@@ -201,6 +208,14 @@ IMECORE_API ime_status_t ime_session_process_key(ime_session_t sess, uint32_t ke
 /* Zero-based index on the displayed page. */
 IMECORE_API int32_t ime_session_candidate_pinned(ime_session_t sess, int32_t index);
 IMECORE_API int32_t ime_session_candidate_corrected(ime_session_t sess, int32_t index);
+/* Retrieves the current session auxiliary hint ("拆字: ...", "笔画: ...", "纠错: ...",
+ * or bare-"v" usage prompt). Sets *out_hint = NULL when no hint is active.
+ * Free non-NULL *out_hint with ime_free_string. */
+IMECORE_API ime_status_t ime_session_get_aux_hint(ime_session_t sess, char **out_hint);
+/* Retrieves the tone-marked reading annotation (e.g. "yàn") for a zero-based candidate
+ * on the displayed page. Sets *out_reading = NULL for normal Pinyin candidates or
+ * out-of-range indices. Free non-NULL *out_reading with ime_free_string. */
+IMECORE_API ime_status_t ime_session_candidate_reading(ime_session_t sess, int32_t page_index, char **out_reading);
 
 /* Query or update runtime session toggles without changing v1 struct layouts. */
 IMECORE_API ime_status_t ime_session_get_modes(ime_session_t sess,

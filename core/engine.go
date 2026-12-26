@@ -7,6 +7,7 @@ import (
 	"errors"
 	"math"
 	"os"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
@@ -72,6 +73,13 @@ func closeMLPResource(m *RerankMLP) error {
 	return nil
 }
 
+func closeRadicalResource(r *RadicalDict) error {
+	if r == nil {
+		return nil
+	}
+	return r.Close()
+}
+
 func readTotalHeapAllocs() uint64 {
 	samples := [1]metrics.Sample{{Name: "/gc/heap/allocs:bytes"}}
 	metrics.Read(samples[:])
@@ -89,7 +97,7 @@ func cloneCandidatesToHeap(out []Candidate) []Candidate {
 	}
 	total := 0
 	for i := range out {
-		total += len(out[i].Word) + len(out[i].Pinyin)
+		total += len(out[i].Word) + len(out[i].Pinyin) + len(out[i].ReadingAnnotation) + len(out[i].vmodeStrokes)
 	}
 	if total == 0 {
 		return out
@@ -98,6 +106,8 @@ func cloneCandidatesToHeap(out []Candidate) []Candidate {
 	for i := range out {
 		buf = append(buf, out[i].Word...)
 		buf = append(buf, out[i].Pinyin...)
+		buf = append(buf, out[i].ReadingAnnotation...)
+		buf = append(buf, out[i].vmodeStrokes...)
 	}
 	slab := unsafe.String(unsafe.SliceData(buf), len(buf))
 	off := 0
@@ -110,16 +120,25 @@ func cloneCandidatesToHeap(out []Candidate) []Candidate {
 			out[i].Pinyin = slab[off : off+n]
 			off += n
 		}
+		if n := len(out[i].ReadingAnnotation); n > 0 {
+			out[i].ReadingAnnotation = slab[off : off+n]
+			off += n
+		}
+		if n := len(out[i].vmodeStrokes); n > 0 {
+			out[i].vmodeStrokes = slab[off : off+n]
+			off += n
+		}
 	}
 	return out
 }
 
-var Version = "1.2.0"
+var Version = "1.3.0"
 
 // Config 控制引擎运行参数。
 type Config struct {
 	DisableAbbreviations   bool
 	DisablePersonalization bool
+	DisableVMode           bool // 是否禁用 v 前缀部件拆字与笔画查字模式（默认 false，即默认开启）
 	EnableFuzzy            bool // 是否开启方言模糊音（z/zh、c/ch、s/sh、n/l、l/r、h/f、in/ing、en/eng、an/ang，默认 true）
 	EnableTypoCorrection   bool // 是否开启键盘错键纠错与固定音素拼写规则（gn/mg→ng、uen→un、iou→iu、uei→ui，默认 true，独立于模糊音）
 	PreferCorrection       bool // 是否允许有证据的整句纠错胜过有效的原样首选（默认 false）
@@ -165,17 +184,19 @@ type EngineStats struct {
 	MaxSyl        int
 	HasSysDict    bool
 	HasMLP        bool
+	HasRadical    bool
 }
 
 // Candidate 表示一条整句或前缀候选。
 type Candidate struct {
-	Word          string  // 候选汉字词/句
-	Pinyin        string  // 对应拼音（空格分隔）
-	Score         float64 // 综合得分，越大越靠前
-	Src           int     // SourceSys / SourcePhrase / SourceUser / SourceRaw
-	ConsumedChars int     // 该候选消耗规范化原始按键串的前缀字节数（供部分选词上屏）
-	Full          bool    // 是否覆盖全部已输入按键
-	Aligned       bool    // 是否音节完全对齐（非前缀补全/延伸预测）
+	Word              string  // 候选纯净汉字词/句（上屏与自学习一律使用该纯净文本）
+	Pinyin            string  // 对应规范化无调拼音（空格分隔，供自学习与词库对齐）
+	ReadingAnnotation string  // v 模式带声调注音（如 "yàn"、"āo"；普通拼音候选为空串）
+	Score             float64 // 综合得分，越大越靠前
+	Src               int     // SourceSys / SourcePhrase / SourceUser / SourceRaw
+	ConsumedChars     int     // 该候选消耗规范化原始按键串的前缀字节数（供部分选词上屏）
+	Full              bool    // 是否覆盖全部已输入按键
+	Aligned           bool    // 是否音节完全对齐（非前缀补全/延伸预测）
 
 	// 以下字段只在 core 内部用于统一排序和反馈，不改变 C ABI。
 	// rankScore 是 MLP 改写 Score 之前的 Viterbi 路径分；纠正路径会把它减去
@@ -187,6 +208,8 @@ type Candidate struct {
 	correction        bool
 	correctionKind    correctionKind
 	correctionPenalty float64
+	vmodeKind         vmodeKind
+	vmodeStrokes      string
 }
 
 // IsCorrected 报告该候选是否由键盘错键纠错路径生成。
@@ -194,14 +217,49 @@ func (c Candidate) IsCorrected() bool {
 	return c.correction
 }
 
+// IsVMode 报告该候选是否由 v 模式拆字/笔画查字引擎生成。
+func (c Candidate) IsVMode() bool {
+	return c.vmodeKind != vmodeNone || c.ReadingAnnotation != ""
+}
+
+// DisplayWord 返回面向候选栏渲染的显示文本（v 模式返回 "焱 (yàn)"，普通模式返回纯净 Word）。
+func (c Candidate) DisplayWord() string {
+	if c.ReadingAnnotation != "" {
+		return c.Word + " (" + c.ReadingAnnotation + ")"
+	}
+	return c.Word
+}
+
+// AuxHint 返回当前候选被高亮时的辅助提示栏文本（v 模式拆字/笔画提示或错键纠错提示）。
+func (c Candidate) AuxHint() string {
+	if c.vmodeKind == vmodeStroke {
+		glyphs := formatStrokeGlyphs(c.vmodeStrokes)
+		if glyphs != "" && c.ReadingAnnotation != "" {
+			return "笔画: " + glyphs + " · " + c.ReadingAnnotation
+		}
+		if glyphs != "" {
+			return "笔画: " + glyphs
+		}
+	}
+	if c.IsVMode() {
+		return "拆字: " + c.DisplayWord()
+	}
+	if c.correction && c.Pinyin != "" {
+		return "纠错: " + c.Pinyin
+	}
+	return ""
+}
+
 // Engine 封装只读词典、bigram 与用户自学习词库，支持多会话并发安全访问。
 type Engine struct {
-	mu    sync.RWMutex
-	cfg   Config
-	dict  *Dict
-	user  *UserDict
-	mlp   *RerankMLP
-	assoc *AssocTable
+	mu      sync.RWMutex
+	cfg     Config
+	dataDir string
+	dict    *Dict
+	user    *UserDict
+	mlp     *RerankMLP
+	assoc   *AssocTable
+	radical *RadicalDict
 }
 
 // NewEngine 创建新的输入法核心引擎实例。
@@ -230,9 +288,12 @@ func (e *Engine) Close() error {
 	oldDict := e.dict
 	oldAssoc := e.assoc
 	oldMLP := e.mlp
+	oldRadical := e.radical
+	e.dataDir = ""
 	e.dict = NewDict()
 	e.assoc = nil
 	e.mlp = nil
+	e.radical = nil
 	e.mu.Unlock()
 
 	return errors.Join(
@@ -240,6 +301,7 @@ func (e *Engine) Close() error {
 		closeDictResource(oldDict),
 		closeAssocResource(oldAssoc),
 		closeMLPResource(oldMLP),
+		closeRadicalResource(oldRadical),
 	)
 }
 
@@ -269,7 +331,35 @@ func (e *Engine) Stats() EngineStats {
 		MaxSyl:        e.dict.MaxSyl(),
 		HasSysDict:    e.dict.hasSys,
 		HasMLP:        e.mlp != nil,
+		HasRadical:    e.radical != nil,
 	}
+}
+
+// HasRadicalDict 报告引擎是否已加载 IMCR v1 拆字与笔画词典。
+func (e *Engine) HasRadicalDict() bool {
+	if e == nil {
+		return false
+	}
+	e.mu.RLock()
+	ok := e.radical != nil
+	e.mu.RUnlock()
+	return ok
+}
+
+// LoadRadicalDict 加载 IMCR v1 拆字与笔画词典（如 dicts/imecore_radical.bin）。
+func (e *Engine) LoadRadicalDict(path string) (int, error) {
+	rd, err := LoadRadicalDict(path)
+	if err != nil {
+		return 0, err
+	}
+	e.mu.Lock()
+	old := e.radical
+	e.radical = rd
+	e.mu.Unlock()
+	if old != nil && old != rd {
+		_ = closeRadicalResource(old)
+	}
+	return rd.CharCount(), nil
 }
 
 // Dict 返回内部词典指针（仅供低层测试/检查，写入请通过 Engine 方法）。
@@ -323,29 +413,33 @@ func (e *Engine) LoadCustomDictYAML(path string) (int, error) {
 	return LoadCustomDictYAML(path, e.dict)
 }
 
-// LoadDataDir 从原生开源数据目录（如 dicts/）依次加载词典、可选 custom.dict.yaml 热叠加、bigram、重排模型与联想表。
+// LoadDataDir 从原生开源数据目录（如 dicts/）依次加载词典、可选 custom.dict.yaml 热叠加、bigram、重排模型、联想表与拆字/笔画词典。
 func (e *Engine) LoadDataDir(dir string) (int, error) {
 	alloc0 := readTotalHeapAllocs()
 
 	// 若在已加载过的 Engine 上重新调用 LoadDataDir，先原子替换并卸载旧的词典/模型映射，避免重复加载泄漏 VMA。
 	e.mu.Lock()
-	wasLoaded := e.dict.Len() > 0 || e.dict.bigram != nil || e.assoc != nil || e.mlp != nil
+	wasLoaded := e.dict.Len() > 0 || e.dict.bigram != nil || e.assoc != nil || e.mlp != nil || e.radical != nil
 	var prevDict *Dict
 	var prevAssoc *AssocTable
 	var prevMLP *RerankMLP
+	var prevRadical *RadicalDict
 	if wasLoaded {
 		prevDict = e.dict
 		prevAssoc = e.assoc
 		prevMLP = e.mlp
+		prevRadical = e.radical
 		e.dict = NewDict()
 		e.assoc = nil
 		e.mlp = nil
+		e.radical = nil
 	}
 	e.mu.Unlock()
 	if wasLoaded {
 		_ = closeDictResource(prevDict)
 		_ = closeAssocResource(prevAssoc)
 		_ = closeMLPResource(prevMLP)
+		_ = closeRadicalResource(prevRadical)
 	}
 
 	rollbackPartial := func() {
@@ -353,13 +447,17 @@ func (e *Engine) LoadDataDir(dir string) (int, error) {
 		d := e.dict
 		a := e.assoc
 		m := e.mlp
+		r := e.radical
+		e.dataDir = ""
 		e.dict = NewDict()
 		e.assoc = nil
 		e.mlp = nil
+		e.radical = nil
 		e.mu.Unlock()
 		_ = closeDictResource(d)
 		_ = closeAssocResource(a)
 		_ = closeMLPResource(m)
+		_ = closeRadicalResource(r)
 	}
 
 	sep := string(os.PathSeparator)
@@ -376,9 +474,8 @@ func (e *Engine) LoadDataDir(dir string) (int, error) {
 	if _, err := os.Stat(dirCustom); err == nil {
 		overlays = append(overlays, dirCustom)
 	}
-	if cfgDir, err := os.UserConfigDir(); err == nil && cfgDir != "" {
-		userCustom := cfgDir + sep + "imecore" + sep + "custom.dict.yaml"
-		if userCustom != dirCustom {
+	if userCustom, err := CustomDictPath(); err == nil && userCustom != "" {
+		if filepath.Clean(userCustom) != filepath.Clean(dirCustom) {
 			if _, err := os.Stat(userCustom); err == nil {
 				overlays = append(overlays, userCustom)
 			}
@@ -434,6 +531,17 @@ func (e *Engine) LoadDataDir(dir string) (int, error) {
 			_ = closeAssocResource(oldAssoc)
 		}
 	}
+	radPath := dir + sep + "imecore_radical.bin"
+	if _, err := os.Stat(radPath); err == nil {
+		if _, loadErr := e.LoadRadicalDict(radPath); loadErr != nil {
+			rollbackPartial()
+			return n, loadErr
+		}
+	}
+
+	e.mu.Lock()
+	e.dataDir = dir
+	e.mu.Unlock()
 
 	// 仅在加载过程产生了超过 8 MiB 的瞬态堆分配（如 IMCD v1 回退或大体积 custom.dict.yaml）时主动回收 OS 页，
 	// 保持零拷贝 IMCD v2 mmap 路径 < 1ms 启动。
@@ -442,6 +550,54 @@ func (e *Engine) LoadDataDir(dir string) (int, error) {
 		debug.FreeOSMemory()
 	}
 	return n, nil
+}
+
+// ReloadCustomDict 在不卸载/重映射 imecore_dict.bin 的前提下（< 1ms），重新读取可选的
+// <dataDir>/custom.dict.yaml 与 ${XDG_CONFIG_HOME:-~/.config}/imecore/custom.dict.yaml，
+// 并原子刷新动态词典覆盖层。若自定义词典文件已被删除（os.ErrNotExist），则清空旧覆盖词条并返回 (0, nil)。
+func (e *Engine) ReloadCustomDict() (int, error) {
+	if e == nil {
+		return 0, errors.New("nil engine")
+	}
+	e.mu.RLock()
+	dataDir := e.dataDir
+	e.mu.RUnlock()
+
+	var paths []string
+	if dataDir != "" {
+		paths = append(paths, filepath.Join(dataDir, "custom.dict.yaml"))
+	}
+	if userCustom, err := CustomDictPath(); err == nil && userCustom != "" {
+		if len(paths) == 0 || filepath.Clean(paths[0]) != filepath.Clean(userCustom) {
+			paths = append(paths, userCustom)
+		}
+	}
+
+	var payloads [][]byte
+	for _, p := range paths {
+		data, err := os.ReadFile(p)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		payloads = append(payloads, data)
+	}
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.dict.ResetOverlay()
+	loaded := 0
+	for _, data := range payloads {
+		n, err := parseCustomDictYAMLOpts(data, e.dict, false)
+		if err != nil {
+			return loaded, err
+		}
+		loaded += n
+	}
+	e.dict.Finalize()
+	return loaded, nil
 }
 
 // LoadUserDict 从文件加载持久化用户自学习词库。
@@ -499,6 +655,16 @@ func (e *Engine) SetRerankEnabled(enabled bool) {
 	e.mu.Unlock()
 }
 
+// SetVModeEnabled 切换 v 模式拆字/笔画查字开关（不卸载已加载的拆字词典）。
+func (e *Engine) SetVModeEnabled(enabled bool) {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	e.cfg.DisableVMode = !enabled
+	e.mu.Unlock()
+}
+
 // AddWord 手动向词典添加词条（适用于种子词/测试/热词注入）。
 func (e *Engine) AddWord(word string, syls []string, score float64, src int) {
 	e.mu.Lock()
@@ -534,6 +700,15 @@ func (e *Engine) Convert(keys string) []Candidate {
 func (e *Engine) ConvertWithContext(keys, prevWord string) []Candidate {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
+	maxOut := e.cfg.MaxCandidates
+	if maxOut <= 0 {
+		maxOut = 20
+	}
+	if e.radical != nil && isVModeTrigger(keys, e.cfg) {
+		if vcands := e.radical.Query(keys, maxOut); len(vcands) > 0 {
+			return vcands
+		}
+	}
 	user := e.user
 	if e.cfg.DisablePersonalization {
 		user = nil
@@ -542,10 +717,6 @@ func (e *Engine) ConvertWithContext(keys, prevWord string) []Candidate {
 	if prev1 == "" {
 		out := convertInternal(keys, "", 0, e.dict, user, e.mlp, e.cfg)
 		return e.user.personalize(keys, "", out, e.cfg)
-	}
-	maxOut := e.cfg.MaxCandidates
-	if maxOut <= 0 {
-		maxOut = 20
 	}
 	// 单音节近音/错键词在上下文重排时需要更多候选才能找到真正的搭配；
 	// 仅对单音节输入把内部池扩到受控的 100 条，多音节仍用用户原上限。
@@ -1161,8 +1332,10 @@ func convertInternal(keys, prevWord string, contextLen int, dict *Dict, user *Us
 	normalized := normalizeKeys(keys)
 	wideContext := prevWord != "" && isSingleSyllableInput(normalized, cfg)
 	// 无前文的极短输入大多还处在逐键输入过程；短串的键盘纠错收益低而
-	// 枚举占比高。有前文时仍允许短串借助 bigram 找到“很好吃”这类搭配。
-	if !cfg.EnableTypoCorrection || (prevWord == "" && len(normalized) < 4) || !shouldTryTypoCorrectionWithContext(out, normalized, prevWord, dict) {
+	// 枚举占比高。有前文时仍允许短串借助 bigram 找到“很好吃”这类搭配；
+	// 首键误触 v 的 3 字母无候选输入（如 vhi→吃）由于不构成任何合法拼音或 v 模式拆字，允许直接回退纠错。
+	allowShortVTypo := len(out) == 0 && len(normalized) == 3 && normalized[0] == 'v'
+	if !cfg.EnableTypoCorrection || (prevWord == "" && len(normalized) < 4 && !allowShortVTypo) || !shouldTryTypoCorrectionWithContext(out, normalized, prevWord, dict) {
 		return out
 	}
 	corrections := keyboardCorrections(out, keys, prevWord, contextLen, dict, user, mlp, cfg, wideContext)

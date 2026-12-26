@@ -1,9 +1,12 @@
+#define _POSIX_C_SOURCE 200809L
 #include "imecore.h"
 
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 _Static_assert(sizeof(ime_config_t) == 12, "ime_config_t must keep its v1 three-int32 layout");
 
@@ -16,6 +19,14 @@ static void test_metadata_and_errors(void) {
     assert(defaults.max_candidates == 20);
     assert(defaults.enable_fuzzy == 1);
     assert(ime_engine_set_correction(IME_INVALID_HANDLE, 1, 0) == IME_ERR_INVALID_HANDLE);
+    assert(ime_engine_set_vmode(IME_INVALID_HANDLE, 1) == IME_ERR_INVALID_HANDLE);
+    assert(ime_engine_load_radical_dict(IME_INVALID_HANDLE, "x", NULL) == IME_ERR_INVALID_HANDLE);
+    assert(ime_engine_reload_custom_dict(IME_INVALID_HANDLE, NULL) == IME_ERR_INVALID_HANDLE);
+    char *str_out = NULL;
+    assert(ime_session_get_aux_hint(IME_INVALID_HANDLE, &str_out) == IME_ERR_INVALID_HANDLE);
+    assert(ime_session_get_aux_hint(1, NULL) == IME_ERR_INVALID_ARG);
+    assert(ime_session_candidate_reading(IME_INVALID_HANDLE, 0, &str_out) == IME_ERR_INVALID_HANDLE);
+    assert(ime_session_candidate_reading(1, 0, NULL) == IME_ERR_INVALID_ARG);
 
     /* Invalid handle and NULL argument checks */
     assert(ime_engine_free(IME_INVALID_HANDLE) == IME_ERR_INVALID_HANDLE);
@@ -225,6 +236,136 @@ static void test_prebuilt_dicts(void) {
         assert(list.count > 0 && strcmp(list.items[0].word, cases[i][1]) == 0);
         ime_free_candidates(&list);
     }
+
+    /* v-mode radical & stroke queries, tone readings, aux hints, and pure-Hanzi commit */
+    FILE *rf = fopen("dicts/imecore_radical.bin", "rb");
+    if (rf) {
+        fclose(rf);
+        int32_t rad_count = 0;
+        assert(ime_engine_load_radical_dict(eng, NULL, &rad_count) == IME_ERR_INVALID_ARG);
+        assert(ime_engine_load_radical_dict(eng, "dicts/imecore_radical.bin", &rad_count) == IME_OK);
+        assert(rad_count >= 40000);
+
+        ime_session_t vsess = ime_session_new(eng);
+        assert(vsess != IME_INVALID_HANDLE);
+        assert(ime_session_set_private(vsess, 1) == IME_OK);
+
+        /* 1) Component decomposition: vhuohuohuo -> 焱 (yàn), aux hint contains "拆字", commit is pure "焱" */
+        assert(ime_session_set_input(vsess, "vhuohuohuo") == IME_OK);
+        ime_session_state_t vst = {0};
+        assert(ime_session_get_state(vsess, &vst) == IME_OK);
+        assert(vst.candidate_count > 0 && strcmp(vst.candidates[0].word, "焱") == 0);
+        ime_free_session_state(&vst);
+
+        char *reading = NULL;
+        assert(ime_session_candidate_reading(vsess, 0, &reading) == IME_OK);
+        assert(reading != NULL && strcmp(reading, "yàn") == 0);
+        ime_free_string(reading);
+
+        char *hint = NULL;
+        assert(ime_session_get_aux_hint(vsess, &hint) == IME_OK);
+        assert(hint != NULL && strstr(hint, "拆字") != NULL);
+        ime_free_string(hint);
+
+        ime_select_result_t vsel = {0};
+        assert(ime_session_select_on_page(vsess, 0, &vsel) == IME_OK);
+        assert(vsel.handled == 1 && vsel.done == 1 && vsel.committed != NULL);
+        assert(strcmp(vsel.committed, "焱") == 0);
+        ime_free_select_result(&vsel);
+
+        /* 2) Stroke lookup: vszszh -> 凹 (āo), aux hint contains "笔画", commit is pure "凹" */
+        assert(ime_session_set_input(vsess, "vszszh") == IME_OK);
+        assert(ime_session_get_state(vsess, &vst) == IME_OK);
+        assert(vst.candidate_count > 0 && strcmp(vst.candidates[0].word, "凹") == 0);
+        ime_free_session_state(&vst);
+
+        reading = NULL;
+        assert(ime_session_candidate_reading(vsess, 0, &reading) == IME_OK);
+        assert(reading != NULL && strcmp(reading, "āo") == 0);
+        ime_free_string(reading);
+
+        hint = NULL;
+        assert(ime_session_get_aux_hint(vsess, &hint) == IME_OK);
+        assert(hint != NULL && strstr(hint, "笔画") != NULL);
+        ime_free_string(hint);
+
+        assert(ime_session_select_on_page(vsess, 0, &vsel) == IME_OK);
+        assert(vsel.handled == 1 && vsel.done == 1 && vsel.committed != NULL && strcmp(vsel.committed, "凹") == 0);
+        ime_free_select_result(&vsel);
+
+        /* 3) Normal Pinyin candidate reading is NULL, and disabling v-mode suppresses v-mode */
+        assert(ime_session_set_input(vsess, "nihao") == IME_OK);
+        reading = (char *)(uintptr_t)0x1;
+        assert(ime_session_candidate_reading(vsess, 0, &reading) == IME_OK);
+        assert(reading == NULL);
+
+        assert(ime_engine_set_vmode(eng, 0) == IME_OK);
+        assert(ime_session_set_input(vsess, "vhuohuohuo") == IME_OK);
+        assert(ime_session_candidate_reading(vsess, 0, &reading) == IME_OK && reading == NULL);
+        assert(ime_engine_set_vmode(eng, 1) == IME_OK);
+        assert(ime_session_free(vsess) == IME_OK);
+    }
+
+    /* Live custom.dict.yaml hot-reload add -> modify -> delete-all cycle */
+    char tmp_tpl[] = "/tmp/imecore_c_xdg_XXXXXX";
+    char *xdg_dir = mkdtemp(tmp_tpl);
+    assert(xdg_dir != NULL);
+    const char *prev_xdg = getenv("XDG_CONFIG_HOME");
+    char *saved_xdg = prev_xdg ? strdup(prev_xdg) : NULL;
+    assert(setenv("XDG_CONFIG_HOME", xdg_dir, 1) == 0);
+
+    char cfg_subdir[256];
+    char yaml_path[300];
+    snprintf(cfg_subdir, sizeof(cfg_subdir), "%s/imecore", xdg_dir);
+    snprintf(yaml_path, sizeof(yaml_path), "%s/custom.dict.yaml", cfg_subdir);
+    assert(mkdir(cfg_subdir, 0700) == 0);
+
+    /* Add custom entry */
+    FILE *yf = fopen(yaml_path, "wb");
+    assert(yf != NULL);
+    fputs("穹妹专测词\tqiong mei zhuan ce ci\t5000000\n", yf);
+    fclose(yf);
+
+    int32_t custom_cnt = 0;
+    assert(ime_engine_reload_custom_dict(eng, &custom_cnt) == IME_OK && custom_cnt == 1);
+    ime_candidate_list_t clist = {0};
+    assert(ime_engine_convert(eng, "qiongmeizhuanceci", NULL, &clist) == IME_OK);
+    assert(clist.count > 0 && strcmp(clist.items[0].word, "穹妹专测词") == 0);
+    ime_free_candidates(&clist);
+
+    /* Modify custom entry */
+    yf = fopen(yaml_path, "wb");
+    assert(yf != NULL);
+    fputs("穗音热载词\tsui yin re zai ci\t5000000\n", yf);
+    fclose(yf);
+    assert(ime_engine_reload_custom_dict(eng, &custom_cnt) == IME_OK && custom_cnt == 1);
+    assert(ime_engine_convert(eng, "qiongmeizhuanceci", NULL, &clist) == IME_OK);
+    for (size_t i = 0; i < clist.count; i++) {
+        assert(strcmp(clist.items[i].word, "穹妹专测词") != 0);
+    }
+    ime_free_candidates(&clist);
+    assert(ime_engine_convert(eng, "suiyinrezaici", NULL, &clist) == IME_OK);
+    assert(clist.count > 0 && strcmp(clist.items[0].word, "穗音热载词") == 0);
+    ime_free_candidates(&clist);
+
+    /* Delete all (remove file) */
+    assert(remove(yaml_path) == 0);
+    assert(ime_engine_reload_custom_dict(eng, &custom_cnt) == IME_OK && custom_cnt == 0);
+    assert(ime_engine_convert(eng, "suiyinrezaici", NULL, &clist) == IME_OK);
+    for (size_t i = 0; i < clist.count; i++) {
+        assert(strcmp(clist.items[i].word, "穗音热载词") != 0);
+    }
+    ime_free_candidates(&clist);
+
+    if (saved_xdg) {
+        setenv("XDG_CONFIG_HOME", saved_xdg, 1);
+        free(saved_xdg);
+    } else {
+        unsetenv("XDG_CONFIG_HOME");
+    }
+    rmdir(cfg_subdir);
+    rmdir(xdg_dir);
+
     assert(ime_engine_free(eng) == IME_OK);
 }
 

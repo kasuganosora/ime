@@ -16,10 +16,11 @@ The compiled binaries in this directory are committed to the repository (each st
 | `imecore_rerank.bin` | `IMCM` v1 | 183,212 B (`101 -> 168 -> 168 -> 1`) | Native Wide&Deep MLP reranker trained on zero-skew `Engine.ExtractAlignedSamples` features using frequency-monotonic pairwise `RankNet` (unbiased tail negative weighting, counterfactual common-vs-rare pairs, and monotonic wide skip-weight projection). |
 | `imecore_assoc.bin` | `IMCA` v2 | 7.13 MiB / 7.47 MB (`78,301` words, `857,475` bigrams, `53,296` trigrams / `90,736` edges) | Pre-indexed 4/8B-aligned zero-copy `mmap` next-word association table mined from open Chinese sentence corpora (Leipzig news, Wikipedia, and simplified web sentences) with offensive/fragment/press-conference noise cleaned, conversational 1-char function prefixes (`在/是/了/的`) rebalanced, and `rime-ice` + `supplement.dict.yaml` backoff (`--base-assoc`). |
 | `imecore_assoc_rank.bin` | `IMAR` v1 | 4,376 B (`16 -> 32 -> 16 -> 1`) | Compact association ranker trained via vectorized mini-batch Adam on open next-token labels. |
+| `imecore_radical.bin` | `IMCR` v1 | 6.03 MiB / 6.32 MB (`40,596` Hanzi, `5,870` components, `77,277` decompositions, `69,983` stroke entries) | Pre-indexed 64B-aligned zero-copy `mmap` radical decomposition, `GB13000.1` + `rime-stroke` `h/s/p/n/z` stroke-order, and tone-marked reading table for `v`-mode lookup (`vhuohuo -> 炎 (yán)`, `vszszh -> 凹 (āo)`). |
 
 ## Binary Format Specifications (Little-Endian)
 
-All loaders (`LoadNativeDict`, `LoadBigram`, `LoadAssocTable`) accept both the current `v2` zero-copy `mmap` formats and legacy `v1` files.
+All loaders (`LoadNativeDict`, `LoadBigram`, `LoadAssocTable`, `LoadRadicalDict`) accept zero-copy `mmap` images (`IMCD v2`, `IMCB v2`, `IMCA v2`, `IMCR v1`) as well as legacy `v1` dictionary/bigram/association files.
 
 ### `IMCD` v2 (`imecore_dict.bin`, backward-compatible with `v1`)
 - **Header (320 bytes)**:
@@ -44,6 +45,13 @@ All loaders (`LoadNativeDict`, `LoadBigram`, `LoadAssocTable`) accept both the c
 - **4B-Aligned Directories & CSR Offsets**: `wordFirstByteDir[257]uint32` (1-based `wordID` range per leading UTF-8 byte), `wordOffsets[wordCount+2]uint32`, `biOffsets[wordCount+2]uint32`, `triOffsets[triKeyCount+1]uint32`.
 - **Packed Successors & UTF-8 Words**: `biEntries` (`biCount * 6B`: `[nextID: uint32][score: uint16]`), `triEntries` (`triEdgeCount * 6B`), and strictly UTF-8 sorted `wordBlob` (`wordBlobLen` bytes).
 
+### `IMCR` v1 (`imecore_radical.bin`)
+- **Header (256 bytes)**:
+  - Fixed header (`64 bytes`): `magic="IMCR"`, `version=uint32(1)`, `flags=uint32(0)`, `headerSize=uint32(256)`, `fileSize=uint64`, `sylCount=uint32`, `compCount=uint32`, `charCount=uint32`, `decompCount=uint32`, `strokeEntryCount=uint32`, `sectionCount=uint32(12)`, `checksum64=uint64` (FNV-1a over `hdr[0:48] + hdr[64:256]`), `reserved=uint64(0)`.
+  - Section directory (`12 * 16 bytes`): `{ offset: uint64, length: uint32, count: uint32 }`, every non-empty section 64-byte aligned.
+- **64B-Aligned Sections (`0..11`, zero Go pointers)**:
+  `[0] SylTable` (sorted ASCII length-prefixed canonical syllables), `[1] CompTable` (`12 B` component records with up to 3 canonical syllable IDs, colloquial radical tag `0..32`, and stroke count), `[2] CharTable` (`16 B` target Hanzi records with `rawCost`, canonical `learnSylID`, `toneRef`, `strokeRef`, `in8105` & `strokeTarget` flags), `[3] ToneBlob` (deduplicated UTF-8 tone readings), `[4] StrokeBlob` (substring-deduplicated `h/s/p/n/z` bytes), `[5] StrokeIndex` (`8 B` lexicographically sorted stroke entries for O(log N) exact, prefix, and `?` wildcard lookup), `[6] DecompTable` (`8 B` component-tuple descriptors), `[7] CompIDStream` (`uint16[]`), `[8] ByOrdSylCSR` (`HashCSR`), `[9] ByBagSylCSR` (`HashCSR`), `[10] ByFirstSylCSR` (`[sylCount+1]uint32` + `uint32[]` postings for trailing-prefix and radical+stroke mixed lookup), and `[11] ByInitCSR` (`HashCSR` for 2–4 component-initial shorthand).
+
 ### `IMCM` v1 (`imecore_rerank.bin`) & `IMAR` v1 (`imecore_assoc_rank.bin`)
 - **`IMCM` Header (24 bytes)**: `magic="IMCM"`, `version=uint32(1)`, `inDim=uint32(101)`, `h1=uint32(168)`, `h2=uint32(168)`, `flags=uint32(1)` (`bit 0 = imcmFlagRichFeatures`), followed by IEEE-754 `float32` weights `w0[h1*inDim]`, `b0[h1]`, `w1[h2*h1]`, `b1[h2]`, `w2[h2+inDim]` (`183,212 B` total).
 - **`IMAR` Header (20 bytes)**: `magic="IMAR"`, `version=uint32(1)`, `inDim=uint32(16)`, `h1=uint32(32)`, `h2=uint32(16)`, followed by IEEE-754 `float32` weights (`4,376 B` total).
@@ -59,6 +67,7 @@ The binaries in `dicts/` are prebuilt; a normal checkout does not need the rebui
 - **CLI**:
   ```bash
   ./build/imecore-cli
+  ./build/imecore-cli vhuohuo vhuohuohuo vszszh
   ./build/imecore-cli -bench
   ```
 - **Go API**:
@@ -71,7 +80,7 @@ The binaries in `dicts/` are prebuilt; a normal checkout does not need the rebui
   prev2, prev1 := eng.ContextWords("今天天气很好") // segments host preceding text
   ```
 - **C ABI**:
-  `ime_engine_load_data_dir(eng, "dicts", &count)` maps the dictionary, optional `custom.dict.yaml` overlays, bigram table, reranker, and association table; `ime_engine_free(eng)` flushes user history and unmaps all mapped files.
+  `ime_engine_load_data_dir(eng, "dicts", &count)` maps the dictionary, optional `custom.dict.yaml` overlays, bigram table, reranker, association table, and `v`-mode radical/stroke table; `ime_engine_free(eng)` flushes user history and unmaps all mapped files.
 
 ## Rebuilding & Retraining From Scratch
 
@@ -141,13 +150,38 @@ python3 tools/dicts/train_rerank.py \
   --out dicts/imecore_rerank.bin \
   --epochs 24
 
-# 7. Update & verify SHA256SUMS
-(cd dicts && sha256sum imecore_assoc.bin imecore_assoc_rank.bin imecore_bigram.bin imecore_dict.bin imecore_rerank.bin supplement.dict.yaml > SHA256SUMS && sha256sum -c SHA256SUMS)
+# 7. Compile IMCR v1 radical decomposition, stroke-order & tone table (imecore_radical.bin)
+git clone --depth 1 https://github.com/mirtlecn/rime-radical-pinyin.git /tmp/rime-radical-pinyin
+git clone --depth 1 https://github.com/kfcd/chaizi.git /tmp/chaizi
+git clone --depth 1 https://github.com/yi-bai/ids.git /tmp/yi-bai-ids
+git clone --depth 1 https://github.com/YQ-YSY/stroke-seq_MB.git /tmp/stroke-seq_MB
+git clone --depth 1 https://github.com/rime/rime-stroke.git /tmp/rime-stroke
+git clone --depth 1 https://github.com/mozillazg/pinyin-data.git /tmp/pinyin-data
+python3 tools/dicts/build_radical.py \
+  --dict dicts/imecore_dict.bin \
+  --rime-ice /tmp/rime-ice/cn_dicts \
+  --radical-pinyin /tmp/rime-radical-pinyin \
+  --chaizi /tmp/chaizi \
+  --yibai-ids /tmp/yi-bai-ids \
+  --gb-strokes /tmp/stroke-seq_MB/单字码表/单字_笔顺码_20988个.txt \
+  --rime-stroke /tmp/rime-stroke/stroke.dict.yaml \
+  --pinyin-data /tmp/pinyin-data \
+  --out dicts/imecore_radical.bin
+
+# 8. Update & verify SHA256SUMS
+(cd dicts && sha256sum imecore_assoc.bin imecore_assoc_rank.bin imecore_bigram.bin imecore_dict.bin imecore_radical.bin imecore_rerank.bin supplement.dict.yaml > SHA256SUMS && sha256sum -c SHA256SUMS)
 ```
 
 ## License & Attribution
 
 - Upstream lexical corpus: [iDvel/rime-ice](https://github.com/iDvel/rime-ice) licensed under **GPL-3.0**.
 - Missing-word fills: [rime-frost](https://github.com/gaboolic/rime-frost) (**GPL-3.0**) and [rime-wanxiang](https://github.com/amzxyz/rime-wanxiang) (**CC-BY-4.0**).
-- Supplement (`dicts/supplement.dict.yaml`), build/training scripts (`tools/dicts/`, `cmd/dicts-compile`), and native zero-copy binary loaders (`core/nativedict.go`, `core/bigram.go`, `core/mlp.go`, `core/assocdict.go`) belong to this repository.
+- Radical decompositions, stroke orders, and tone readings (`dicts/imecore_radical.bin`):
+  - [mirtlecn/rime-radical-pinyin](https://github.com/mirtlecn/rime-radical-pinyin) (**GPL-3.0**)
+  - [kfcd/chaizi](https://github.com/kfcd/chaizi) (漢語拆字字典, **CC-BY-3.0**)
+  - [yi-bai/ids](https://github.com/yi-bai/ids) (**MIT**)
+  - [YQ-YSY/stroke-seq_MB](https://github.com/YQ-YSY/stroke-seq_MB) (`GB13000.1` stroke orders, **GPL-3.0+**)
+  - [rime/rime-stroke](https://github.com/rime/rime-stroke) (五筆畫, **LGPL-3.0**)
+  - [mozillazg/pinyin-data](https://github.com/mozillazg/pinyin-data) (**MIT**)
+- Supplement (`dicts/supplement.dict.yaml`), build/training scripts (`tools/dicts/`, `cmd/dicts-compile`), and native zero-copy binary loaders (`core/nativedict.go`, `core/bigram.go`, `core/mlp.go`, `core/assocdict.go`, `core/radicaldict.go`) belong to this repository.
 - Association sentence counts: Leipzig Corpora Collection `zho_news_2020_300K`, `zho_wikipedia_2018_300K`, and `zho-cn_web_2015_300K` (**CC-BY 4.0**).

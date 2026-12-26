@@ -9,7 +9,7 @@ set(IMECORE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../..")
 set(IMECORE_INCLUDE_DIR "${IMECORE_ROOT}/include")
 set(IMECORE_LIB_DIR "${IMECORE_ROOT}/build" CACHE PATH "Directory containing libimecore.so")
 set(IMECORE_INSTALL_LIBDIR "${CMAKE_INSTALL_FULL_LIBDIR}" CACHE PATH "Directory for the installed libimecore.so")
-set(IMECORE_VERSION "1.2.0" CACHE STRING "Sora version")
+set(IMECORE_VERSION "1.3.0" CACHE STRING "Sora version")
 
 find_library(IMECORE_LIBRARY NAMES imecore HINTS "${IMECORE_LIB_DIR}" REQUIRED)
 

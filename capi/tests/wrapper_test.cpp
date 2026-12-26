@@ -2,10 +2,13 @@
 
 #include <cassert>
 #include <cstdio>
+#include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <string>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -22,6 +25,7 @@ void test_cpp_raii_and_partial_session() {
     assert(cfg.enable_fuzzy);
     assert(cfg.enable_typo_correction);
     assert(!cfg.prefer_correction);
+    assert(cfg.enable_vmode);
     imecore::Engine eng(cfg);
 
     assert(imecore::Engine::abi_version() == IMECORE_ABI_VERSION);
@@ -141,6 +145,79 @@ void test_cpp_real_dicts_multithreaded() {
     for (auto &th : threads) {
         th.join();
     }
+
+    // v-mode radical & stroke queries via C++17 wrapper
+    if (file_exists("dicts/imecore_radical.bin")) {
+        assert(eng.load_radical_dict("dicts/imecore_radical.bin") >= 40000);
+        auto vsess = eng.new_session();
+        vsess.set_private(true);
+
+        vsess.set_input("vhuohuohuo");
+        auto vst = vsess.state();
+        assert(!vst.candidates.empty() && vst.candidates[0].word == "焱");
+        assert(vsess.candidate_reading(0) == "yàn");
+        assert(vsess.aux_hint().find("拆字") != std::string::npos);
+        auto commit1 = vsess.select_on_page(0);
+        assert(commit1.handled && commit1.done && commit1.committed == "焱");
+
+        vsess.set_input("vszszh");
+        vst = vsess.state();
+        assert(!vst.candidates.empty() && vst.candidates[0].word == "凹");
+        assert(vsess.candidate_reading(0) == "āo");
+        assert(vsess.aux_hint().find("笔画") != std::string::npos);
+        auto commit2 = vsess.select_on_page(0);
+        assert(commit2.handled && commit2.done && commit2.committed == "凹");
+
+        eng.set_vmode(false);
+        vsess.set_input("vhuohuohuo");
+        assert(vsess.candidate_reading(0).empty());
+        eng.set_vmode(true);
+    }
+
+    // Live custom.dict.yaml hot-reload add -> modify -> delete-all cycle via C++17 wrapper
+    const char *prev_xdg = std::getenv("XDG_CONFIG_HOME");
+    const std::string saved_xdg = prev_xdg != nullptr ? std::string(prev_xdg) : std::string();
+    const bool had_xdg = (prev_xdg != nullptr);
+
+    const auto tmp_xdg = std::filesystem::temp_directory_path() /
+                         ("imecore_cpp_xdg_" + std::to_string(::getpid()));
+    const auto cfg_dir = tmp_xdg / "imecore";
+    const auto yaml_file = cfg_dir / "custom.dict.yaml";
+    std::filesystem::create_directories(cfg_dir);
+    ::setenv("XDG_CONFIG_HOME", tmp_xdg.c_str(), 1);
+
+    {
+        std::ofstream out(yaml_file, std::ios::binary | std::ios::trunc);
+        out << "穹妹专测词\tqiong mei zhuan ce ci\t5000000\n";
+    }
+    assert(eng.reload_custom_dict() == 1);
+    auto c1 = eng.convert("qiongmeizhuanceci");
+    assert(!c1.empty() && c1[0].word == "穹妹专测词");
+
+    {
+        std::ofstream out(yaml_file, std::ios::binary | std::ios::trunc);
+        out << "穗音热载词\tsui yin re zai ci\t5000000\n";
+    }
+    assert(eng.reload_custom_dict() == 1);
+    for (const auto &cand : eng.convert("qiongmeizhuanceci")) {
+        assert(cand.word != "穹妹专测词");
+    }
+    auto c2 = eng.convert("suiyinrezaici");
+    assert(!c2.empty() && c2[0].word == "穗音热载词");
+
+    std::filesystem::remove(yaml_file);
+    assert(eng.reload_custom_dict() == 0);
+    for (const auto &cand : eng.convert("suiyinrezaici")) {
+        assert(cand.word != "穗音热载词");
+    }
+
+    if (had_xdg) {
+        ::setenv("XDG_CONFIG_HOME", saved_xdg.c_str(), 1);
+    } else {
+        ::unsetenv("XDG_CONFIG_HOME");
+    }
+    std::error_code ec;
+    std::filesystem::remove_all(tmp_xdg, ec);
 }
 
 } // namespace

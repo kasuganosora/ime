@@ -3,7 +3,7 @@ SHELL := /bin/bash
 BUILD_DIR ?= build
 INCLUDE_DIR := include
 CPP_WRAPPER_DIR := wrappers/cpp
-VERSION ?= 1.2.0
+VERSION ?= 1.3.0
 SONAME_MAJOR := 0
 GO_BUILDFLAGS ?=
 GO_EXTRA_LDFLAGS ?=
@@ -143,7 +143,7 @@ install:
 	ln -sf "libimecore.so.$(SONAME_MAJOR).$(VERSION)" "$(DESTDIR)$(LIBDIR)/libimecore.so.$(SONAME_MAJOR)"
 	ln -sf "libimecore.so.$(SONAME_MAJOR)" "$(DESTDIR)$(LIBDIR)/libimecore.so"
 	install -m 644 dicts/imecore_dict.bin dicts/imecore_bigram.bin dicts/imecore_rerank.bin \
-		dicts/imecore_assoc.bin dicts/imecore_assoc_rank.bin "$(DESTDIR)$(DATADIR)/imecore/"
+		dicts/imecore_assoc.bin dicts/imecore_assoc_rank.bin dicts/imecore_radical.bin "$(DESTDIR)$(DATADIR)/imecore/"
 	DESTDIR="$(DESTDIR)" cmake --install "$(BUILD_DIR)/fcitx5" --prefix "$(PREFIX)"
 	DESTDIR="$(DESTDIR)" cmake --install "$(BUILD_DIR)/ibus" --prefix "$(PREFIX)"
 	rm -f "$(DESTDIR)$(DATADIR)/fcitx5/inputmethod/imecore.conf"

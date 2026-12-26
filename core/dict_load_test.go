@@ -752,3 +752,186 @@ func TestMalformedIMCDv2Resilience(t *testing.T) {
 	_ = dCorrupt.PhraseSuffixes("人工", 10)
 	dCorrupt.backfillBigram(buildMinimalV1Bigram())
 }
+
+func TestReloadCustomDictHotSwapAndConcurrency(t *testing.T) {
+	xdgCfg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdgCfg)
+
+	dir := filepath.Join("..", "dicts")
+	useReal := true
+	if _, err := os.Stat(filepath.Join(dir, "imecore_dict.bin")); err != nil {
+		useReal = false
+		dir = t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "imecore_dict.bin"), buildMinimalIMCD(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	eng := NewEngine(DefaultConfig())
+	defer eng.Close()
+	if _, err := eng.LoadDataDir(dir); err != nil {
+		t.Fatalf("LoadDataDir(%q): %v", dir, err)
+	}
+	baseStats := eng.Stats()
+
+	customPath, err := CustomDictPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify coined test phrase is absent from the base dictionary before hot-reload.
+	for _, c := range eng.Convert("qiongmeizhuanceci") {
+		if c.Word == "穹妹专测词" {
+			t.Fatalf("unexpectedly found coined test word in base dict")
+		}
+	}
+
+	// 1. Live add custom entry via SaveCustomDictEntries + ReloadCustomDict (< 15ms even under -race).
+	if err := SaveCustomDictEntries(customPath, []CustomDictEntry{
+		{Word: "穹妹专测词", Pinyin: "qiong mei zhuan ce ci", Weight: CustomWeightTop},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Now()
+	n, err := eng.ReloadCustomDict()
+	reloadElapsed := time.Since(t0)
+	if err != nil || n != 1 {
+		t.Fatalf("ReloadCustomDict after add = (%d, %v), want (1, nil)", n, err)
+	}
+	if useReal && reloadElapsed > 15*time.Millisecond {
+		t.Fatalf("ReloadCustomDict took %v on IMCD v2, expected sub-millisecond zero-copy overlay swap", reloadElapsed)
+	}
+	cands := eng.Convert("qiongmeizhuanceci")
+	if len(cands) == 0 || cands[0].Word != "穹妹专测词" {
+		t.Fatalf("expected 穹妹专测词 at rank 1 after ReloadCustomDict, got %v", abbrevWords(cands, 4))
+	}
+	if abbrev := eng.Convert("qmzcc"); len(abbrev) == 0 || abbrev[0].Word != "穹妹专测词" {
+		t.Fatalf("expected abbreviation qmzcc -> 穹妹专测词 after ReloadCustomDict, got %v", abbrevWords(abbrev, 4))
+	}
+
+	// 2. Concurrent readers hammering Convert/Associate while ReloadCustomDict modifies & clears overlay.
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for g := 0; g < 6; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			queries := []string{"nihao", "qiongmeizhuanceci", "qmzcc", "suiyinrezaici"}
+			i := id
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					q := queries[i%len(queries)]
+					i++
+					res := eng.Convert(q)
+					if q == "nihao" && (len(res) == 0 || res[0].Word != "你好") {
+						t.Errorf("base dict regression during concurrent ReloadCustomDict: %v", res)
+						return
+					}
+					_ = eng.Associate("你好")
+				}
+			}
+		}(g)
+	}
+
+	// Modify overlay word list multiple times concurrently with readers.
+	for round := 0; round < 5; round++ {
+		if err := SaveCustomDictEntries(customPath, []CustomDictEntry{
+			{Word: "穗音热载词", Pinyin: "sui yin re zai ci", Weight: CustomWeightTop},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := eng.ReloadCustomDict(); err != nil || n != 1 {
+			t.Fatalf("concurrent ReloadCustomDict modify = (%d, %v)", n, err)
+		}
+	}
+	close(stop)
+	wg.Wait()
+
+	// Verify old custom word ("穹妹专测词") was removed and new custom word ("穗音热载词") is active!
+	for _, c := range eng.Convert("qiongmeizhuanceci") {
+		if c.Word == "穹妹专测词" {
+			t.Fatalf("deleted custom word 穹妹专测词 still present after modify reload")
+		}
+	}
+	if got := eng.Convert("suiyinrezaici"); len(got) == 0 || got[0].Word != "穗音热载词" {
+		t.Fatalf("expected modified custom word 穗音热载词 at rank 1, got %v", abbrevWords(got, 4))
+	}
+
+	// 3. Delete custom.dict.yaml completely -> ReloadCustomDict must clear overlay and restore exact base stats!
+	if err := os.Remove(customPath); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := eng.ReloadCustomDict(); err != nil || n != 0 {
+		t.Fatalf("ReloadCustomDict after file removal = (%d, %v), want (0, nil)", n, err)
+	}
+	for _, c := range eng.Convert("suiyinrezaici") {
+		if c.Word == "穗音热载词" {
+			t.Fatalf("custom word 穗音热载词 still present after removing custom.dict.yaml")
+		}
+	}
+	afterStats := eng.Stats()
+	if afterStats.DictEntries != baseStats.DictEntries || afterStats.MaxSyl != baseStats.MaxSyl || afterStats.HasSysDict != baseStats.HasSysDict {
+		t.Fatalf("Stats after clearing overlay = %+v, want base %+v", afterStats, baseStats)
+	}
+}
+
+func TestReloadCustomDictHashWordsAndComments(t *testing.T) {
+	xdgCfg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdgCfg)
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "imecore_dict.bin"), buildMinimalIMCD(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	eng := NewEngine(DefaultConfig())
+	defer eng.Close()
+	if _, err := eng.LoadDataDir(dir); err != nil {
+		t.Fatalf("LoadDataDir: %v", err)
+	}
+
+	customPath, err := CustomDictPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(customPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rawYAML := strings.Join([]string{
+		"# Sora custom dict comment",
+		"---",
+		"# Header comment\twith\ttab",
+		"name: custom",
+		"version: \"1.0\"",
+		"...",
+		"# Body comment line",
+		"#热搜\tre sou\t5000000 # trailing comment after weight",
+		"Issue #1\tyi xiu yi\t5000000 # word with space-hash",
+		"C#编程\txi bian cheng # two-column trailing comment\twith\ttab",
+	}, "\n") + "\n"
+	if err := os.WriteFile(customPath, []byte(rawYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	n, err := eng.ReloadCustomDict()
+	if err != nil || n != 3 {
+		t.Fatalf("ReloadCustomDict with '#' words = (%d, %v), want (3, nil)", n, err)
+	}
+
+	for _, tc := range []struct {
+		keys, want string
+	}{
+		{"resou", "#热搜"},
+		{"yixiuyi", "Issue #1"},
+		{"xibiancheng", "C#编程"},
+	} {
+		got := eng.Convert(tc.keys)
+		if len(got) == 0 || got[0].Word != tc.want {
+			t.Fatalf("Convert(%q) after '#' custom reload = %v, want top %q", tc.keys, abbrevWords(got, 4), tc.want)
+		}
+	}
+}
+
+

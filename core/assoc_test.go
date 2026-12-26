@@ -1,6 +1,9 @@
 package imecore
 
-import "testing"
+import (
+	"encoding/binary"
+	"testing"
+)
 
 func loadDictsEngine(t *testing.T) *Engine {
 	t.Helper()
@@ -184,3 +187,272 @@ func TestAssociationLearnsWithinAttestedCandidates(t *testing.T) {
 		t.Fatalf("unexpected personalized results: %v", assocWords(after, 5))
 	}
 }
+
+func TestAssociationCleanlinessAndConversationalFunctionWords(t *testing.T) {
+	eng := loadDictsEngine(t)
+	if !assocHasNone(eng.Associate("你好"), 20, "恶心", "傻逼") {
+		t.Errorf("Associate(你好) leaked offensive word: %v", assocWords(eng.Associate("你好"), 10))
+	}
+	if !assocHasNone(eng.Associate("明天"), 20, "会更", "就可", "不上") {
+		t.Errorf("Associate(明天) leaked broken fragment: %v", assocWords(eng.Associate("明天"), 10))
+	}
+	if !assocHasNone(eng.Associate("在"), 20, "疫情", "新冠") {
+		t.Errorf("Associate(在) leaked dated news token: %v", assocWords(eng.Associate("在"), 10))
+	}
+	for _, tc := range []struct {
+		prev    string
+		wantAny []string
+	}{
+		{"在", []string{"一起", "哪里", "家"}},
+		{"是", []string{"不是", "的", "什么"}},
+		{"了", []string{"吗", "吧", "一些"}},
+		{"的", []string{"时候", "话", "人"}},
+	} {
+		got := eng.Associate(tc.prev)
+		if !assocHasAny(got, 5, tc.wantAny...) {
+			t.Errorf("Associate(%q) top5=%v, want conversational continuation from %v", tc.prev, assocWords(got, 5), tc.wantAny)
+		}
+	}
+}
+
+func buildMinimalIMCAv2ForTest() []byte {
+	// Strictly UTF-8 sorted words: 1="今天" (e4 bb 8a e5 a4 a9), 2="天气" (e5 a4 a9 e6 b0 94), 3="很好" (e5 be 88 e5 a5 bd), 4="预报" (e9 a2 84 e6 8a a5)
+	words := []string{"今天", "天气", "很好", "预报"}
+	var wordBlob []byte
+	wordOffs := make([]uint32, len(words)+2)
+	var fbCounts [256]uint32
+	for i, w := range words {
+		wid := i + 1
+		wordOffs[wid] = uint32(len(wordBlob))
+		wordBlob = append(wordBlob, w...)
+		fbCounts[w[0]]++
+	}
+	wordOffs[len(words)+1] = uint32(len(wordBlob))
+
+	var fbDir [257]uint32
+	curID := uint32(1)
+	for b := 0; b < 256; b++ {
+		fbDir[b] = curID
+		curID += fbCounts[b]
+	}
+	fbDir[256] = curID
+
+	// Bigrams: 1("今天") -> [(2 "天气", 1800), (3 "很好", 900)], 2("天气") -> [(4 "预报", 2100)]
+	biOffs := []uint32{0, 0, 2, 3, 3, 3}
+	var biEnt []byte
+	for _, e := range [][2]uint32{{2, 1800}, {3, 900}, {4, 2100}} {
+		biEnt = binary.LittleEndian.AppendUint32(biEnt, e[0])
+		biEnt = binary.LittleEndian.AppendUint16(biEnt, uint16(e[1]))
+	}
+
+	// Trigrams: (1 "今天", 2 "天气") -> [(4 "预报", 2500), (3 "很好", 1900)]
+	triKeys := []uint64{(uint64(1) << 32) | uint64(2)}
+	triOffs := []uint32{0, 2}
+	var triEnt []byte
+	for _, e := range [][2]uint32{{4, 2500}, {3, 1900}} {
+		triEnt = binary.LittleEndian.AppendUint32(triEnt, e[0])
+		triEnt = binary.LittleEndian.AppendUint16(triEnt, uint16(e[1]))
+	}
+
+	var buf []byte
+	buf = append(buf, []byte(imcaMagic)...)
+	buf = binary.LittleEndian.AppendUint32(buf, imcaVersion2)
+	buf = binary.LittleEndian.AppendUint32(buf, uint32(len(words)))
+	buf = binary.LittleEndian.AppendUint32(buf, 3)
+	buf = binary.LittleEndian.AppendUint32(buf, 1)
+	buf = binary.LittleEndian.AppendUint32(buf, 2)
+	buf = binary.LittleEndian.AppendUint32(buf, uint32(len(wordBlob)))
+	buf = binary.LittleEndian.AppendUint32(buf, imcaFlagUTF8Sorted)
+	for _, k := range triKeys {
+		buf = binary.LittleEndian.AppendUint64(buf, k)
+	}
+	for _, d := range fbDir {
+		buf = binary.LittleEndian.AppendUint32(buf, d)
+	}
+	for _, o := range wordOffs {
+		buf = binary.LittleEndian.AppendUint32(buf, o)
+	}
+	for _, o := range biOffs {
+		buf = binary.LittleEndian.AppendUint32(buf, o)
+	}
+	for _, o := range triOffs {
+		buf = binary.LittleEndian.AppendUint32(buf, o)
+	}
+	buf = append(buf, biEnt...)
+	buf = append(buf, triEnt...)
+	buf = append(buf, wordBlob...)
+	return buf
+}
+
+func TestAssocTableV2ZeroAllocAndClose(t *testing.T) {
+	raw := buildMinimalIMCAv2ForTest()
+	tbl, err := ParseAssocTable(raw)
+	if err != nil {
+		t.Fatalf("ParseAssocTable(v2): %v", err)
+	}
+	if sc := tbl.BigramScore("今天", "天气"); sc != 1800 {
+		t.Fatalf("BigramScore(今天, 天气) = %d, want 1800", sc)
+	}
+	if sc := tbl.TrigramScore("今天", "天气", "预报"); sc != 2500 {
+		t.Fatalf("TrigramScore(今天, 天气, 预报) = %d, want 2500", sc)
+	}
+	bi := tbl.Bigrams("今天")
+	if len(bi) != 2 || bi[0].Word != "天气" || bi[1].Word != "很好" {
+		t.Fatalf("Bigrams(今天) = %+v", bi)
+	}
+	tri := tbl.Trigrams("今天", "天气")
+	if len(tri) != 2 || tri[0].Word != "预报" || tri[1].Word != "很好" {
+		t.Fatalf("Trigrams(今天, 天气) = %+v", tri)
+	}
+
+	allocs := testing.AllocsPerRun(50, func() {
+		_ = tbl.BigramScore("今天", "很好")
+		_ = tbl.BigramScore("今天", "不存在")
+		_ = tbl.TrigramScore("今天", "天气", "很好")
+		tbl.ForEachBigram("今天", func(w string, sc uint16) bool { return true })
+		tbl.ForEachTrigram("今天", "天气", func(w string, sc uint16) bool { return true })
+	})
+	if allocs != 0 {
+		t.Fatalf("IMCA v2 query allocs = %v, want 0", allocs)
+	}
+
+	if err := tbl.Close(); err != nil {
+		t.Fatalf("Close #1: %v", err)
+	}
+	if err := tbl.Close(); err != nil {
+		t.Fatalf("Close #2: %v", err)
+	}
+	// Heap-cloned Bigrams result before Close remains readable; post-Close lookups return 0/nil.
+	if bi[0].Word != "天气" {
+		t.Fatalf("Bigrams word mutated after Close: %q", bi[0].Word)
+	}
+	if tbl.BigramScore("今天", "天气") != 0 || tbl.Bigrams("今天") != nil {
+		t.Fatal("expected zero/nil results after AssocTable.Close()")
+	}
+}
+
+func TestAssocTableStagedV2FullParity(t *testing.T) {
+	v1Path := "../dicts/imecore_assoc.bin"
+	v2Path := "/tmp/perf-dicts/imecore_assoc.bin"
+	t1, err1 := LoadAssocTable(v1Path)
+	if err1 != nil {
+		t.Skipf("v1 assoc not available: %v", err1)
+	}
+	defer t1.Close()
+	t2, err2 := LoadAssocTable(v2Path)
+	if err2 != nil {
+		t.Skipf("staged v2 assoc not available: %v", err2)
+	}
+	defer t2.Close()
+
+	if t1.wordCount != t2.wordCount || t1.biCount != t2.biCount || t1.triKeyCount != t2.triKeyCount {
+		t.Fatalf("counts mismatch: v1=(%d,%d,%d) v2=(%d,%d,%d)",
+			t1.wordCount, t1.biCount, t1.triKeyCount, t2.wordCount, t2.biCount, t2.triKeyCount)
+	}
+	for id := 1; id <= t2.wordCount; id += 53 {
+		w1, ok1 := t1.wordByIDView(id)
+		w2, ok2 := t2.wordByIDView(id)
+		if !ok1 || !ok2 || w1 != w2 {
+			t.Fatalf("word[%d] mismatch: v1=%q v2=%q", id, w1, w2)
+		}
+		b1 := t1.Bigrams(w1)
+		b2 := t2.Bigrams(w1)
+		if len(b1) != len(b2) {
+			t.Fatalf("Bigrams(%q) len mismatch: %d vs %d", w1, len(b1), len(b2))
+		}
+		for i := range b1 {
+			if b1[i] != b2[i] {
+				t.Fatalf("Bigrams(%q)[%d] mismatch: %+v vs %+v", w1, i, b1[i], b2[i])
+			}
+			if got := t2.BigramScore(w1, b1[i].Word); got != b1[i].Score {
+				t.Fatalf("BigramScore(%q, %q) = %d, want %d", w1, b1[i].Word, got, b1[i].Score)
+			}
+		}
+	}
+	checkedTri := 0
+	for k := 0; k < t2.triKeyCount; k += 197 {
+		key64 := binary.LittleEndian.Uint64(t2.v2TriKeys[k*8:])
+		w1, ok1 := t2.wordByIDView(int(key64 >> 32))
+		w2, ok2 := t2.wordByIDView(int(uint32(key64)))
+		if !ok1 || !ok2 {
+			t.Fatalf("invalid trigram key[%d]=(%d,%d)", k, key64>>32, uint32(key64))
+		}
+		tr1 := t1.Trigrams(w1, w2)
+		tr2 := t2.Trigrams(w1, w2)
+		if len(tr1) != len(tr2) || len(tr2) == 0 {
+			t.Fatalf("Trigrams(%q, %q) len mismatch: v1=%d v2=%d", w1, w2, len(tr1), len(tr2))
+		}
+		for i := range tr1 {
+			if tr1[i] != tr2[i] {
+				t.Fatalf("Trigrams(%q, %q)[%d] mismatch: %+v vs %+v", w1, w2, i, tr1[i], tr2[i])
+			}
+			s1 := t1.TrigramScore(w1, w2, tr1[i].Word)
+			s2 := t2.TrigramScore(w1, w2, tr2[i].Word)
+			if s1 != s2 || s2 != tr2[i].Score {
+				t.Fatalf("TrigramScore(%q, %q, %q) = (v1=%d, v2=%d), want %d", w1, w2, tr1[i].Word, s1, s2, tr2[i].Score)
+			}
+		}
+		checkedTri++
+	}
+	if checkedTri == 0 {
+		t.Fatal("expected non-empty trigram table in staged IMCA v2")
+	}
+}
+
+func TestAssocTableMalformedHugeCountsNoOOM(t *testing.T) {
+	// Exact 38-byte IMCA v1 reproducer with untrusted triCount = 50_000_000 / 0x7FFFFFFF:
+	// Header(24B) + 1 word (2B: len=1, 'a') + biOffsets (3*4B = 12B) = 38B.
+	make38B := func(wcnt, bicnt, tricnt uint32) []byte {
+		var b []byte
+		b = append(b, []byte(imcaMagic)...)
+		b = binary.LittleEndian.AppendUint32(b, imcaVersion1)
+		b = binary.LittleEndian.AppendUint32(b, wcnt)
+		b = binary.LittleEndian.AppendUint32(b, bicnt)
+		b = binary.LittleEndian.AppendUint32(b, tricnt)
+		b = binary.LittleEndian.AppendUint32(b, 0)
+		b = append(b, 1, 'a')
+		for i := 0; i < 3; i++ {
+			b = binary.LittleEndian.AppendUint32(b, 0)
+		}
+		return b
+	}
+
+	malformed := [][]byte{
+		nil,
+		{},
+		[]byte("IM"),
+		[]byte("IMCA"),
+		make38B(1, 0, 50_000_000),
+		make38B(1, 0, 0x7FFFFFFF),
+		make38B(0x7FFFFFFF, 0, 0),
+		make38B(1, 0x7FFFFFFF, 0),
+	}
+	// Also test huge counts in a 32-byte IMCA v2 header
+	var v2Bad []byte
+	v2Bad = append(v2Bad, []byte(imcaMagic)...)
+	v2Bad = binary.LittleEndian.AppendUint32(v2Bad, imcaVersion2)
+	v2Bad = binary.LittleEndian.AppendUint32(v2Bad, 1_000_000)
+	v2Bad = binary.LittleEndian.AppendUint32(v2Bad, 0x7FFFFFFF)
+	v2Bad = binary.LittleEndian.AppendUint32(v2Bad, 0x7FFFFFFF)
+	v2Bad = binary.LittleEndian.AppendUint32(v2Bad, 0x7FFFFFFF)
+	v2Bad = binary.LittleEndian.AppendUint32(v2Bad, 100)
+	v2Bad = binary.LittleEndian.AppendUint32(v2Bad, imcaFlagUTF8Sorted)
+	malformed = append(malformed, v2Bad)
+
+	for i, buf := range malformed {
+		if _, err := ParseAssocTable(buf); err == nil {
+			t.Fatalf("case %d: expected error on malformed IMCA input (len=%d)", i, len(buf))
+		}
+	}
+
+	hugeTri := make38B(1, 0, 0x7FFFFFFF)
+	if allocs := testing.AllocsPerRun(20, func() {
+		_, _ = ParseAssocTable(hugeTri)
+	}); allocs > 5 {
+		t.Fatalf("huge triCount error path allocated %v objects, want <= 5 (no pre-alloc)", allocs)
+	}
+}
+
+
+
+

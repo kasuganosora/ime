@@ -1,8 +1,11 @@
 package imecore
 
 import (
+	"cmp"
+	"encoding/binary"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -16,7 +19,97 @@ func loadBigramForTest(t *testing.T) *Bigram {
 	if err != nil {
 		t.Fatalf("LoadBigram(%s) failed: %v", path, err)
 	}
+	t.Cleanup(func() { _ = b.Close() })
 	return b
+}
+
+func buildTestIMCBv2(words []string, edges [][3]int) []byte {
+	maxID := len(words)
+	adj := make([][][2]int, maxID+1)
+	minCost := 400
+	for _, e := range edges {
+		adj[e[0]] = append(adj[e[0]], [2]int{e[1], e[2]})
+		if e[2] < minCost {
+			minCost = e[2]
+		}
+	}
+	offsets := make([]uint32, maxID+2)
+	var flatEntries []byte
+	cur := uint32(0)
+	for pid := 0; pid <= maxID; pid++ {
+		offsets[pid] = cur
+		row := adj[pid]
+		slices.SortFunc(row, func(a, b [2]int) int { return cmp.Compare(a[0], b[0]) })
+		for _, item := range row {
+			flatEntries = binary.LittleEndian.AppendUint32(flatEntries, uint32(item[0]))
+			flatEntries = binary.LittleEndian.AppendUint16(flatEntries, uint16(int16(item[1])))
+			cur++
+		}
+	}
+	offsets[maxID+1] = cur
+
+	idWordOffs := make([]uint32, maxID+2)
+	var wordBlob []byte
+	type hItem struct {
+		lo uint32
+		id uint32
+	}
+	buckets := make([][]hItem, 65536)
+	for i, w := range words {
+		id := i + 1
+		idWordOffs[id] = uint32(len(wordBlob))
+		if w != "" {
+			wordBlob = append(wordBlob, w...)
+			h := fnv64aStr(w)
+			buckets[h>>48] = append(buckets[h>>48], hItem{lo: uint32(h), id: uint32(id)})
+		}
+	}
+	idWordOffs[maxID+1] = uint32(len(wordBlob))
+
+	hashDir := make([]uint32, imcbHashDirLen)
+	var hashEntries []byte
+	hCur := uint32(0)
+	for b := 0; b < 65536; b++ {
+		hashDir[b] = hCur
+		row := buckets[b]
+		slices.SortFunc(row, func(a, z hItem) int {
+			if a.lo != z.lo {
+				return cmp.Compare(a.lo, z.lo)
+			}
+			return cmp.Compare(a.id, z.id)
+		})
+		for _, it := range row {
+			hashEntries = binary.LittleEndian.AppendUint32(hashEntries, it.lo)
+			hashEntries = binary.LittleEndian.AppendUint32(hashEntries, it.id)
+			hCur++
+		}
+	}
+	hashDir[65536] = hCur
+
+	var out []byte
+	out = append(out, []byte(imcbMagic)...)
+	out = binary.LittleEndian.AppendUint32(out, imcbVersion2)
+	out = binary.LittleEndian.AppendUint32(out, uint32(maxID))
+	out = binary.LittleEndian.AppendUint32(out, cur)
+	out = binary.LittleEndian.AppendUint16(out, 400)
+	out = binary.LittleEndian.AppendUint16(out, uint16(int16(minCost)))
+	out = binary.LittleEndian.AppendUint32(out, uint32(len(wordBlob)))
+	for _, off := range offsets {
+		out = binary.LittleEndian.AppendUint32(out, off)
+	}
+	out = append(out, flatEntries...)
+	if pad := (4 - (len(flatEntries) % 4)) % 4; pad > 0 {
+		out = append(out, make([]byte, pad)...)
+	}
+	for _, off := range idWordOffs {
+		out = binary.LittleEndian.AppendUint32(out, off)
+	}
+	for _, d := range hashDir {
+		out = binary.LittleEndian.AppendUint32(out, d)
+	}
+	out = append(out, hashEntries...)
+	out = append(out, wordBlob...)
+	return out
 }
 
 func TestBigramLoad(t *testing.T) {
@@ -43,8 +136,90 @@ func TestBigramCostByIDMiss(t *testing.T) {
 
 func TestBigramCostString(t *testing.T) {
 	b := loadBigramForTest(t)
-	if got := b.BigramCost("你好", "吗"); got != DefaultBigramCost {
-		t.Errorf("BigramCost unmapped = %v, want %v", got, DefaultBigramCost)
+	if !b.HasStaticVocab() {
+		if got := b.BigramCost("你好", "吗"); got != DefaultBigramCost {
+			t.Errorf("BigramCost unmapped = %v, want %v", got, DefaultBigramCost)
+		}
+	}
+	if got := b.BigramCost("__nonexistent_word__", "吗"); got != DefaultBigramCost {
+		t.Errorf("BigramCost unknown word = %v, want %v", got, DefaultBigramCost)
+	}
+}
+
+func TestBigramV2ZeroCopyVocabForEachRightAndClose(t *testing.T) {
+	words := []string{"今天", "天气", "很好", "深圳市"}
+	edges := [][3]int{
+		{1, 2, -120},
+		{1, 3, 45},
+		{2, 3, -80},
+	}
+	raw := buildTestIMCBv2(words, edges)
+	dir := t.TempDir()
+	p := filepath.Join(dir, "v2.bin")
+	if err := os.WriteFile(p, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b, err := LoadBigram(p)
+	if err != nil {
+		t.Fatalf("LoadBigram(v2): %v", err)
+	}
+	if !b.HasStaticVocab() {
+		t.Fatal("expected HasStaticVocab() == true for IMCB v2")
+	}
+	for i, w := range words {
+		wantID := i + 1
+		if id, ok := b.WordID(w); !ok || id != wantID {
+			t.Fatalf("WordID(%q) = (%d, %v), want (%d, true)", w, id, ok, wantID)
+		}
+		if gotW, ok := b.WordByID(wantID); !ok || gotW != w {
+			t.Fatalf("WordByID(%d) = (%q, %v), want (%q, true)", wantID, gotW, ok, w)
+		}
+		// Redundant SetWordID matching static vocab must remain a zero-map no-op.
+		b.SetWordID(w, wantID)
+	}
+	if b.dynWordID != nil || b.dynIDWord != nil {
+		t.Fatal("expected dynWordID and dynIDWord to stay nil when SetWordID matches static IMCB v2 vocab")
+	}
+	if got := b.BigramCost("今天", "天气"); got != -120 {
+		t.Fatalf("BigramCost(今天, 天气) = %v, want -120", got)
+	}
+
+	var seenIDs []int
+	var seenCosts []float64
+	b.ForEachRight(1, func(curID int, cost float64) bool {
+		seenIDs = append(seenIDs, curID)
+		seenCosts = append(seenCosts, cost)
+		return true
+	})
+	if !slices.Equal(seenIDs, []int{2, 3}) || !slices.Equal(seenCosts, []float64{-120, 45}) {
+		t.Fatalf("ForEachRight(1) = (%v, %v), want ([2 3], [-120 45])", seenIDs, seenCosts)
+	}
+
+	allocs := testing.AllocsPerRun(50, func() {
+		_, _ = b.WordID("深圳市")
+		_, _ = b.WordByID(2)
+		_ = b.BigramCost("今天", "天气")
+		b.ForEachRight(1, func(curID int, cost float64) bool { return true })
+	})
+	if allocs != 0 {
+		t.Fatalf("IMCB v2 query allocs = %v, want 0", allocs)
+	}
+
+	// Idempotent Close() + post-close safety
+	if err := b.Close(); err != nil {
+		t.Fatalf("Close #1: %v", err)
+	}
+	if err := b.Close(); err != nil {
+		t.Fatalf("Close #2: %v", err)
+	}
+	if _, ok := b.WordID("今天"); ok {
+		t.Fatal("expected WordID miss after Close()")
+	}
+	if _, ok := b.WordByID(1); ok {
+		t.Fatal("expected WordByID miss after Close()")
+	}
+	if _, ok := b.FindBigramByID(1, 2); ok {
+		t.Fatal("expected FindBigramByID miss after Close()")
 	}
 }
 
@@ -69,4 +244,63 @@ func TestBigramLoadBadFile(t *testing.T) {
 	if _, ok := nilB.FindBigramByID(1, 2); ok {
 		t.Errorf("nil FindBigramByID: expected miss")
 	}
+	if err := nilB.Close(); err != nil {
+		t.Errorf("nil Close() = %v, want nil", err)
+	}
 }
+
+func TestBigramStagedV2FullParityAndZeroAlloc(t *testing.T) {
+	v1Path := filepath.Join("..", "dicts", "imecore_bigram.bin")
+	v2Path := "/tmp/perf-dicts/imecore_bigram.bin"
+	if _, err := os.Stat(v1Path); err != nil {
+		t.Skip("v1 bigram not present")
+	}
+	if _, err := os.Stat(v2Path); err != nil {
+		t.Skip("staged v2 bigram not present")
+	}
+	b1, err := LoadBigram(v1Path)
+	if err != nil {
+		t.Fatalf("LoadBigram(v1): %v", err)
+	}
+	defer b1.Close()
+
+	b2, err := LoadBigram(v2Path)
+	if err != nil {
+		t.Fatalf("LoadBigram(v2): %v", err)
+	}
+	defer b2.Close()
+
+	if !b2.HasStaticVocab() {
+		t.Fatal("staged IMCB v2 must have HasStaticVocab() == true")
+	}
+	if b1.IDCount() != b2.IDCount() || b1.EntryCount != b2.EntryCount {
+		t.Fatalf("header count mismatch: v1=(%d,%d) v2=(%d,%d)", b1.IDCount(), b1.EntryCount, b2.IDCount(), b2.EntryCount)
+	}
+	for id := 1; id <= b2.IDCount(); id += 97 {
+		w, ok := b2.WordByID(id)
+		if !ok || w == "" {
+			t.Fatalf("WordByID(%d) failed on IMCB v2", id)
+		}
+		gotID, ok2 := b2.WordID(w)
+		if !ok2 || gotID != id {
+			t.Fatalf("WordID(%q) = (%d, %v), want (%d, true)", w, gotID, ok2, id)
+		}
+		var r1, r2 []int
+		r1 = b1.RightValues(id)
+		b2.ForEachRight(id, func(curID int, cost float64) bool {
+			r2 = append(r2, curID)
+			c1, ok1 := b1.FindBigramByID(id, curID)
+			if !ok1 || c1 != cost {
+				t.Fatalf("edge (%d -> %d) cost mismatch: v1=(%v,%v) v2=%v", id, curID, c1, ok1, cost)
+			}
+			return true
+		})
+		if !slices.Equal(r1, r2) {
+			t.Fatalf("RightValues(%d) mismatch: len(v1)=%d len(v2)=%d", id, len(r1), len(r2))
+		}
+	}
+	if b2.dynWordID != nil || b2.dynIDWord != nil {
+		t.Fatal("expected zero Go maps allocated on IMCB v2")
+	}
+}
+

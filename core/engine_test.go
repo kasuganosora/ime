@@ -1,8 +1,12 @@
 package imecore
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func testDict() *Dict {
@@ -294,5 +298,198 @@ func TestDictBackfillBigramIDPropagatesToPrefixIndex(t *testing.T) {
 	}
 	if !foundCont {
 		t.Fatal("bySylPrefix missing 中国")
+	}
+}
+
+func TestEngineCloseIdempotentAndConcurrentSafe(t *testing.T) {
+	var nilEng *Engine
+	if err := nilEng.Close(); err != nil {
+		t.Fatalf("nil Engine.Close() = %v, want nil", err)
+	}
+
+	tmp := t.TempDir()
+	dictPath := filepath.Join(tmp, "imecore_dict.bin")
+	if err := os.WriteFile(dictPath, buildMinimalIMCD(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	yamlOverlay := "今天天气\tjin tian tian qi\t250000\n"
+	if err := os.WriteFile(filepath.Join(tmp, "custom.dict.yaml"), []byte(yamlOverlay), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	eng := NewEngine(DefaultConfig())
+	if _, err := eng.LoadDataDir(tmp); err != nil {
+		t.Fatalf("initial LoadDataDir: %v", err)
+	}
+	// Reloading LoadDataDir on the same Engine must cleanly replace previous state.
+	if _, err := eng.LoadDataDir(tmp); err != nil {
+		t.Fatalf("reload LoadDataDir: %v", err)
+	}
+
+	userPath := filepath.Join(tmp, "user.dict")
+	if err := eng.UserDict().OpenUserDict(userPath, 30*time.Second); err != nil {
+		t.Fatalf("OpenUserDict: %v", err)
+	}
+	eng.LearnPinyin("你好", "ni hao")
+
+	savedCands := eng.Convert("nihao")
+	if len(savedCands) == 0 || savedCands[0].Word != "你好" {
+		t.Fatalf("Convert(nihao) before Close = %+v, want 你好", savedCands)
+	}
+	sess := eng.NewSession()
+	sess.SetInput("nihao")
+	savedState := sess.State()
+	if len(savedState.Candidates) == 0 || savedState.Candidates[0].Word != "你好" {
+		t.Fatalf("Session.State before Close = %+v", savedState)
+	}
+
+	var wg sync.WaitGroup
+	for g := 0; g < 6; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			localSess := eng.NewSession()
+			for i := 0; i < 40; i++ {
+				_ = eng.Convert("nihao")
+				_ = eng.ConvertWithContext("jintiantianqi", "今天")
+				_ = eng.Associate("今天")
+				localSess.SetInput("nihao")
+				_ = localSess.State()
+			}
+		}(g)
+	}
+	for g := 0; g < 2; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			time.Sleep(2 * time.Millisecond)
+			if err := eng.Close(); err != nil {
+				t.Errorf("concurrent Engine.Close() error: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+
+	// Idempotent post-close call.
+	if err := eng.Close(); err != nil {
+		t.Fatalf("second Engine.Close() = %v, want nil", err)
+	}
+
+	// Previously returned Candidate strings and Session snapshot must remain valid on the Go heap.
+	if savedCands[0].Word != "你好" || !strings.Contains(savedCands[0].Pinyin, "ni") {
+		t.Fatalf("savedCands corrupted after Close: %+v", savedCands[0])
+	}
+	afterSessState := sess.State()
+	if len(afterSessState.Candidates) == 0 || afterSessState.Candidates[0].Word != "你好" {
+		t.Fatalf("existing Session.State corrupted after Close: %+v", afterSessState)
+	}
+
+	// Queries after Close must degrade gracefully without panicking or touching unmapped memory.
+	if st := eng.Stats(); st.DictEntries != 0 || st.HasMLP {
+		t.Fatalf("Stats after Close = %+v, want empty", st)
+	}
+	_ = eng.Convert("nihao")
+	_ = eng.Associate("今天")
+	sess.SetInput("zhongguo")
+	_ = sess.State()
+
+	// UserDict lock must have been released and snapshot flushed so a new Engine can open it immediately.
+	eng2 := NewEngine(DefaultConfig())
+	defer func() { _ = eng2.Close() }()
+	if err := eng2.UserDict().OpenUserDict(userPath, 30*time.Second); err != nil {
+		t.Fatalf("re-opening user.dict after Close failed (lock leaked?): %v", err)
+	}
+	if eng2.Stats().UserWords < 1 {
+		t.Fatalf("flushed UserWords = %d, want >= 1", eng2.Stats().UserWords)
+	}
+
+	// Partial failure during LoadDataDir must roll back cleanly.
+	badDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(badDir, "imecore_dict.bin"), buildMinimalIMCD(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(badDir, "imecore_assoc.bin"), []byte("bad-magic"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	engBad := NewEngine(DefaultConfig())
+	defer func() { _ = engBad.Close() }()
+	if _, err := engBad.LoadDataDir(badDir); err == nil {
+		t.Fatal("LoadDataDir with corrupt assoc should fail")
+	}
+	if engBad.Stats().DictEntries != 0 {
+		t.Fatalf("failed LoadDataDir did not roll back partial dict: %+v", engBad.Stats())
+	}
+}
+
+func TestV2SpanLookupZeroAllocAndConvertAllocs(t *testing.T) {
+	eng := loadRealEngine(t)
+	d := eng.Dict()
+	if !d.hasV2 {
+		t.Skip("skipping v2 zero-alloc span check on v1 dictionary")
+	}
+
+	entryBuf := make([]Entry, 0, 64)
+	sylArena := make([]string, 0, 512)
+	q1 := []string{"ni"}
+	q2 := []string{"ni", "hao"}
+	qPref := []string{"ni", "h"}
+	qCont := []string{"ren", "gong"}
+
+	if a := testing.AllocsPerRun(100, func() {
+		entryBuf = d.appendExactLimit(entryBuf[:0], q1, 24)
+		if len(entryBuf) == 0 {
+			t.Fatal("empty 1-syl lookup")
+		}
+	}); a != 0 {
+		t.Fatalf("1-syl appendExactLimit allocs = %v, want 0", a)
+	}
+
+	if a := testing.AllocsPerRun(100, func() {
+		sylArena = sylArena[:0]
+		entryBuf = d.appendExactLimitInto(entryBuf[:0], q2, 24, &sylArena)
+		if len(entryBuf) == 0 {
+			t.Fatal("empty 2-syl lookup")
+		}
+	}); a != 0 {
+		t.Fatalf("2-syl appendExactLimitInto allocs = %v, want 0", a)
+	}
+
+	if a := testing.AllocsPerRun(100, func() {
+		sylArena = sylArena[:0]
+		entryBuf = d.appendOptsLimitInto(entryBuf[:0], qPref, true, true, true, 16, &sylArena)
+		if len(entryBuf) == 0 {
+			t.Fatal("empty partial lookup")
+		}
+	}); a != 0 {
+		t.Fatalf("partial appendOptsLimitInto allocs = %v, want 0", a)
+	}
+
+	if a := testing.AllocsPerRun(100, func() {
+		sylArena = sylArena[:0]
+		entryBuf = d.appendContInto(entryBuf[:0], qCont, &sylArena)
+		if len(entryBuf) == 0 {
+			t.Fatal("empty cont lookup")
+		}
+	}); a != 0 {
+		t.Fatalf("appendContInto allocs = %v, want 0", a)
+	}
+
+	for _, q := range []string{"tian", "nihao", "rengongzhineng", "jintiantianqihenhao"} {
+		a := testing.AllocsPerRun(50, func() {
+			cands := eng.Convert(q)
+			if len(cands) == 0 {
+				t.Fatalf("Convert(%q) returned empty", q)
+			}
+		})
+		t.Logf("Convert(%q) AllocsPerRun = %.1f", q, a)
+	}
+	for _, w := range []string{"今天", "在"} {
+		a := testing.AllocsPerRun(50, func() {
+			cands := eng.Associate(w)
+			if len(cands) == 0 {
+				t.Fatalf("Associate(%q) returned empty", w)
+			}
+		})
+		t.Logf("Associate(%q) AllocsPerRun = %.1f", w, a)
 	}
 }

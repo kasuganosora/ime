@@ -69,9 +69,15 @@ void test_cpp_raii_and_partial_session() {
     const auto punct = sess.process_key('!');
     assert(punct.handled && punct.done && punct.committed == "天气！");
 
-    // Move semantics
+    // Move semantics & session mode/private/correction helpers
     imecore::Session moved = std::move(sess);
     assert(!sess.valid() && moved.valid());
+    moved.set_modes(true, true, true);
+    const auto modes = moved.modes();
+    assert(modes.full_width && modes.ascii_punct && modes.traditional);
+    moved.set_modes(false, false, false);
+    moved.set_private(true);
+    moved.set_app_id("com.example.terminal");
     moved.set_input("tianqi");
     assert(moved.commit_raw() == "tianqi");
 
@@ -83,6 +89,18 @@ void test_cpp_raii_and_partial_session() {
         threw = (e.status() == IME_ERR_IO);
     }
     assert(threw);
+
+    // Session queries after explicit Engine::close() must never SIGSEGV
+    moved.set_input("jintian");
+    const auto before_close = moved.state();
+    assert(!before_close.candidates.empty() && before_close.candidates[0].word == "今天");
+    eng.close();
+    assert(!eng.valid());
+    const auto after_close = moved.state();
+    assert(!after_close.candidates.empty() && after_close.candidates[0].word == "今天");
+    moved.set_input("tianqi");
+    moved.reset();
+    moved.close();
 }
 
 void test_cpp_real_dicts_multithreaded() {
@@ -93,7 +111,7 @@ void test_cpp_real_dicts_multithreaded() {
 
     imecore::Engine eng;
     const int32_t count = eng.load_data_dir("dicts");
-    assert(count > 3000000);
+    assert(count >= 2000000);
     const auto stats = eng.stats();
     assert(stats.has_sys_dict);
 

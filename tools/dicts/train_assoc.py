@@ -37,80 +37,110 @@ def forward(x, w0, b0, w1, b1, w2, b2):
     return h2 @ w2 + b2
 
 
+def build_pairs(queries):
+    pos_list = []
+    neg_list = []
+    for feats, target in queries:
+        if target < 0 or target >= len(feats):
+            continue
+        pos = feats[target]
+        for j, neg in enumerate(feats):
+            if j != target:
+                pos_list.append(pos)
+                neg_list.append(neg)
+    return np.asarray(pos_list, dtype=np.float32), np.asarray(neg_list, dtype=np.float32)
+
+
+def eval_top1(queries, w0, b0, w1, b1, w2, b2) -> float:
+    if not queries:
+        return 0.0
+    hit = 0
+    for feats, target in queries:
+        scores = forward(feats, w0, b0, w1, b1, w2, b2)
+        if int(np.argmax(scores)) == target:
+            hit += 1
+    return hit / len(queries)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--data", default="/tmp/dicts_assoc_train.bin")
     ap.add_argument("--out", default="dicts/imecore_assoc_rank.bin")
     ap.add_argument("--epochs", type=int, default=18)
+    ap.add_argument("--batch-size", type=int, default=512)
     args = ap.parse_args()
 
     rng = np.random.default_rng(7)
     queries = load_training_data(pathlib.Path(args.data))
+    x_pos, x_neg = build_pairs(queries)
+    n_pairs = len(x_pos)
+
     w0 = rng.normal(0, 0.08, size=(H1, IN_DIM)).astype(np.float32)
     b0 = np.zeros(H1, dtype=np.float32)
     w1 = rng.normal(0, 0.08, size=(H2, H1)).astype(np.float32)
     b1 = np.zeros(H2, dtype=np.float32)
     w2 = rng.normal(0, 0.08, size=(H2,)).astype(np.float32)
     b2 = np.float32(0.0)
-    lr = 0.003
+    params = {"w0": w0, "b0": b0, "w1": w1, "b1": b1, "w2": w2}
+    m_st = {k: np.zeros_like(v) for k, v in params.items()}
+    v_st = {k: np.zeros_like(v) for k, v in params.items()}
+    step = 0
+    lr = 4e-3
     t0 = time.time()
     for epoch in range(args.epochs):
-        rng.shuffle(queries)
+        perm = rng.permutation(n_pairs)
         loss_sum = 0.0
-        n_pair = 0
-        hit = 0
-        for feats, target in queries:
-            scores = forward(feats, w0, b0, w1, b1, w2, b2)
-            if int(np.argmax(scores)) == target:
-                hit += 1
-            pos = feats[target]
-            for j, neg in enumerate(feats):
-                if j == target:
-                    continue
-                # Pairwise logistic ranking on (gold, negative).
-                xp = pos
-                xn = neg
-                h1p = np.maximum(xp @ w0.T + b0, 0.0)
-                h2p = np.maximum(h1p @ w1.T + b1, 0.0)
-                sp = float(h2p @ w2 + b2)
-                h1n = np.maximum(xn @ w0.T + b0, 0.0)
-                h2n = np.maximum(h1n @ w1.T + b1, 0.0)
-                sn = float(h2n @ w2 + b2)
-                diff = sp - sn
-                # d/ds sigmoid(-diff) ; maximize gold over negative
-                g = 1.0 / (1.0 + np.exp(np.clip(diff, -20, 20)))
-                loss_sum += float(np.log1p(np.exp(-np.clip(diff, -20, 20))))
-                n_pair += 1
+        for start in range(0, n_pairs, args.batch_size):
+            idx = perm[start : start + args.batch_size]
+            xp = x_pos[idx]
+            xn = x_neg[idx]
+            bsz = float(len(idx))
 
-                def backward(x, h1, h2, scale):
-                    nonlocal w0, b0, w1, b1, w2, b2
-                    dw2 = scale * h2
-                    db2 = scale
-                    dh2 = scale * w2
-                    dh2 *= (h2 > 0).astype(np.float32)
-                    dw1 = np.outer(dh2, h1)
-                    db1 = dh2
-                    dh1 = dh2 @ w1
-                    dh1 *= (h1 > 0).astype(np.float32)
-                    dw0 = np.outer(dh1, x)
-                    db0 = dh1
-                    w2 += lr * dw2
-                    b2 += lr * db2
-                    w1 += lr * dw1
-                    b1 += lr * db1
-                    w0 += lr * dw0
-                    b0 += lr * db0
-                    np.clip(w0, -2.0, 2.0, out=w0)
-                    np.clip(w1, -2.0, 2.0, out=w1)
-                    np.clip(w2, -2.0, 2.0, out=w2)
+            h1p = np.maximum(xp @ params["w0"].T + params["b0"], 0.0)
+            h2p = np.maximum(h1p @ params["w1"].T + params["b1"], 0.0)
+            sp = h2p @ params["w2"] + b2
 
-                backward(xp, h1p, h2p, g)
-                backward(xn, h1n, h2n, -g)
-        print(
-            f"epoch {epoch + 1}/{args.epochs} loss={loss_sum / max(n_pair, 1):.4f} "
-            f"top1={hit / max(len(queries), 1):.3f} ({time.time() - t0:.1f}s)"
-        )
-        lr *= 0.92
+            h1n = np.maximum(xn @ params["w0"].T + params["b0"], 0.0)
+            h2n = np.maximum(h1n @ params["w1"].T + params["b1"], 0.0)
+            sn = h2n @ params["w2"] + b2
+
+            diff = np.clip(sp - sn, -20.0, 20.0)
+            loss_sum += float(np.logaddexp(0.0, -diff).sum())
+            # Minimize log(1 + exp(-diff)) => dL/ddiff = -sigmoid(-diff)
+            neg_grad = -(1.0 / (1.0 + np.exp(diff))) / bsz  # [B]
+
+            grads = {}
+            grads["w2"] = neg_grad @ (h2p - h2n)
+            dh2p = np.outer(neg_grad, params["w2"]) * (h2p > 0.0)
+            dh2n = np.outer(-neg_grad, params["w2"]) * (h2n > 0.0)
+            grads["w1"] = dh2p.T @ h1p + dh2n.T @ h1n
+            grads["b1"] = dh2p.sum(axis=0) + dh2n.sum(axis=0)
+
+            dh1p = (dh2p @ params["w1"]) * (h1p > 0.0)
+            dh1n = (dh2n @ params["w1"]) * (h1n > 0.0)
+            grads["w0"] = dh1p.T @ xp + dh1n.T @ xn
+            grads["b0"] = dh1p.sum(axis=0) + dh1n.sum(axis=0)
+
+            step += 1
+            bc1 = 1.0 - 0.9 ** step
+            bc2 = 1.0 - 0.999 ** step
+            for k, p in params.items():
+                g = grads[k]
+                m_st[k] = 0.9 * m_st[k] + 0.1 * g
+                v_st[k] = 0.999 * v_st[k] + 0.001 * (g * g)
+                p -= lr * (m_st[k] / bc1) / (np.sqrt(v_st[k] / bc2) + 1e-8)
+                if k in ("w0", "w1", "w2"):
+                    np.clip(p, -2.0, 2.0, out=p)
+
+        if epoch == 0 or (epoch + 1) % 3 == 0 or epoch + 1 == args.epochs:
+            acc = eval_top1(queries, params["w0"], params["b0"], params["w1"], params["b1"], params["w2"], b2)
+            print(
+                f"epoch {epoch + 1}/{args.epochs} loss={loss_sum / max(n_pairs, 1):.4f} "
+                f"top1={acc:.3f} ({time.time() - t0:.1f}s)"
+            )
+        lr *= 0.95
+
+    w0, b0, w1, b1, w2 = params["w0"], params["b0"], params["w1"], params["b1"], params["w2"]
 
     out = pathlib.Path(args.out)
     with out.open("wb") as f:

@@ -4,22 +4,124 @@ package imecore
 
 import (
 	"cmp"
+	"errors"
 	"math"
 	"os"
+	"runtime"
+	"runtime/debug"
+	"runtime/metrics"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"unicode/utf8"
+	"unsafe"
 )
 
-const Version = "1.0.0"
+type resourceCloser interface {
+	Close() error
+}
+
+type staticVocabChecker interface {
+	HasStaticVocab() bool
+}
+
+type rightNeighborIter interface {
+	ForEachRight(prevID int, fn func(curID int, cost float64) bool)
+}
+
+func closeBigramResource(b *Bigram) error {
+	if b == nil {
+		return nil
+	}
+	if c, ok := any(b).(resourceCloser); ok {
+		return c.Close()
+	}
+	return nil
+}
+
+func closeDictResource(d *Dict) error {
+	if d == nil {
+		return nil
+	}
+	oldBg := d.bigram
+	var dictErr error
+	if c, ok := any(d).(resourceCloser); ok {
+		dictErr = c.Close()
+	}
+	return errors.Join(dictErr, closeBigramResource(oldBg))
+}
+
+func closeAssocResource(a *AssocTable) error {
+	if a == nil {
+		return nil
+	}
+	if c, ok := any(a).(resourceCloser); ok {
+		return c.Close()
+	}
+	return nil
+}
+
+func closeMLPResource(m *RerankMLP) error {
+	if m == nil {
+		return nil
+	}
+	if c, ok := any(m).(resourceCloser); ok {
+		return c.Close()
+	}
+	return nil
+}
+
+func readTotalHeapAllocs() uint64 {
+	samples := [1]metrics.Sample{{Name: "/gc/heap/allocs:bytes"}}
+	metrics.Read(samples[:])
+	if samples[0].Value.Kind() == metrics.KindUint64 {
+		return samples[0].Value.Uint64()
+	}
+	return 0
+}
+
+// cloneCandidatesToHeap 将最终返回的候选（<= maxOut）打包复制到单块 Go 堆字符串，
+// 确保候选既不引用池化临时缓冲，也不在 Engine.Close()/Munmap 后指向已卸载的 mmap 页。
+func cloneCandidatesToHeap(out []Candidate) []Candidate {
+	if len(out) == 0 {
+		return out
+	}
+	total := 0
+	for i := range out {
+		total += len(out[i].Word) + len(out[i].Pinyin)
+	}
+	if total == 0 {
+		return out
+	}
+	buf := make([]byte, 0, total)
+	for i := range out {
+		buf = append(buf, out[i].Word...)
+		buf = append(buf, out[i].Pinyin...)
+	}
+	slab := unsafe.String(unsafe.SliceData(buf), len(buf))
+	off := 0
+	for i := range out {
+		if n := len(out[i].Word); n > 0 {
+			out[i].Word = slab[off : off+n]
+			off += n
+		}
+		if n := len(out[i].Pinyin); n > 0 {
+			out[i].Pinyin = slab[off : off+n]
+			off += n
+		}
+	}
+	return out
+}
+
+var Version = "1.2.0"
 
 // Config 控制引擎运行参数。
 type Config struct {
 	DisableAbbreviations   bool
 	DisablePersonalization bool
-	EnableFuzzy            bool // 是否开启模糊音与固定音素纠错（默认 true）
-	EnableTypoCorrection   bool // 是否开启键盘错键纠错（默认 true，独立于模糊音）
+	EnableFuzzy            bool // 是否开启方言模糊音（z/zh、c/ch、s/sh、n/l、l/r、h/f、in/ing、en/eng、an/ang，默认 true）
+	EnableTypoCorrection   bool // 是否开启键盘错键纠错与固定音素拼写规则（gn/mg→ng、uen→un、iou→iu、uei→ui，默认 true，独立于模糊音）
 	PreferCorrection       bool // 是否允许有证据的整句纠错胜过有效的原样首选（默认 false）
 	EnableRerank           bool // 已加载 MLP 模型时是否启用层内重排（默认 true）
 	EnableAssoc            bool // 上屏后是否给出下一词联想（默认 true）
@@ -79,21 +181,27 @@ type Candidate struct {
 	// rankScore 是 MLP 改写 Score 之前的 Viterbi 路径分；纠正路径会把它减去
 	// 原串长度差的奖励和编辑代价，换成可与原样路径比较的分数。
 	rankScore         float64
+	rawCost           int
 	fromAbbrev        bool
+	abbrevFrags       uint8
 	correction        bool
 	correctionKind    correctionKind
 	correctionPenalty float64
 }
 
+// IsCorrected 报告该候选是否由键盘错键纠错路径生成。
+func (c Candidate) IsCorrected() bool {
+	return c.correction
+}
+
 // Engine 封装只读词典、bigram 与用户自学习词库，支持多会话并发安全访问。
 type Engine struct {
-	mu        sync.RWMutex
-	cfg       Config
-	dict      *Dict
-	user      *UserDict
-	mlp       *RerankMLP
-	assoc     *AssocTable
-	assocRank *AssocRanker
+	mu    sync.RWMutex
+	cfg   Config
+	dict  *Dict
+	user  *UserDict
+	mlp   *RerankMLP
+	assoc *AssocTable
 }
 
 // NewEngine 创建新的输入法核心引擎实例。
@@ -103,6 +211,36 @@ func NewEngine(cfg Config) *Engine {
 		dict: NewDict(),
 		user: NewUserDict(),
 	}
+}
+
+// Close 停止用户词库后台持久化协程并释放所有底层 mmap 词典/模型资源。可重复安全调用。
+func (e *Engine) Close() error {
+	if e == nil {
+		return nil
+	}
+	e.mu.RLock()
+	u := e.user
+	e.mu.RUnlock()
+	var userErr error
+	if u != nil {
+		userErr = u.Close()
+	}
+
+	e.mu.Lock()
+	oldDict := e.dict
+	oldAssoc := e.assoc
+	oldMLP := e.mlp
+	e.dict = NewDict()
+	e.assoc = nil
+	e.mlp = nil
+	e.mu.Unlock()
+
+	return errors.Join(
+		userErr,
+		closeDictResource(oldDict),
+		closeAssocResource(oldAssoc),
+		closeMLPResource(oldMLP),
+	)
 }
 
 func (e *Engine) Config() Config {
@@ -148,72 +286,160 @@ func (e *Engine) UserDict() *UserDict {
 	return e.user
 }
 
-// LoadBigram 加载 imecore_bigram.bin，并自动回填已加载词典中的 BigramID。
+// LoadBigram 加载 imecore_bigram.bin，并按需回填已加载词典中的 BigramID。
 func (e *Engine) LoadBigram(path string) error {
 	bg, err := LoadBigram(path)
 	if err != nil {
 		return err
 	}
+	hasStaticVocab := false
+	if sv, ok := any(bg).(staticVocabChecker); ok && sv.HasStaticVocab() {
+		hasStaticVocab = true
+	}
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	for _, list := range e.dict.byKey {
-		for _, ent := range list {
-			if ent.BigramID > 0 {
-				if _, ok := bg.WordID(ent.Word); !ok {
-					bg.SetWordID(ent.Word, ent.BigramID)
-				}
-			}
-		}
+	oldBg := e.dict.bigram
+	if !hasStaticVocab {
+		e.dict.backfillBigram(bg)
 	}
 	e.dict.SetBigram(bg)
+	e.mu.Unlock()
+	if oldBg != nil && oldBg != bg {
+		_ = closeBigramResource(oldBg)
+	}
 	return nil
 }
 
-// LoadNativeDict 加载 IMCD v1 词典，例如 dicts/imecore_dict.bin。
+// LoadNativeDict 加载 IMCD 词典，例如 dicts/imecore_dict.bin。
 func (e *Engine) LoadNativeDict(path string) (int, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return LoadNativeDict(path, e.dict, e.dict.bigram)
 }
 
-// LoadDataDir 从原生开源数据目录（如 dicts/）依次加载词典、bigram、重排模型，以及可选的联想表和联想排序模型。
+// LoadCustomDictYAML 叠加 Rime 兼容的 .dict.yaml 词表并完成索引刷新。
+func (e *Engine) LoadCustomDictYAML(path string) (int, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return LoadCustomDictYAML(path, e.dict)
+}
+
+// LoadDataDir 从原生开源数据目录（如 dicts/）依次加载词典、可选 custom.dict.yaml 热叠加、bigram、重排模型与联想表。
 func (e *Engine) LoadDataDir(dir string) (int, error) {
-	biPath := dir + string(os.PathSeparator) + "imecore_bigram.bin"
+	alloc0 := readTotalHeapAllocs()
+
+	// 若在已加载过的 Engine 上重新调用 LoadDataDir，先原子替换并卸载旧的词典/模型映射，避免重复加载泄漏 VMA。
+	e.mu.Lock()
+	wasLoaded := e.dict.Len() > 0 || e.dict.bigram != nil || e.assoc != nil || e.mlp != nil
+	var prevDict *Dict
+	var prevAssoc *AssocTable
+	var prevMLP *RerankMLP
+	if wasLoaded {
+		prevDict = e.dict
+		prevAssoc = e.assoc
+		prevMLP = e.mlp
+		e.dict = NewDict()
+		e.assoc = nil
+		e.mlp = nil
+	}
+	e.mu.Unlock()
+	if wasLoaded {
+		_ = closeDictResource(prevDict)
+		_ = closeAssocResource(prevAssoc)
+		_ = closeMLPResource(prevMLP)
+	}
+
+	rollbackPartial := func() {
+		e.mu.Lock()
+		d := e.dict
+		a := e.assoc
+		m := e.mlp
+		e.dict = NewDict()
+		e.assoc = nil
+		e.mlp = nil
+		e.mu.Unlock()
+		_ = closeDictResource(d)
+		_ = closeAssocResource(a)
+		_ = closeMLPResource(m)
+	}
+
+	sep := string(os.PathSeparator)
+	biPath := dir + sep + "imecore_bigram.bin"
 	if _, err := os.Stat(biPath); err == nil {
 		if err := e.LoadBigram(biPath); err != nil {
+			rollbackPartial()
 			return 0, err
 		}
 	}
-	dictPath := dir + string(os.PathSeparator) + "imecore_dict.bin"
-	n, err := e.LoadNativeDict(dictPath)
-	if err != nil {
-		return 0, err
+
+	var overlays []string
+	dirCustom := dir + sep + "custom.dict.yaml"
+	if _, err := os.Stat(dirCustom); err == nil {
+		overlays = append(overlays, dirCustom)
 	}
-	mlpPath := dir + string(os.PathSeparator) + "imecore_rerank.bin"
+	if cfgDir, err := os.UserConfigDir(); err == nil && cfgDir != "" {
+		userCustom := cfgDir + sep + "imecore" + sep + "custom.dict.yaml"
+		if userCustom != dirCustom {
+			if _, err := os.Stat(userCustom); err == nil {
+				overlays = append(overlays, userCustom)
+			}
+		}
+	}
+
+	dictPath := dir + sep + "imecore_dict.bin"
+	var n int
+	var err error
+	if len(overlays) == 0 {
+		n, err = e.LoadNativeDict(dictPath)
+		if err != nil {
+			rollbackPartial()
+			return 0, err
+		}
+	} else {
+		e.mu.Lock()
+		n, err = loadNativeDictOpts(dictPath, e.dict, e.dict.bigram, false)
+		if err == nil {
+			for _, ov := range overlays {
+				if added, ovErr := loadCustomDictYAMLOpts(ov, e.dict, false); ovErr == nil {
+					n += added
+				}
+			}
+			e.dict.Finalize()
+		}
+		e.mu.Unlock()
+		if err != nil {
+			rollbackPartial()
+			return 0, err
+		}
+	}
+
+	mlpPath := dir + sep + "imecore_rerank.bin"
 	if _, err := os.Stat(mlpPath); err == nil {
 		if err := e.LoadMLP(mlpPath); err != nil {
+			rollbackPartial()
 			return n, err
 		}
 	}
-	assocPath := dir + string(os.PathSeparator) + "imecore_assoc.bin"
+	assocPath := dir + sep + "imecore_assoc.bin"
 	if _, err := os.Stat(assocPath); err == nil {
 		table, loadErr := LoadAssocTable(assocPath)
 		if loadErr != nil {
+			rollbackPartial()
 			return n, loadErr
 		}
 		e.mu.Lock()
+		oldAssoc := e.assoc
 		e.assoc = table
 		e.mu.Unlock()
-	}
-	rankPath := dir + string(os.PathSeparator) + "imecore_assoc_rank.bin"
-	if _, err := os.Stat(rankPath); err == nil {
-		ranker, loadErr := LoadAssocRanker(rankPath)
-		if loadErr != nil {
-			return n, loadErr
+		if oldAssoc != nil && oldAssoc != table {
+			_ = closeAssocResource(oldAssoc)
 		}
-		e.mu.Lock()
-		e.assocRank = ranker
-		e.mu.Unlock()
+	}
+
+	// 仅在加载过程产生了超过 8 MiB 的瞬态堆分配（如 IMCD v1 回退或大体积 custom.dict.yaml）时主动回收 OS 页，
+	// 保持零拷贝 IMCD v2 mmap 路径 < 1ms 启动。
+	if alloc1 := readTotalHeapAllocs(); alloc1 > alloc0 && alloc1-alloc0 > 8<<20 {
+		runtime.GC()
+		debug.FreeOSMemory()
 	}
 	return n, nil
 }
@@ -238,20 +464,32 @@ func (e *Engine) SaveUserDict(path string) error {
 func (e *Engine) LoadMLP(path string) error {
 	m, err := LoadMLP(path)
 	e.mu.Lock()
-	defer e.mu.Unlock()
+	oldMLP := e.mlp
 	if err != nil {
 		e.mlp = nil
+		e.mu.Unlock()
+		if oldMLP != nil {
+			_ = closeMLPResource(oldMLP)
+		}
 		return err
 	}
 	e.mlp = m
+	e.mu.Unlock()
+	if oldMLP != nil && oldMLP != m {
+		_ = closeMLPResource(oldMLP)
+	}
 	return nil
 }
 
 // UnloadMLP 卸载当前 MLP 模型（之后转换自动退回基线 Viterbi 排序）。
 func (e *Engine) UnloadMLP() {
 	e.mu.Lock()
+	oldMLP := e.mlp
 	e.mlp = nil
 	e.mu.Unlock()
+	if oldMLP != nil {
+		_ = closeMLPResource(oldMLP)
+	}
 }
 
 // SetRerankEnabled 切换 MLP 重排开关（不卸载已加载的模型权重）。
@@ -313,12 +551,13 @@ func (e *Engine) ConvertWithContext(keys, prevWord string) []Candidate {
 	// 仅对单音节输入把内部池扩到受控的 100 条，多音节仍用用户原上限。
 	// 最终结果一律截回 MaxCandidates，不再把未截断的上百条候选暴露出去。
 	poolCfg := e.cfg
-	if isSingleSyllableInput(normalizeKeys(keys), e.cfg) {
+	normKeys := normalizeKeys(keys)
+	if isSingleSyllableInput(normKeys, e.cfg) {
 		poolCfg.MaxCandidates = 100
 	}
 	base := convertInternal(keys, "", 0, e.dict, user, e.mlp, poolCfg)
 	ctx := convertInternal(keys, prev1, contextLen, e.dict, user, e.mlp, poolCfg)
-	out := stabilizeContextCandidates(base, ctx, prev1, e.dict)
+	out := stabilizeContextCandidatesWithConfig(base, ctx, normKeys, prev1, e.dict, e.cfg)
 	if len(out) > maxOut {
 		out = out[:maxOut]
 	}
@@ -338,6 +577,47 @@ func (e *Engine) AssociateWithContext(prev2, prevWord string) []Candidate {
 	return e.associateWithContextLocked(prev2, prevWord)
 }
 
+type assocScored struct {
+	word  string
+	syls  []string
+	src   int
+	score float64
+	cost  float64
+}
+
+type assocScratch struct {
+	ranked []assocScored
+	index  map[string]int
+}
+
+var assocScratchPool = sync.Pool{
+	New: func() any {
+		return &assocScratch{
+			ranked: make([]assocScored, 0, 128),
+			index:  make(map[string]int, 128),
+		}
+	},
+}
+
+func acquireAssocScratch() *assocScratch {
+	return assocScratchPool.Get().(*assocScratch)
+}
+
+func releaseAssocScratch(sc *assocScratch) {
+	if cap(sc.ranked) > 4096 {
+		sc.ranked = make([]assocScored, 0, 128)
+	} else {
+		clear(sc.ranked)
+		sc.ranked = sc.ranked[:0]
+	}
+	if len(sc.index) > 4096 {
+		sc.index = make(map[string]int, 128)
+	} else {
+		clear(sc.index)
+	}
+	assocScratchPool.Put(sc)
+}
+
 func (e *Engine) associateWithContextLocked(prev2, prevWord string) []Candidate {
 	if e == nil || !e.cfg.EnableAssoc || prevWord == "" || e.dict == nil {
 		return nil
@@ -352,13 +632,29 @@ func (e *Engine) associateWithContextLocked(prev2, prevWord string) []Candidate 
 		limit = 20
 	}
 	tryWords := assocLookupKeys(prevWord)
-	type scored struct {
-		cand Candidate
-		cost float64
+
+	lookupMeta := func(w string) (rawCost float64, src int, syls []string, ok bool) {
+		rc, s, found := e.dict.LookupWordMeta(w)
+		return float64(rc), s, nil, found
 	}
-	var ranked []scored
-	index := make(map[string]int)
-	add := func(word string, ent Entry, score float64) {
+	var joinStack [96]byte
+	hasJoinedWord := func(a, b string) bool {
+		if len(a)+len(b) <= len(joinStack) {
+			n := copy(joinStack[:], a)
+			n += copy(joinStack[n:], b)
+			_, _, ok := e.dict.LookupWordMeta(unsafe.String(&joinStack[0], n))
+			return ok
+		}
+		_, _, ok := e.dict.LookupWordMeta(a + b)
+		return ok
+	}
+
+	sc := acquireAssocScratch()
+	defer releaseAssocScratch(sc)
+	ranked := sc.ranked[:0]
+	index := sc.index
+
+	addMeta := func(word string, syls []string, src int, score float64) {
 		if word == "" {
 			return
 		}
@@ -368,33 +664,35 @@ func (e *Engine) associateWithContextLocked(prev2, prevWord string) []Candidate 
 			score += 100 * float64(min(count, 4))
 		}
 		if i, ok := index[word]; ok {
-			if score > ranked[i].cand.Score {
-				ranked[i].cand.Score = score
-				ranked[i].cand.Pinyin = strings.Join(ent.Syls, " ")
-				ranked[i].cand.Src = ent.Src
+			if score > ranked[i].score {
+				ranked[i].score = score
+				if syls != nil {
+					ranked[i].syls = syls
+				}
+				ranked[i].src = src
 				ranked[i].cost = -score
 			}
 			return
 		}
 		index[word] = len(ranked)
-		ranked = append(ranked, scored{
-			cand: Candidate{
-				Word:    word,
-				Pinyin:  strings.Join(ent.Syls, " "),
-				Score:   score,
-				Src:     ent.Src,
-				Full:    true,
-				Aligned: true,
-			},
-			cost: -score,
+		ranked = append(ranked, assocScored{
+			word:  word,
+			syls:  syls,
+			src:   src,
+			score: score,
+			cost:  -score,
 		})
 	}
-	scoreNext := func(prev, word string, ent Entry, base float64, triScore, biScore uint16, phraseHit bool) float64 {
+	add := func(word string, ent Entry, score float64) {
+		addMeta(word, ent.Syls, ent.Src, score)
+	}
+	scoreNext := func(prev, word string, base float64, triScore, biScore uint16, phraseHit bool) float64 {
 		// Rank by open next-word frequency. Phrase cost only orders candidates
 		// that the sentence table has not already scored.
+		convBoost := assocConversationalBoost(prev, word)
 		table := float64(biScore) + 1.35*float64(triScore)
 		if table > 0 {
-			score := 4000 + table
+			score := 4000 + table + convBoost
 			if phraseHit {
 				score += 8
 			}
@@ -404,11 +702,14 @@ func (e *Engine) associateWithContextLocked(prev2, prevWord string) []Candidate 
 		if score > 1800 {
 			score = 1800
 		}
-		if phraseHit && assocRuneLen(word) == 1 {
+		if convBoost > 0 {
+			// Conversational particles/continuations on 1-char function words
+			// (e.g. 在哪里/是不是/了吗/的时候) should surface in top-8 even if
+			// absent from news-biased IMCA bigrams.
+			score = max(score, 3900) + convBoost
+		} else if phraseHit && assocRuneLen(word) == 1 {
 			score += 4
 		}
-		_ = prev
-		_ = ent
 		return score
 	}
 	for _, suf := range e.dict.PhraseSuffixes(tryWords[0], 80) {
@@ -428,26 +729,51 @@ func (e *Engine) associateWithContextLocked(prev2, prevWord string) []Candidate 
 				continue
 			}
 		}
-		add(word, ent, scoreNext(tryWords[0], word, ent, assocPhraseScore(suf.RawCost, ent.RawCost, assocRuneLen(word)), triScore, biScore, true))
+		add(word, ent, scoreNext(tryWords[0], word, assocPhraseScore(suf.RawCost, ent.RawCost, assocRuneLen(word)), triScore, biScore, true))
+	}
+	if prev2 == "" {
+		if convMap, ok := assocConversationalBoostMap[tryWords[0]]; ok {
+			for next, boost := range convMap {
+				if rc, src, syls, exists := lookupMeta(next); exists && e.dict.assocNextOK(tryWords[0], next, Entry{Word: next, RawCost: rc, Src: src}) {
+					addMeta(next, syls, src, 68000+boost)
+				}
+			}
+		}
 	}
 	if e.assoc != nil {
+		prev0 := tryWords[0]
 		addAssocItem := func(word string, triScore, biScore uint16, base float64) {
-			norm, ent, ok := e.dict.normalizeAssocSuffix(tryWords[0], word)
-			if !ok {
-				found, exists := e.dict.LookupWord(word)
-				if !exists || !e.dict.assocNextOK(tryWords[0], word, found) {
+			if word == "" {
+				return
+			}
+			rLen := assocRuneLen(word)
+			if word != prev0 && rLen <= 2 && !strings.HasSuffix(word, "了") && !strings.HasSuffix(word, "没") {
+				rc, src, syls, exists := lookupMeta(word)
+				if !exists || !e.dict.assocNextOK(prev0, word, Entry{Word: word, RawCost: rc, Src: src}) {
 					return
 				}
-				norm, ent = word, found
+				addMeta(word, syls, src, scoreNext(prev0, word, base, triScore, biScore, false))
+				return
 			}
-			add(norm, ent, scoreNext(tryWords[0], norm, ent, base, triScore, biScore, false))
+			norm, ent, ok := e.dict.normalizeAssocSuffix(prev0, word)
+			if !ok {
+				rc, src, syls, exists := lookupMeta(word)
+				if !exists || !e.dict.assocNextOK(prev0, word, Entry{Word: word, RawCost: rc, Src: src}) {
+					return
+				}
+				addMeta(word, syls, src, scoreNext(prev0, word, base, triScore, biScore, false))
+				return
+			}
+			add(norm, ent, scoreNext(prev0, norm, base, triScore, biScore, false))
 		}
-		for _, item := range e.assoc.Trigrams(prev2, tryWords[0]) {
-			addAssocItem(item.Word, item.Score, e.assoc.BigramScore(tryWords[0], item.Word), 1200)
-		}
-		for _, item := range e.assoc.Bigrams(tryWords[0]) {
-			addAssocItem(item.Word, 0, item.Score, 1100)
-		}
+		e.assoc.ForEachTrigram(prev2, prev0, func(word string, score uint16) bool {
+			addAssocItem(word, score, e.assoc.BigramScore(prev0, word), 1200)
+			return true
+		})
+		e.assoc.ForEachBigram(prev0, func(word string, score uint16) bool {
+			addAssocItem(word, 0, score, 1100)
+			return true
+		})
 	}
 	for _, key := range tryWords {
 		if bg == nil {
@@ -458,27 +784,37 @@ func (e *Engine) associateWithContextLocked(prev2, prevWord string) []Candidate 
 			continue
 		}
 		added := 0
-		for _, curID := range bg.RightValues(prevID) {
+		visitRight := func(curID int, cost float64) {
 			word, ok := bg.WordByID(curID)
 			if !ok || word == "" || word == key || word == prevWord {
-				continue
+				return
 			}
-			cost, hit := bg.FindBigramByID(prevID, curID)
-			if !hit {
-				continue
+			rc, src, syls, found := lookupMeta(word)
+			if !found || !e.dict.assocNextOK(key, word, Entry{Word: word, RawCost: rc, Src: src}) {
+				return
 			}
-			ent, found := e.dict.LookupWord(word)
-			if !found || !e.dict.assocNextOK(key, word, ent) {
-				continue
-			}
-			_, joined := e.dict.LookupWord(key + word)
+			joined := hasJoinedWord(key, word)
 			var biScore, triScore uint16
 			if e.assoc != nil {
 				biScore = e.assoc.BigramScore(key, word)
 				triScore = e.assoc.TrigramScore(prev2, key, word)
 			}
-			add(word, ent, scoreNext(key, word, ent, assocBigramScore(ent.RawCost, cost, joined), triScore, biScore, false))
+			addMeta(word, syls, src, scoreNext(key, word, assocBigramScore(rc, cost, joined), triScore, biScore, false))
 			added++
+		}
+		if ri, hasForEach := any(bg).(rightNeighborIter); hasForEach {
+			ri.ForEachRight(prevID, func(curID int, cost float64) bool {
+				visitRight(curID, cost)
+				return true
+			})
+		} else {
+			for _, curID := range bg.RightValues(prevID) {
+				cost, hit := bg.FindBigramByID(prevID, curID)
+				if !hit {
+					continue
+				}
+				visitRight(curID, cost)
+			}
 		}
 		if added > 0 || len(ranked) > 0 {
 			break
@@ -487,6 +823,7 @@ func (e *Engine) associateWithContextLocked(prev2, prevWord string) []Candidate 
 	for _, ent := range user.continuations(prevWord) {
 		add(ent.Word, ent, ent.Score)
 	}
+	sc.ranked = ranked
 	if len(ranked) == 0 {
 		return nil
 	}
@@ -494,16 +831,31 @@ func (e *Engine) associateWithContextLocked(prev2, prevWord string) []Candidate 
 		if ranked[i].cost != ranked[j].cost {
 			return ranked[i].cost < ranked[j].cost
 		}
-		return ranked[i].cand.Word < ranked[j].cand.Word
+		return ranked[i].word < ranked[j].word
 	})
-	out := make([]Candidate, len(ranked))
-	for i, item := range ranked {
-		out[i] = item.cand
+	outLen := len(ranked)
+	if limit > 0 && outLen > limit {
+		outLen = limit
 	}
-	if limit > 0 && len(out) > limit {
-		out = out[:limit]
+	out := make([]Candidate, outLen)
+	for i := 0; i < outLen; i++ {
+		item := ranked[i]
+		syls := item.syls
+		if syls == nil {
+			if ent, ok := e.dict.LookupWord(item.word); ok {
+				syls = ent.Syls
+			}
+		}
+		out[i] = Candidate{
+			Word:    item.word,
+			Pinyin:  strings.Join(syls, " "),
+			Score:   item.score,
+			Src:     item.src,
+			Full:    true,
+			Aligned: true,
+		}
 	}
-	return out
+	return cloneCandidatesToHeap(out)
 }
 
 func assocLookupKeys(prevWord string) []string {
@@ -544,9 +896,10 @@ type node struct {
 }
 
 const (
-	fuzzyEditCost = 1.0
-	charReward    = 0.7
-	beamWidth     = 40 // 中间层 Viterbi beam 宽度（保证前 20 全句候选无损且长句 O(N) 有界）
+	fuzzyEditCost         = 1.0
+	singleSylSplitPenalty = 0.70 // 无显式分隔符的合法单音节拆成多音节时的轻微惩罚（tian→天 > 提案）
+	charReward            = 0.7
+	beamWidth             = 40 // 中间层 Viterbi beam 宽度（保证前 20 全句候选无损且长句 O(N) 有界）
 )
 
 type candFeatPair struct {
@@ -555,39 +908,65 @@ type candFeatPair struct {
 }
 
 type convertScratch struct {
-	arena   []node
-	layers  [][]int32
-	pathBuf []int32
-	wordBuf []byte
-	pyBuf   []byte
-	merged  map[string]int32
-	recs    []candRec
-	exact   []Candidate
-	cont    []Candidate
-	prefix  []Candidate
-	exactF  []FeatEntry
-	contF   []FeatEntry
-	prefixF []FeatEntry
-	pairs   []candFeatPair
+	arena     []node
+	layers    [][]int32
+	pathBuf   []int32
+	entryBuf  []Entry
+	sylArena  []string
+	wordBuf   []byte
+	pyBuf     []byte
+	wordArena []byte
+	pyArena   []byte
+	merged    map[string]int32
+	recs      []candRec
+	exact     []Candidate
+	cont      []Candidate
+	prefix    []Candidate
+	exactF    []FeatEntry
+	contF     []FeatEntry
+	prefixF   []FeatEntry
+	pairs     []candFeatPair
+}
+
+func (sc *convertScratch) internWordBytes(b []byte) string {
+	if len(b) == 0 {
+		return ""
+	}
+	off := len(sc.wordArena)
+	sc.wordArena = append(sc.wordArena, b...)
+	return unsafe.String(&sc.wordArena[off], len(b))
+}
+
+func (sc *convertScratch) internPyBytes(b []byte) string {
+	if len(b) == 0 {
+		return ""
+	}
+	off := len(sc.pyArena)
+	sc.pyArena = append(sc.pyArena, b...)
+	return unsafe.String(&sc.pyArena[off], len(b))
 }
 
 var convertScratchPool = sync.Pool{
 	New: func() any {
 		return &convertScratch{
-			arena:   make([]node, 0, 512),
-			layers:  make([][]int32, 0, 32),
-			pathBuf: make([]int32, 0, 32),
-			wordBuf: make([]byte, 0, 128),
-			pyBuf:   make([]byte, 0, 128),
-			merged:  make(map[string]int32, 128),
-			recs:    make([]candRec, 0, 128),
-			exact:   make([]Candidate, 0, 128),
-			cont:    make([]Candidate, 0, 64),
-			prefix:  make([]Candidate, 0, 32),
-			exactF:  make([]FeatEntry, 0, 128),
-			contF:   make([]FeatEntry, 0, 64),
-			prefixF: make([]FeatEntry, 0, 32),
-			pairs:   make([]candFeatPair, 0, 128),
+			arena:     make([]node, 0, 512),
+			layers:    make([][]int32, 0, 32),
+			pathBuf:   make([]int32, 0, 32),
+			entryBuf:  make([]Entry, 0, 64),
+			sylArena:  make([]string, 0, 512),
+			wordBuf:   make([]byte, 0, 128),
+			pyBuf:     make([]byte, 0, 128),
+			wordArena: make([]byte, 0, 2048),
+			pyArena:   make([]byte, 0, 2048),
+			merged:    make(map[string]int32, 128),
+			recs:      make([]candRec, 0, 128),
+			exact:     make([]Candidate, 0, 128),
+			cont:      make([]Candidate, 0, 64),
+			prefix:    make([]Candidate, 0, 32),
+			exactF:    make([]FeatEntry, 0, 128),
+			contF:     make([]FeatEntry, 0, 64),
+			prefixF:   make([]FeatEntry, 0, 32),
+			pairs:     make([]candFeatPair, 0, 128),
 		}
 	},
 }
@@ -615,6 +994,18 @@ func releaseConvertScratch(sc *convertScratch) {
 			}
 		}
 		sc.layers = sc.layers[:0]
+	}
+	if cap(sc.entryBuf) > 512 {
+		sc.entryBuf = make([]Entry, 0, 64)
+	} else {
+		clear(sc.entryBuf)
+		sc.entryBuf = sc.entryBuf[:0]
+	}
+	if cap(sc.sylArena) > 4096 {
+		sc.sylArena = make([]string, 0, 512)
+	} else {
+		clear(sc.sylArena)
+		sc.sylArena = sc.sylArena[:0]
 	}
 	if len(sc.merged) > 2048 {
 		sc.merged = make(map[string]int32, 128)
@@ -656,6 +1047,16 @@ func releaseConvertScratch(sc *convertScratch) {
 	sc.pathBuf = sc.pathBuf[:0]
 	sc.wordBuf = sc.wordBuf[:0]
 	sc.pyBuf = sc.pyBuf[:0]
+	if cap(sc.wordArena) > 64<<10 {
+		sc.wordArena = make([]byte, 0, 2048)
+	} else {
+		sc.wordArena = sc.wordArena[:0]
+	}
+	if cap(sc.pyArena) > 64<<10 {
+		sc.pyArena = make([]byte, 0, 2048)
+	} else {
+		sc.pyArena = sc.pyArena[:0]
+	}
 	convertScratchPool.Put(sc)
 }
 
@@ -674,6 +1075,70 @@ type candRec struct {
 	aligned bool
 	extra   int
 	feat    featInput
+}
+
+// firstTwoRunes 在单词 >= 3 个汉字（UTF-8 >= 7 字节）时零堆分配切片前 2 个汉字，供复合词前缀搭配回退（如 深圳市→深圳）。
+func firstTwoRunes(s string) (string, bool) {
+	if len(s) < 7 {
+		return "", false
+	}
+	_, w1 := utf8.DecodeRuneInString(s)
+	if w1 <= 0 || w1 >= len(s) {
+		return "", false
+	}
+	_, w2 := utf8.DecodeRuneInString(s[w1:])
+	if w2 <= 0 || w1+w2 >= len(s) {
+		return "", false
+	}
+	return s[:w1+w2], true
+}
+
+// lastTwoRunes 在单词 >= 3 个汉字时零堆分配切片末尾 2 个汉字，供前文复合词后缀搭配回退（如 买一台→一台）。
+func lastTwoRunes(s string) (string, bool) {
+	if len(s) < 7 {
+		return "", false
+	}
+	_, wLast := utf8.DecodeLastRuneInString(s)
+	if wLast <= 0 || wLast >= len(s) {
+		return "", false
+	}
+	rem := len(s) - wLast
+	_, wPrev := utf8.DecodeLastRuneInString(s[:rem])
+	if wPrev <= 0 || rem-wPrev <= 0 {
+		return "", false
+	}
+	return s[rem-wPrev:], true
+}
+
+// findBigramWithBackoff 查找 (prev→cur) 的搭配代价；精确未命中时支持 3+ 字复合词的 2 字前缀/后缀 0.75x 回退。
+func findBigramWithBackoff(bg *Bigram, prevID int, prevWord string, curID int, curWord string, fb float64) (float64, bool) {
+	if bg == nil {
+		return fb, false
+	}
+	if prevID > 0 && curID > 0 {
+		if c, ok := bg.FindBigramByID(prevID, curID); ok {
+			return c, true
+		}
+	}
+	if prevID > 0 {
+		if pref2, ok := firstTwoRunes(curWord); ok {
+			if prefID, ok := bg.WordID(pref2); ok && prefID > 0 {
+				if c, ok := bg.FindBigramByID(prevID, prefID); ok {
+					return fb + 0.75*(c-fb), true
+				}
+			}
+		}
+	}
+	if curID > 0 {
+		if suf2, ok := lastTwoRunes(prevWord); ok {
+			if sufID, ok := bg.WordID(suf2); ok && sufID > 0 {
+				if c, ok := bg.FindBigramByID(sufID, curID); ok {
+					return fb + 0.75*(c-fb), true
+				}
+			}
+		}
+	}
+	return fb, false
 }
 
 // Convert 是面向低层调用与测试的无状态转换入口（使用默认配置，不启用 MLP 重排）。
@@ -697,7 +1162,7 @@ func convertInternal(keys, prevWord string, contextLen int, dict *Dict, user *Us
 	wideContext := prevWord != "" && isSingleSyllableInput(normalized, cfg)
 	// 无前文的极短输入大多还处在逐键输入过程；短串的键盘纠错收益低而
 	// 枚举占比高。有前文时仍允许短串借助 bigram 找到“很好吃”这类搭配。
-	if !cfg.EnableTypoCorrection || (prevWord == "" && len(normalized) < 4) || !shouldTryTypoCorrection(out, normalized) {
+	if !cfg.EnableTypoCorrection || (prevWord == "" && len(normalized) < 4) || !shouldTryTypoCorrectionWithContext(out, normalized, prevWord, dict) {
 		return out
 	}
 	corrections := keyboardCorrections(out, keys, prevWord, contextLen, dict, user, mlp, cfg, wideContext)
@@ -707,7 +1172,7 @@ func convertInternal(keys, prevWord string, contextLen int, dict *Dict, user *Us
 		// “很好吃/很好睡”这类虽无原样分优势、但搭配成立的候选。
 		showLimit = maxKeyboardKeep
 	}
-	return mergeCorrectionCandidates(out, corrections, cfg, showLimit)
+	return mergeCorrectionCandidatesWithKeys(out, corrections, cfg, showLimit, normalized)
 }
 
 // convertDecoded 返回只含正常解码（不递归运行键盘纠错）的候选。最终 Score
@@ -731,14 +1196,15 @@ func convertDecodedRaw(keys, prevWord string, contextLen int, dict *Dict, user *
 	if syls == "" {
 		return nil
 	}
-	segmentations := SegmentSyllables(syls, cfg.EnableFuzzy)
+	segmentations := segmentSyllablesForConfig(syls, cfg)
 	if len(segmentations) == 0 {
 		if cfg.DisableAbbreviations {
 			return nil
 		}
-		return convertAbbreviations(syls, dict, user, cfg)
+		return cloneCandidatesToHeap(convertAbbreviations(syls, dict, user, cfg))
 	}
 
+	isExactSingleSyl := !strings.ContainsAny(keys, "' \t") && (sylSet[syls] || orthographicUmlautOf(syls) != "")
 	hasSys := dict != nil && dict.hasSys
 	useMLP := mlp != nil && cfg.EnableRerank
 	var bg *Bigram
@@ -752,14 +1218,16 @@ func convertDecodedRaw(keys, prevWord string, contextLen int, dict *Dict, user *
 
 	// 精确转移下界（用于有序 prevLayer 的数学无损提前剪枝）
 	minTrans := 0.0
+	fallbackCost := DefaultBigramCost
 	fallbackTrans := 1.0
 	if bg != nil {
-		fallbackTrans = bg.fallbackCost() / costScale
+		fallbackCost = bg.fallbackCost()
+		fallbackTrans = fallbackCost / costScale
 		minTrans = bg.minCost / costScale
 		if minTrans > fallbackTrans {
 			minTrans = fallbackTrans
 		}
-	} else if dict != nil && len(dict.byWord) > 0 {
+	} else if dict.hasWords() {
 		minTrans = 0.2
 	}
 
@@ -804,6 +1272,7 @@ func convertDecodedRaw(keys, prevWord string, contextLen int, dict *Dict, user *
 		var singleWord string
 		var wordBuf []byte
 		sylCnt := 0
+		rawCostAvg := 0
 		src := SourcePhrase
 		hasUser, hasSysNode, literal := false, false, false
 		if len(path) == 1 {
@@ -813,6 +1282,7 @@ func convertDecodedRaw(keys, prevWord string, contextLen int, dict *Dict, user *
 				return
 			}
 			sylCnt = len(e.Syls)
+			rawCostAvg = int(e.RawCost)
 			if e.Src < 0 {
 				literal = true
 				src = SourceRaw
@@ -823,10 +1293,15 @@ func convertDecodedRaw(keys, prevWord string, contextLen int, dict *Dict, user *
 			}
 		} else {
 			wordBuf = sc.wordBuf[:0]
+			rcSum, rcCnt := 0, 0
 			for i := len(path) - 1; i >= 0; i-- {
 				e := &arena[path[i]].entry
 				wordBuf = append(wordBuf, e.Word...)
 				sylCnt += len(e.Syls)
+				if e.RawCost > 0 {
+					rcSum += int(e.RawCost)
+					rcCnt++
+				}
 				if e.Src < 0 {
 					literal = true
 				} else if e.Src == SourceUser {
@@ -834,6 +1309,9 @@ func convertDecodedRaw(keys, prevWord string, contextLen int, dict *Dict, user *
 				} else if e.Src == SourceSys {
 					hasSysNode = true
 				}
+			}
+			if rcCnt > 0 {
+				rawCostAvg = rcSum / rcCnt
 			}
 			sc.wordBuf = wordBuf
 			if len(wordBuf) == 0 {
@@ -872,6 +1350,10 @@ func convertDecodedRaw(keys, prevWord string, contextLen int, dict *Dict, user *
 			} else {
 				score += 1.2
 			}
+			// 无撇号的完整合法单音节（如 tian/yuan/yue/lian/jue/tuan）优先单字候选，压低未加撇号的双音节切分（ti'an→提案）
+			if isExactSingleSyl && len(seg.Syls) >= 2 {
+				score -= singleSylSplitPenalty
+			}
 		}
 
 		// 零分配检查是否已存在且更优；落败候选直接返回，跳过字符串与特征分配。
@@ -904,7 +1386,7 @@ func convertDecodedRaw(keys, prevWord string, contextLen int, dict *Dict, user *
 				}
 			}
 			sc.pyBuf = pyBuf
-			pyStr = string(pyBuf)
+			pyStr = sc.internPyBytes(pyBuf)
 		}
 
 		var rec *candRec
@@ -913,6 +1395,7 @@ func convertDecodedRaw(keys, prevWord string, contextLen int, dict *Dict, user *
 			rec.c.Pinyin = pyStr
 			rec.c.Score = score
 			rec.c.rankScore = score
+			rec.c.rawCost = rawCostAvg
 			rec.c.Src = src
 			rec.c.ConsumedChars = consumedOffset
 			rec.c.Full = full
@@ -925,7 +1408,7 @@ func convertDecodedRaw(keys, prevWord string, contextLen int, dict *Dict, user *
 		} else {
 			wordStr := singleWord
 			if wordStr == "" {
-				wordStr = string(wordBuf)
+				wordStr = sc.internWordBytes(wordBuf)
 			}
 			recIdx := int32(len(sc.recs))
 			sc.recs = append(sc.recs, candRec{
@@ -934,6 +1417,7 @@ func convertDecodedRaw(keys, prevWord string, contextLen int, dict *Dict, user *
 					Pinyin:        pyStr,
 					Score:         score,
 					rankScore:     score,
+					rawCost:       rawCostAvg,
 					Src:           src,
 					ConsumedChars: consumedOffset,
 					Full:          full,
@@ -1052,17 +1536,19 @@ func convertDecodedRaw(keys, prevWord string, contextLen int, dict *Dict, user *
 					lim = maxFullNodes
 				}
 				if hasUserWords {
-					addEntries(user.lookupLimit(span, partial, cfg.EnableFuzzy, lim), lim)
+					addEntries(user.lookupOptsLimit(span, partial, cfg.EnableFuzzy, cfg.EnableTypoCorrection, lim), lim)
 				}
 				if dict != nil {
-					addEntries(dict.lookup(span, partial, cfg.EnableFuzzy), lim)
+					sc.entryBuf = dict.appendOptsLimitInto(sc.entryBuf[:0], span, partial, cfg.EnableFuzzy, cfg.EnableTypoCorrection, lim, &sc.sylArena)
+					addEntries(sc.entryBuf, lim)
 				}
 				if atTail && !seg.Partial && (i == 0 || L >= 2) {
 					if hasUserWords {
 						addEntries(user.lookupContLimit(span, maxContKeep), maxContKeep)
 					}
 					if dict != nil {
-						addEntries(dict.lookupCont(span), maxContKeep)
+						sc.entryBuf = dict.appendContInto(sc.entryBuf[:0], span, &sc.sylArena)
+						addEntries(sc.entryBuf, maxContKeep)
 					}
 				}
 			}
@@ -1090,7 +1576,7 @@ func convertDecodedRaw(keys, prevWord string, contextLen int, dict *Dict, user *
 		if hasSys {
 			bosBaseCost = 0.0
 		}
-		hasByWord := dict != nil && len(dict.byWord) > 0
+		hasByWord := dict.hasWords()
 
 		for end := 1; end <= n; end++ {
 			layer := sc.layers[end]
@@ -1100,14 +1586,14 @@ func convertDecodedRaw(keys, prevWord string, contextLen int, dict *Dict, user *
 				if len(prevLayer) == 0 {
 					continue
 				}
-				nCost := nodeCost(cur.entry, hasSys) + float64(cur.fuzzy)*fuzzyEditCost
+				nCost := nodeCost(cur.entry, hasSys) + float64(cur.fuzzy)*fuzzyUnitCost
 
-				// 起点为 BOS：单前驱 O(1)
+				// 起点为 BOS：单前驱 O(1)。命中前文搭配（bi < fallbackCost）必须给负代价奖励，而非正代价惩罚！
 				if cur.start == 0 {
 					tc := bosBaseCost
-					if prevBigramID > 0 && bg != nil && cur.bigramID > 0 {
-						if bi, ok := bg.FindBigramByID(prevBigramID, int(cur.bigramID)); ok {
-							tc = bi / costScale
+					if prevWord != "" && bg != nil {
+						if bi, ok := findBigramWithBackoff(bg, prevBigramID, prevWord, int(cur.bigramID), cur.entry.Word, fallbackCost); ok {
+							tc = bosBaseCost + (bi-fallbackCost)/costScale
 						}
 					}
 					cur.bestCost = nCost + tc
@@ -1115,8 +1601,8 @@ func convertDecodedRaw(keys, prevWord string, contextLen int, dict *Dict, user *
 					continue
 				}
 
-				// Bigram 模式下 cur 无 bigramID：全部前驱转移代价恒为 fallbackTrans，有序层首即最优 O(1)
-				if bg != nil && cur.bigramID == 0 {
+				// Bigram 模式下短词（< 3 字）且无 bigramID：全部前驱转移代价恒为 fallbackTrans，有序层首即最优 O(1)
+				if bg != nil && cur.bigramID == 0 && len(cur.entry.Word) < 7 {
 					p0 := prevLayer[0]
 					if arena[p0].bestCost < 1e18 {
 						cur.bestCost = arena[p0].bestCost + nCost + fallbackTrans
@@ -1128,6 +1614,7 @@ func convertDecodedRaw(keys, prevWord string, contextLen int, dict *Dict, user *
 				best := 1e18
 				bestPrev := int32(-1)
 				cID := int(cur.bigramID)
+				curWord := cur.entry.Word
 				for _, prevIdx := range prevLayer {
 					prev := &arena[prevIdx]
 					pCost := prev.bestCost
@@ -1140,14 +1627,14 @@ func convertDecodedRaw(keys, prevWord string, contextLen int, dict *Dict, user *
 					}
 					var tc float64
 					if bg != nil {
-						if prev.bigramID > 0 {
-							tc = bg.BigramCostByID(int(prev.bigramID), cID) / costScale
+						if bi, ok := findBigramWithBackoff(bg, int(prev.bigramID), prev.entry.Word, cID, curWord, fallbackCost); ok {
+							tc = bi / costScale
 						} else {
 							tc = fallbackTrans
 						}
 					} else if hasByWord {
-						w := prev.entry.Word + cur.entry.Word
-						if len([]rune(w)) >= 3 && dict.byWord[w] {
+						w := prev.entry.Word + curWord
+						if len([]rune(w)) >= 3 && dict.hasWord(w) {
 							tc = 0.2
 						} else {
 							tc = 1.0
@@ -1309,7 +1796,7 @@ func convertDecodedRaw(keys, prevWord string, contextLen int, dict *Dict, user *
 			keepPrefix = len(prefix)
 		}
 		out = append(out, prefix[:keepPrefix]...)
-		return out
+		return cloneCandidatesToHeap(out)
 	}
 
 	out = append(out, exact...)
@@ -1327,7 +1814,7 @@ func convertDecodedRaw(keys, prevWord string, contextLen int, dict *Dict, user *
 		}
 		out = append(out, prefix[:rem]...)
 	}
-	return out
+	return cloneCandidatesToHeap(out)
 }
 
 func betterCandFields(literal, aligned, full bool, score float64, old *candRec) bool {

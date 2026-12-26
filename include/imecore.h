@@ -63,7 +63,7 @@ typedef enum ime_source {
 typedef struct ime_config {
     int32_t page_size;      /* Candidates per page (default: 9) */
     int32_t max_candidates; /* Max candidates per query (default: 20) */
-    int32_t enable_fuzzy;   /* Non-zero to enable fuzzy pinyin & fixed spelling rules (default: 1) */
+    int32_t enable_fuzzy;   /* 1 = enable fuzzy pinyin (default: 1) */
 } ime_config_t;
 
 typedef struct ime_desktop_options {
@@ -135,8 +135,9 @@ IMECORE_API ime_engine_t ime_engine_new(const ime_config_t *cfg);
 IMECORE_API ime_status_t ime_engine_free(ime_engine_t eng);
 
 IMECORE_API ime_status_t ime_engine_set_config(ime_engine_t eng, const ime_config_t *cfg);
-/* Independent typo-correction controls, added without changing ime_config_t's v1 layout.
- * New engines default to keyboard typo correction on and literal-first ranking.
+/* Independent typo and fixed-phonetic spelling correction controls (gn/mg->ng, uen->un,
+ * iou->iu, uei->ui), added without changing ime_config_t's v1 layout.
+ * New engines default to typo/phonetic correction on and literal-first ranking.
  * ime_engine_set_config preserves these two values. */
 IMECORE_API ime_status_t ime_engine_set_correction(
     ime_engine_t eng,
@@ -188,7 +189,8 @@ IMECORE_API ime_status_t ime_session_set_page_size(ime_session_t sess, int32_t p
 /* Inject host context supplied by the outer wrapper/service.
  * app_id is the host application identifier (bundle ID / program name); may be empty.
  * preceding_text is the raw text before the caret. Core segments it locally.
- * Pass an empty string when the outer service cannot read host text. */
+ * Pass "" when the caret is at the start of an empty/delimited field, or NULL when
+ * the outer service cannot read surrounding text and wants to preserve session history. */
 IMECORE_API ime_status_t ime_session_set_context(ime_session_t sess, const char *app_id, const char *preceding_text);
 
 /* One translated XKB press. Filter Alt/Super shortcuts and releases in the host.
@@ -198,6 +200,17 @@ IMECORE_API ime_status_t ime_session_process_key(ime_session_t sess, uint32_t ke
 
 /* Zero-based index on the displayed page. */
 IMECORE_API int32_t ime_session_candidate_pinned(ime_session_t sess, int32_t index);
+IMECORE_API int32_t ime_session_candidate_corrected(ime_session_t sess, int32_t index);
+
+/* Query or update runtime session toggles without changing v1 struct layouts. */
+IMECORE_API ime_status_t ime_session_get_modes(ime_session_t sess,
+    int32_t *out_full_width, int32_t *out_ascii_punct, int32_t *out_traditional);
+IMECORE_API ime_status_t ime_session_set_modes(ime_session_t sess,
+    int32_t full_width, int32_t ascii_punct, int32_t traditional);
+
+/* Incognito/private input hint: when non-zero, selections are not recorded in UserDict. */
+IMECORE_API ime_status_t ime_session_set_private(ime_session_t sess, int32_t is_private);
+
 IMECORE_API ime_status_t ime_session_get_state(ime_session_t sess, ime_session_state_t *out_state);
 /* Atomic snapshot without changing the v1 state layout. Optional outputs give
  * a UTF-8 byte offset in preedit and a zero-based candidate index on this page. */

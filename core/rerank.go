@@ -43,10 +43,35 @@ func rerankCandidates(list []Candidate, src featSrc, m *RerankMLP) bool {
 
 	stableSortByMLPDesc(list)
 
-	// Keep the Viterbi/unigram top-1. Tail candidates may still be reordered.
+	// Protect clear Viterbi winners, while allowing MLP to break genuine
+	// near-ties (gap <= 0.35) when the promoted candidate agrees with
+	// positive corpus frequency or user selection quality.
 	if list[0].Word != orig[0].Word {
-		copy(list, orig)
-		return false
+		allowSwap := false
+		newIdx := -1
+		for i := range orig {
+			if orig[i].Word == list[0].Word {
+				newIdx = i
+				break
+			}
+		}
+		if newIdx > 0 && orig[0].Aligned && list[0].Aligned && orig[0].Src != SourceUser && orig[0].Score-orig[newIdx].Score <= 0.35 {
+			feOld := src(0)
+			feNew := src(newIdx)
+			// Only break ties among equally clean readings (never overthrow an exact
+			// reading with a fuzzy/unaligned alternative such as shenem: 神恶魔 vs 射了吗).
+			if feNew.Pinyin == feOld.Pinyin {
+				if list[0].Src == SourceUser && feNew.UserCount > feOld.UserCount {
+					allowSwap = true
+				} else if feNew.RawCost > 0 && feOld.RawCost > 0 && feNew.RawCost <= 1150 && feNew.RawCost <= feOld.RawCost {
+					allowSwap = true
+				}
+			}
+		}
+		if !allowSwap {
+			copy(list, orig)
+			return false
+		}
 	}
 	return true
 }

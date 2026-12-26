@@ -137,6 +137,9 @@ func (s *Session) ApplyPreferences(p Preferences) {
 		s.asciiPunct = p.ASCIIPunctuation
 		s.singleQuote, s.doubleQuote = false, false
 	}
+	if s.prefs == nil || s.prefs.Traditional != p.Traditional {
+		s.traditional = p.Traditional
+	}
 	if s.prefs != nil && *s.prefs == p {
 		return
 	}
@@ -188,6 +191,9 @@ func preferLongPinyin(cands []Candidate) {
 }
 
 func (s *Session) learnLocked(prev, word string, syls []string) {
+	if s.private {
+		return
+	}
 	if p := s.prefs; p != nil {
 		if !p.Learn || !p.LearnPhrases && len(s.committed) > 1 {
 			return
@@ -205,7 +211,7 @@ var traditionalToSimplified = sync.OnceValues(func() (*opencc.OpenCC, error) { r
 // Keep dictionary keys and learning in the original script. Convert only
 // displayed text, commits and the context returned by the host.
 func (s *Session) convertScript(text string, converter func() (*opencc.OpenCC, error)) string {
-	if text == "" || s.prefs == nil || !s.prefs.Traditional {
+	if text == "" || !s.traditional {
 		return text
 	}
 	if c, err := converter(); err == nil {

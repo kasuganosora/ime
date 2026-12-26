@@ -58,3 +58,32 @@ func TestAssociateOpenCommonness(t *testing.T) {
 		}
 	}
 }
+
+func TestAssociateCleanlinessAndConversationalBalance(t *testing.T) {
+	eng := loadDictsEngine(t)
+	checks := []struct {
+		prev    string
+		wantAny []string
+		reject  []string
+	}{
+		{"你好", []string{"啊", "吗", "呀"}, []string{"恶心", "九月"}},
+		{"在", []string{"家", "一起", "哪里", "哪"}, []string{"疫情", "新冠", "美国", "纽约"}},
+		{"是", []string{"不是", "的", "我"}, []string{"国家", "全国", "香港"}},
+		{"明天", []string{"的", "早上", "下午"}, []string{"会更", "就可", "早上八"}},
+		{"深圳市", []string{"南山区", "福田区", "的"}, []string{"公安局", "发改委", "国资委"}},
+		{"开源", []string{"软件", "社区", "项目"}, nil},
+	}
+	for _, tc := range checks {
+		got := eng.Associate(tc.prev)
+		if len(got) == 0 {
+			t.Errorf("Associate(%q) returned empty", tc.prev)
+			continue
+		}
+		if len(tc.wantAny) > 0 && !assocHasAny(got, 8, tc.wantAny...) {
+			t.Errorf("Associate(%q) top8=%v, want one of %v", tc.prev, assocWords(got, 8), tc.wantAny)
+		}
+		if len(tc.reject) > 0 && !assocHasNone(got, 8, tc.reject...) {
+			t.Errorf("Associate(%q) top8=%v, expected none of %v", tc.prev, assocWords(got, 8), tc.reject)
+		}
+	}
+}

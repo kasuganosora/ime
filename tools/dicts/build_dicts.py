@@ -4,8 +4,8 @@ build_dicts.py — Build 100% open-source imecore dicts binaries from rime-ice (
                   and dicts/supplement.dict.yaml.
 
 Outputs:
-  - dicts/imecore_dict.bin   (IMCD v1 binary dictionary)
-  - dicts/imecore_bigram.bin (IMCB v1 CSR binary bigram language model)
+  - dicts/imecore_dict.bin   (IMCD v2 pre-indexed zero-copy mmap binary dictionary, compiled via cmd/dicts-compile; pass --v1-only for raw IMCD v1)
+  - dicts/imecore_bigram.bin (IMCB v2 self-contained zero-copy mmap CSR bigram language model)
   - (optional) --dump-queries <path> : stratified (pinyin, word) pool for MLP rerank training
 """
 
@@ -15,6 +15,7 @@ import math
 import pathlib
 import random
 import struct
+import subprocess
 import time
 import unicodedata
 
@@ -86,11 +87,22 @@ def is_bmp_cjk_word(w: str) -> bool:
 
 
 NUMERAL_DIGITS = set("零〇一二三四五六七八九两")
+NUMERAL_JUNK_TAILS = set("是的了要")
 HOMOPHONE_COST_GAP = 8
 KEEP_SHI_COMPOUNDS = {
     "而是", "但是", "可是", "还是", "只是", "就是", "于是", "总是", "要是",
     "不是", "也是", "都是", "正是", "真是", "倒是", "更是", "算是", "若是",
     "凡是", "或是", "硬是", "老是", "便是", "乃是", "自是", "既是", "如是",
+}
+KEEP_NUMERAL_WORDS = KEEP_SHI_COMPOUNDS | {
+    "一个", "一些", "一下", "一样", "一直", "一定", "一起", "一切", "一般",
+    "一致", "一旦", "一律", "一步", "一遍", "一万", "一亿", "一百", "一千",
+    "一再", "一带", "一代", "一流", "一贯", "两个", "两位", "两点", "十点",
+    "五一", "二期", "十分", "万一", "唯一", "第一", "第二", "第三",
+}
+IME_FREQ_CAPS = {
+    "四要": 2000,
+    "仙六": 2000,
 }
 # rime-ice under-weights or inverts a few everyday IME defaults. Raise them
 # after merge so exact 「晚点」 beats fuzzy 「网点」, 「采购」 beats 「才够」,
@@ -136,6 +148,17 @@ IME_FREQ_FLOORS = {
     "会议时间": 180000,
     "当做": 90000,
     "叫做": 90000,
+    "俩": 180000,
+    "开源": 220000,
+    "简拼": 170000,
+    "私钥": 160000,
+    "公钥": 160000,
+    "限流": 150000,
+    "运维": 170000,
+    "告警": 160000,
+    "高德地图": 180000,
+    "东莞市": 200000,
+    "深圳市": 320000,
 }
 # Isolated prefers must enter the common band; top+1 is not enough when
 # Viterbi composition of 「有」+「不是」 still beats a rare 「又不是」.
@@ -281,16 +304,18 @@ IME_PINYIN_PREFER = {
     "ene": "饿呢",
     "nanimen": "那你们",
 }
+PREFER_WORDS = set(IME_PINYIN_PREFER.values()) | set(IME_FREQ_FLOORS.keys()) | KEEP_NUMERAL_WORDS
 
 
 def freq_to_raw_cost(freq: int, wlen: int, max_char_freq: int, max_word_freq: int) -> int:
     """Calibrate Zipfian rime-ice weights to imecore rawCost in [454, 2046] (smaller = more common)."""
     f = max(freq, 1)
     if wlen == 1:
-        # Single chars have higher raw counts in 8105 (up to 77M). Give slight baseline offset so
-        # natural multi-char words cleanly beat fragmented single characters.
+        # Single chars have higher raw counts in 8105 (up to 77M). Keep baseline at 475 so
+        # common single chars (天/原/越/连/团) are not overtaken by 2-syllable splits (提案/预案),
+        # while multi-char words still cleanly beat 1+1 fragmented single characters.
         ratio = math.log(f + 1.0) / math.log(max_char_freq + 1.0)
-        cost = 520.0 + (1.0 - ratio) * (2040.0 - 520.0)
+        cost = 475.0 + (1.0 - ratio) * (2040.0 - 475.0)
     elif f >= 400000:
         # Ultra-common words sit in a low-cost band so a fuzzy reading of 「什么」
         # can still beat an exact but rarer 「神魔」.
@@ -326,45 +351,49 @@ def is_common_numeral_word(word: str) -> bool:
     return False
 
 
+def is_numeral_junk_word(word: str) -> bool:
+    if word in PREFER_WORDS or is_common_numeral_word(word):
+        return False
+    if len(word) == 2 and word[0] in NUMERAL_DIGITS and word[1] in NUMERAL_JUNK_TAILS:
+        return True
+    return False
+
+
 def repair_anomalous_freqs(entries: dict) -> int:
     """Raise numeral compounds whose rime-ice weight is far below sibling numerals.
 
     Example: 「十四」 is stored as 1414 while 「十三」「十五」「四十」 are 1e5+, so
-    shisi otherwise ranks 誓死 ahead of 十四. Also demote digit+是 fragments such
-    as 「四是」, whose rime-ice weight currently outranks 「四十」.
+    shisi otherwise ranks 誓死 ahead of 十四. Also demote digit+是/要/... fragments such
+    as 「四是」「四要」, whose rime-ice weight or fuzzy lift otherwise outranks 「四十」「私钥」.
     """
     repaired = 0
     for (word, syls), freq in list(entries.items()):
         new_freq = freq
+        cap = IME_FREQ_CAPS.get(word)
         floor = IME_FREQ_FLOORS.get(word)
-        if floor is not None and freq < floor:
+        if cap is not None and freq > cap:
+            new_freq = cap
+        elif floor is not None and freq < floor:
             new_freq = floor
         elif is_common_numeral_word(word) and freq < 12000:
             new_freq = 90000
-        elif (
-            len(word) == 2
-            and word[0] in NUMERAL_DIGITS
-            and word[1] in "是的了"
-            and word not in KEEP_SHI_COMPOUNDS
-        ):
+        elif is_numeral_junk_word(word):
             new_freq = min(freq, 20000)
         if new_freq != freq:
             entries[(word, syls)] = new_freq
             repaired += 1
     repaired += repair_fuzzy_collisions(entries)
-    # Fuzzy lifts can overtake earlier floors such as 「哪里」; restore them.
+    # Fuzzy lifts can overtake earlier floors/caps such as 「哪里」 or 「四要」; restore them.
     for (word, syls), freq in list(entries.items()):
+        cap = IME_FREQ_CAPS.get(word)
         floor = IME_FREQ_FLOORS.get(word)
-        if floor is not None and freq < floor:
+        if cap is not None and freq > cap:
+            entries[(word, syls)] = cap
+            repaired += 1
+        elif floor is not None and freq < floor:
             entries[(word, syls)] = floor
             repaired += 1
-        elif (
-            len(word) == 2
-            and word[0] in NUMERAL_DIGITS
-            and word[1] in "是的了"
-            and word not in KEEP_SHI_COMPOUNDS
-            and freq > 20000
-        ):
+        elif is_numeral_junk_word(word) and freq > 20000:
             entries[(word, syls)] = 20000
             repaired += 1
     repaired += apply_ime_preferences(entries)
@@ -448,14 +477,9 @@ def repair_fuzzy_collisions(entries: dict) -> int:
             if prev is None or freq > prev[1] or (freq == prev[1] and word < prev[0]):
                 heads[py] = (word, freq, syls)
         for py, (word, freq, syls) in heads.items():
-            if freq < 4000 or len(word) < 2:
+            if freq < 4000 or len(word) < 2 or word in IME_FREQ_CAPS:
                 continue
-            if (
-                len(word) == 2
-                and word[0] in NUMERAL_DIGITS
-                and word[1] in "是的了"
-                and word not in KEEP_SHI_COMPOUNDS
-            ):
+            if is_numeral_junk_word(word):
                 continue
             target = freq
             for i, syl in enumerate(syls):
@@ -587,6 +611,21 @@ def iter_open_yaml_paths(root: pathlib.Path, relative_globs):
                 yield path
 
 
+def is_clean_fill_word(word: str, common_chars: set, min_len: int = 2, max_len: int = 6) -> bool:
+    if not is_bmp_cjk_word(word) or not (min_len <= len(word) <= max_len):
+        return False
+    if len(word) >= 4 and len(set(word)) == 1:
+        return False
+    return all(ch in common_chars for ch in word)
+
+
+def parse_raw_weight(raw: str) -> int:
+    s = raw.strip()
+    if s.isdigit():
+        return int(s)
+    return 0
+
+
 def add_missing_open_words(
     paths,
     add_entry,
@@ -594,28 +633,39 @@ def add_missing_open_words(
     phrase_sources,
     phrase_py_map,
     char_py_map,
+    common_chars: set,
     source_name: str,
+    min_raw_by_file: dict | None = None,
 ):
-    """Add CJK words that open dictionaries have and dicts still lacks."""
+    """Add clean 2..6-char common-character CJK words that open dictionaries have and dicts still lacks."""
     added = 0
     skipped = 0
+    min_raw_by_file = min_raw_by_file or {}
     for path in paths:
+        min_raw = min_raw_by_file.get(path.name, 0)
         for parts in iter_yaml_entries(path):
             if not parts:
                 continue
             word = parts[0]
-            if not is_bmp_cjk_word(word) or not (2 <= len(word) <= 8):
+            if not is_clean_fill_word(word, common_chars, 2, 6):
                 continue
             if word in existing_words:
                 continue
             syls = []
+            raw_w = 0
             freq = FILL_FREQ_FLOOR
             if len(parts) >= 2 and not parts[1].isdigit():
                 syls = strip_pinyin_tones(parts[1])
                 if len(parts) >= 3:
+                    raw_w = parse_raw_weight(parts[2])
                     freq = fill_freq(parts[2])
             elif len(parts) >= 2 and parts[1].isdigit():
+                raw_w = parse_raw_weight(parts[1])
                 freq = fill_freq(parts[1])
+            if min_raw > 0 and raw_w < min_raw:
+                phrase_sources.append((word, freq))
+                skipped += 1
+                continue
             if len(syls) != len(word) or any(s not in BASE_SYLLABLES for s in syls):
                 annotated = annotate_word_pinyin(word, phrase_py_map, char_py_map)
                 if not annotated:
@@ -630,6 +680,249 @@ def add_missing_open_words(
                 skipped += 1
     print(f"[dict] fill {source_name} added={added} skipped={skipped}")
     return added
+
+
+def fnv64a_bytes(raw: bytes) -> int:
+    h = 0xCBF29CE484222325
+    for b in raw:
+        h ^= b
+        h = (h * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return h
+
+
+def pack_imcb_v2_vocab(max_bid: int, id_to_word_bytes: dict[int, bytes]) -> tuple[bytes, int]:
+    """Pack IMCB v2 self-contained zero-copy vocab section:
+      idWordOffsets:   (max_bid + 2) * uint32 (1-based CSR into wordBlob)
+      wordHashDir:     65537 * uint32 (bucket = fnv64a(word) >> 48)
+      wordHashEntries: hashCount * (hashLo32 uint32, wordID uint32)
+      wordBlob:        wordBlobLen bytes
+    """
+    id_word_offsets = [0] * (max_bid + 2)
+    word_blob = bytearray()
+    buckets: list[list[tuple[int, int]]] = [[] for _ in range(65536)]
+
+    for bid in range(1, max_bid + 1):
+        id_word_offsets[bid] = len(word_blob)
+        wb = id_to_word_bytes.get(bid, b"")
+        if wb:
+            word_blob += wb
+            h = fnv64a_bytes(wb)
+            buckets[h >> 48].append((h & 0xFFFFFFFF, bid))
+    id_word_offsets[max_bid + 1] = len(word_blob)
+
+    hash_dir = [0] * 65537
+    hash_entries = bytearray()
+    cursor = 0
+    for b in range(65536):
+        hash_dir[b] = cursor
+        lst = buckets[b]
+        if lst:
+            lst.sort()
+            for h_lo, bid in lst:
+                hash_entries += struct.pack("<II", h_lo, bid)
+            cursor += len(lst)
+    hash_dir[65536] = cursor
+
+    sec = bytearray()
+    sec += struct.pack(f"<{len(id_word_offsets)}I", *id_word_offsets)
+    sec += struct.pack("<65537I", *hash_dir)
+    sec += hash_entries
+    sec += word_blob
+    return bytes(sec), len(word_blob)
+
+
+def write_imcb_v2(
+    bi_path: pathlib.Path,
+    max_bid: int,
+    entry_cnt: int,
+    fallback_cost: int,
+    min_cost: int,
+    offsets_bytes: bytes,
+    flat_entries: bytes | bytearray,
+    id_to_word_bytes: dict[int, bytes],
+) -> None:
+    vocab_sec, blob_len = pack_imcb_v2_vocab(max_bid, id_to_word_bytes)
+    pad_len = (4 - (len(flat_entries) % 4)) % 4
+    bi_path.parent.mkdir(parents=True, exist_ok=True)
+    with bi_path.open("wb") as f:
+        f.write(struct.pack("<4sIIIHhI", b"IMCB", 2, max_bid, entry_cnt, fallback_cost, min_cost, blob_len))
+        f.write(offsets_bytes)
+        f.write(flat_entries)
+        if pad_len:
+            f.write(b"\x00" * pad_len)
+        f.write(vocab_sec)
+
+
+def extract_id_to_word_from_imcd_v1(dict_path: pathlib.Path) -> dict[int, bytes]:
+    data = dict_path.read_bytes()
+    if len(data) < 16 or data[:4] != b"IMCD":
+        raise ValueError(f"bad IMCD magic in {dict_path}")
+    ver = struct.unpack_from("<I", data, 4)[0]
+    if ver == 1:
+        _, _, syl_cnt, ent_cnt = struct.unpack_from("<4sIII", data, 0)
+        pos = 16
+        for _ in range(syl_cnt):
+            pos += 1 + data[pos]
+        id_to_word: dict[int, bytes] = {}
+        for _ in range(ent_cnt):
+            wl = data[pos]
+            wb = data[pos + 1 : pos + 1 + wl]
+            pos += 1 + wl
+            ns = data[pos]
+            pos += 1 + 2 * ns
+            _, bid = struct.unpack_from("<HI", data, pos)
+            pos += 6
+            if bid > 0 and bid not in id_to_word:
+                id_to_word[bid] = wb
+        return id_to_word
+    if ver == 2:
+        if len(data) < 320:
+            raise ValueError(f"truncated IMCD v2 header in {dict_path}")
+        wb_off, wb_len, _ = struct.unpack_from("<QII", data, 64 + 1 * 16)
+        en_off, en_len, en_cnt = struct.unpack_from("<QII", data, 64 + 3 * 16)
+        bv_off, bv_len, bv_cnt = struct.unpack_from("<QII", data, 64 + 4 * 16)
+        if wb_off + wb_len > len(data) or en_off + en_len > len(data):
+            raise ValueError(f"truncated IMCD v2 sections in {dict_path}")
+        word_blob = data[wb_off : wb_off + wb_len]
+        id_to_word = {}
+        # Fast path: read SecBigramVocab (section 4: bid -> best entryIdx) directly
+        if bv_cnt >= 2 and bv_len >= bv_cnt * 4 and bv_off + bv_len <= len(data):
+            entry_indices = struct.unpack_from(f"<{bv_cnt}I", data, bv_off)
+            for bid in range(1, bv_cnt):
+                eidx = entry_indices[bid]
+                if eidx < en_cnt:
+                    w0, w1, _ = struct.unpack_from("<III", data, en_off + eidx * 12)
+                    woff = w0 & 0x07FFFFFF
+                    wlen = (w1 >> 24) & 0xFF
+                    if wlen > 0 and woff + wlen <= wb_len:
+                        id_to_word[bid] = word_blob[woff : woff + wlen]
+            return id_to_word
+        # Fallback: scan SecEntries using core/dict.go v2Entry bitmasks
+        for i in range(en_cnt):
+            w0, w1, w2 = struct.unpack_from("<III", data, en_off + i * 12)
+            bid = w2 & 0x000FFFFF
+            if bid > 0 and bid not in id_to_word:
+                woff = w0 & 0x07FFFFFF
+                wlen = (w1 >> 24) & 0xFF
+                if wlen > 0 and woff + wlen <= wb_len:
+                    id_to_word[bid] = word_blob[woff : woff + wlen]
+        return id_to_word
+    raise ValueError(f"unsupported IMCD version v{ver} in {dict_path}")
+
+
+def upgrade_bigram_to_v2(in_imcb: pathlib.Path, dict_path: pathlib.Path, out_imcb: pathlib.Path) -> None:
+    t0 = time.time()
+    data = in_imcb.read_bytes()
+    if len(data) < 24 or data[:4] != b"IMCB":
+        raise ValueError(f"bad IMCB file: {in_imcb}")
+    _, ver, max_bid, entry_cnt, fb_cost, min_cost, _ = struct.unpack_from("<4sIIIHhI", data, 0)
+    if ver not in (1, 2):
+        raise ValueError(f"unsupported IMCB version {ver}")
+    off_bytes_len = (max_bid + 2) * 4
+    ent_bytes_len = entry_cnt * 6
+    if 24 + off_bytes_len + ent_bytes_len > len(data):
+        raise ValueError(f"truncated IMCB CSR in {in_imcb}")
+    offsets_bytes = data[24 : 24 + off_bytes_len]
+    flat_entries = data[24 + off_bytes_len : 24 + off_bytes_len + ent_bytes_len]
+
+    id_to_word = extract_id_to_word_from_imcd_v1(dict_path)
+    write_imcb_v2(out_imcb, max_bid, entry_cnt, fb_cost, min_cost, offsets_bytes, flat_entries, id_to_word)
+    print(
+        f"[bigram] upgraded IMCB v{ver} -> v2 vocab={len(id_to_word)}/{max_bid} edges={entry_cnt} "
+        f"size={out_imcb.stat().st_size / (1024 * 1024):.2f}MB ({time.time() - t0:.2f}s) -> {out_imcb}"
+    )
+
+
+def load_imca_edges(path: pathlib.Path):
+    """Load open sentence next-word bigrams and trigrams from an IMCA v1 or v2 association table."""
+    data = path.read_bytes()
+    if len(data) < 24 or data[:4] != b"IMCA":
+        raise ValueError(f"bad IMCA file: {path}")
+    ver = struct.unpack_from("<I", data, 4)[0]
+    if ver == 1:
+        _, _, wcnt, bicnt, tricnt, _ = struct.unpack_from("<4sIIIII", data, 0)
+        pos = 24
+        words = [""]
+        for _ in range(wcnt):
+            n = data[pos]
+            pos += 1
+            words.append(data[pos : pos + n].decode("utf-8"))
+            pos += n
+        offs = struct.unpack_from(f"<{wcnt + 2}I", data, pos)
+        pos += 4 * (wcnt + 2)
+        entries = data[pos : pos + 6 * bicnt]
+        pos += 6 * bicnt
+
+        bi_edges = []
+        for pid in range(1, wcnt + 1):
+            prev_w = words[pid]
+            s, e = offs[pid], offs[pid + 1]
+            for k in range(s, e):
+                nid, sc = struct.unpack_from("<IH", entries, k * 6)
+                if 0 < nid <= wcnt:
+                    bi_edges.append((prev_w, words[nid], sc))
+
+        tri_edges = []
+        for _ in range(tricnt):
+            if pos + 10 > len(data):
+                break
+            id1, id2, n_items = struct.unpack_from("<IIH", data, pos)
+            pos += 10
+            w1 = words[id1] if 0 < id1 <= wcnt else ""
+            w2 = words[id2] if 0 < id1 <= wcnt and 0 < id2 <= wcnt else ""
+            for _ in range(n_items):
+                nid, sc = struct.unpack_from("<IH", data, pos)
+                pos += 6
+                if w1 and w2 and 0 < nid <= wcnt:
+                    tri_edges.append((w1, w2, words[nid], sc))
+        return bi_edges, tri_edges
+
+    if ver == 2:
+        if len(data) < 32:
+            raise ValueError(f"truncated IMCA v2 header in {path}")
+        _, _, wcnt, bicnt, tri_kcnt, tri_ecnt, blob_len, _ = struct.unpack_from("<4sIIIIIII", data, 0)
+        pos = 32
+        tri_keys = struct.unpack_from(f"<{tri_kcnt}Q", data, pos) if tri_kcnt else ()
+        pos += 8 * tri_kcnt + 4 * 257
+        w_offs = struct.unpack_from(f"<{wcnt + 2}I", data, pos)
+        pos += 4 * (wcnt + 2)
+        bi_offs = struct.unpack_from(f"<{wcnt + 2}I", data, pos)
+        pos += 4 * (wcnt + 2)
+        tri_offs = struct.unpack_from(f"<{tri_kcnt + 1}I", data, pos)
+        pos += 4 * (tri_kcnt + 1)
+        bi_entries = data[pos : pos + 6 * bicnt]
+        pos += 6 * bicnt
+        tri_entries = data[pos : pos + 6 * tri_ecnt]
+        pos += 6 * tri_ecnt
+        blob = data[pos : pos + blob_len]
+
+        words = [""]
+        for wid in range(1, wcnt + 1):
+            words.append(blob[w_offs[wid] : w_offs[wid + 1]].decode("utf-8"))
+
+        bi_edges = []
+        for pid in range(1, wcnt + 1):
+            prev_w = words[pid]
+            s, e = bi_offs[pid], bi_offs[pid + 1]
+            for k in range(s, e):
+                nid, sc = struct.unpack_from("<IH", bi_entries, k * 6)
+                if 0 < nid <= wcnt:
+                    bi_edges.append((prev_w, words[nid], sc))
+
+        tri_edges = []
+        for idx, key64 in enumerate(tri_keys):
+            id1 = (key64 >> 32) & 0xFFFFFFFF
+            id2 = key64 & 0xFFFFFFFF
+            w1 = words[id1] if 0 < id1 <= wcnt else ""
+            w2 = words[id2] if 0 < id2 <= wcnt else ""
+            s, e = tri_offs[idx], tri_offs[idx + 1]
+            for k in range(s, e):
+                nid, sc = struct.unpack_from("<IH", tri_entries, k * 6)
+                if w1 and w2 and 0 < nid <= wcnt:
+                    tri_edges.append((w1, w2, words[nid], sc))
+        return bi_edges, tri_edges
+
+    raise ValueError(f"unsupported IMCA version {ver} in {path}")
 
 
 def annotate_word_pinyin(word: str, phrase_py: dict, char_best_py: dict):
@@ -701,20 +994,31 @@ def main():
     ap.add_argument("--rime-ice", default="/tmp/rime-ice/cn_dicts", help="Path to rime-ice/cn_dicts")
     ap.add_argument("--supplement", default="dicts/supplement.dict.yaml", help="Path to supplement YAML")
     ap.add_argument("--out-dir", default="dicts", help="Output directory for imecore_dict.bin & imecore_bigram.bin")
-    ap.add_argument("--max-tencent", type=int, default=2000000, help="Cap annotated tencent entries; default imports the full open list")
+    ap.add_argument("--ext-floor", type=int, default=280, help="Min frequency for clean 2-6 char rime-ice/ext entries (<=1600 rawCost)")
+    ap.add_argument("--max-tencent", type=int, default=2000000, help="Cap annotated tencent entries; default imports clean 3-6 char phrases")
     ap.add_argument("--frost", default="/tmp/rime-frost", help="Optional rime-frost checkout used only to fill missing words")
     ap.add_argument("--wanxiang", default="/tmp/rime-wanxiang", help="Optional rime-wanxiang checkout used only to fill missing words")
+    ap.add_argument("--assoc-bigrams", default="", help="Optional IMCA imecore_assoc.bin path to blend open sentence bigrams into IMCB")
     ap.add_argument("--max-bigram-vocab", type=int, default=180000, help="Vocab size assigned bigramIDs")
     ap.add_argument("--max-bigrams", type=int, default=3200000, help="Maximum bigram edges stored in IMCB")
     ap.add_argument("--dump-queries", default="", help="Optional path to dump stratified training queries TSV")
+    ap.add_argument("--v1-only", action="store_true", help="Keep imecore_dict.bin in raw IMCD v1 format without running cmd/dicts-compile")
+    ap.add_argument("--upgrade-bigram-v2", default="", help="Offline lossless upgrade of IMCB v1/v2 to self-contained IMCB v2")
+    ap.add_argument("--dict", default="dicts/imecore_dict.bin", help="IMCD v1/v2 path used by --upgrade-bigram-v2")
+    ap.add_argument("--out", default="", help="Output path used by --upgrade-bigram-v2")
     args = ap.parse_args()
+
+    if args.upgrade_bigram_v2:
+        out_p = pathlib.Path(args.out) if args.out else (pathlib.Path(args.out_dir) / "imecore_bigram.bin")
+        upgrade_bigram_to_v2(pathlib.Path(args.upgrade_bigram_v2), pathlib.Path(args.dict), out_p)
+        return
 
     t0 = time.time()
     cn = pathlib.Path(args.rime_ice)
     out_dir = pathlib.Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # entries[(word, syls_tuple)] = (freq, source_priority)
+    # entries[(word, syls_tuple)] = freq
     entries = {}
     char_best = {}       # ch -> (freq, syl)
     phrase_best = {}     # word -> (freq, syls_tuple) for annotating tencent
@@ -755,11 +1059,15 @@ def main():
                 entries[akey] = freq
         return True
 
-    # 1. Load 8105 standard chars
+    # 1. Load 8105 standard chars & build common character set for clean fill filtering
     c8105 = 0
+    common_chars = set()
     for parts in iter_yaml_entries(cn / "8105.dict.yaml"):
         if len(parts) >= 3 and parts[2].isdigit():
-            if add_entry(parts[0], parts[1].split(), max(int(parts[2]), 1)):
+            f = max(int(parts[2]), 1)
+            if f >= 50:
+                common_chars.add(parts[0])
+            if add_entry(parts[0], parts[1].split(), f):
                 c8105 += 1
 
     # 2. Load 41448 extended chars (only fill missing single-char readings with low weight=1)
@@ -783,16 +1091,19 @@ def main():
                 if 2 <= len(w) <= 8:
                     phrase_sources.append((w, f))
 
-    # 4. Load ext.dict.yaml (extended phrases, assign conservative freq=180 so base wins ties)
+    # 4. Load ext.dict.yaml: lift clean 2-6 char common-char phrases to args.ext_floor (rawCost <= 1600)
+    #    so genuine rime-ice/ext words enter prefix/continuation/association/jianpin indexes while base stays primary.
     cext = 0
     for parts in iter_yaml_entries(cn / "ext.dict.yaml"):
         if len(parts) >= 2:
             w, py = parts[0], parts[1].split()
             f = int(parts[2]) if len(parts) >= 3 and parts[2].isdigit() else 100
-            if add_entry(w, py, max(f, 80)):
+            floor = args.ext_floor if is_clean_fill_word(w, common_chars, 2, 6) else 80
+            eff_f = max(f, floor)
+            if add_entry(w, py, eff_f):
                 cext += 1
                 if 2 <= len(w) <= 8:
-                    phrase_sources.append((w, max(f, 80)))
+                    phrase_sources.append((w, eff_f))
 
     # 5. Load supplement.dict.yaml (fills missing modern terms & colloquial readings!)
     csup = 0
@@ -827,16 +1138,10 @@ def main():
                 existing_words.add(w)
                 coth += 1
 
-    # 7. Annotate tencent.dict.yaml (keep clean 3-8 char modern collocations not already in base/ext,
-    #    and ALSO use ALL tencent phrases for bigram mining!)
+    # 7. Annotate tencent.dict.yaml: keep clean 3-6 char common-char collocations not already in base/ext,
+    #    and ALSO use ALL 2-8 char tencent phrases for bigram mining!
     cten_added = 0
     cten_bi = 0
-    # Restrict tencent additions to common 8105 chars so rare-char noise stays out.
-    common_chars = set()
-    for parts in iter_yaml_entries(cn / "8105.dict.yaml"):
-        if len(parts) >= 3 and parts[2].isdigit() and int(parts[2]) >= 50:
-            common_chars.add(parts[0])
-
     for parts in iter_yaml_entries(cn / "tencent.dict.yaml"):
         w = parts[0]
         if not is_cjk_word(w):
@@ -844,37 +1149,53 @@ def main():
         if 2 <= len(w) <= 8:
             phrase_sources.append((w, 120))
             cten_bi += 1
-        if cten_added < args.max_tencent and 3 <= len(w) <= 8 and w not in existing_words:
-            if all(ch in common_chars for ch in w):
-                py = annotate_word_pinyin(w, phrase_py_map, char_py_map)
-                if py and add_entry(w, list(py), 90):
-                    existing_words.add(w)
-                    cten_added += 1
+        if cten_added < args.max_tencent and w not in existing_words and is_clean_fill_word(w, common_chars, 3, 6):
+            py = annotate_word_pinyin(w, phrase_py_map, char_py_map)
+            if py and add_entry(w, list(py), 90):
+                existing_words.add(w)
+                cten_added += 1
 
-    # Fill remaining gaps from other open IME dictionaries. Existing rime-ice
-    # weights stay untouched; only missing word forms are imported.
+    # Fill remaining lexical gaps from curated open IME dictionaries (clean 2-6 char common-char words only;
+    # skip Wubi/shorthand 4-code tables and ultra-noisy synthetic bigrams).
     frost_root = pathlib.Path(args.frost) if args.frost else None
     wanxiang_root = pathlib.Path(args.wanxiang) if args.wanxiang else None
     frost_paths = list(iter_open_yaml_paths(frost_root, [
         "cn_dicts/base.dict.yaml",
         "cn_dicts/ext.dict.yaml",
-        "cn_dicts/tencent.dict.yaml",
         "cn_dicts/others.dict.yaml",
-        "cn_dicts_common/*.dict.yaml",
-        "cn_dicts_cell/*.dict.yaml",
+        "cn_dicts_common/chengyu.dict.yaml",
+        "cn_dicts_common/word.dict.yaml",
+        "cn_dicts_cell/computer.dict.yaml",
+        "cn_dicts_cell/exthot.dict.yaml",
+        "cn_dicts_cell/food.dict.yaml",
+        "cn_dicts_cell/geography.dict.yaml",
+        "cn_dicts_cell/history.dict.yaml",
+        "cn_dicts_cell/idiom.dict.yaml",
+        "cn_dicts_cell/industry_product.dict.yaml",
+        "cn_dicts_cell/inputmethod.dict.yaml",
+        "cn_dicts_cell/literature.dict.yaml",
+        "cn_dicts_cell/place.dict.yaml",
+        "cn_dicts_cell/shulihua.dict.yaml",
+        "cn_dicts_cell/sport.dict.yaml",
     ]))
     wanxiang_paths = list(iter_open_yaml_paths(wanxiang_root, [
-        "dicts/jichu.dict.yaml",
         "dicts/duoyin.dict.yaml",
         "dicts/diming.dict.yaml",
-        "dicts/mingren.dict.yaml",
-        "dicts/yiren.dict.yaml",
+        "dicts/jichu.dict.yaml",
     ]))
     cfrost = add_missing_open_words(
-        frost_paths, add_entry, existing_words, phrase_sources, phrase_py_map, char_py_map, "frost"
+        frost_paths, add_entry, existing_words, phrase_sources, phrase_py_map, char_py_map, common_chars, "frost"
     ) if frost_paths else 0
     cwx = add_missing_open_words(
-        wanxiang_paths, add_entry, existing_words, phrase_sources, phrase_py_map, char_py_map, "wanxiang"
+        wanxiang_paths,
+        add_entry,
+        existing_words,
+        phrase_sources,
+        phrase_py_map,
+        char_py_map,
+        common_chars,
+        "wanxiang",
+        min_raw_by_file={"jichu.dict.yaml": 500},
     ) if wanxiang_paths else 0
 
     n_repaired = repair_anomalous_freqs(entries)
@@ -923,7 +1244,7 @@ def main():
     unigram_left = collections.defaultdict(float)
     unigram_right = collections.defaultdict(float)
 
-    # Mine word-level & char-level bigrams from all 1.88M open-source phrases
+    # Mine word-level & char-level bigrams from all open-source phrases
     for w, f in phrase_sources:
         # Sublinear frequency weight prevents extreme single outliers from drowning normal collocations
         wt = math.log1p(f)
@@ -972,10 +1293,63 @@ def main():
                     unigram_left[id1] += wt * 0.7
                     unigram_right[id2] += wt * 0.7
 
+    # Optional: blend open sentence next-word bigrams/trigrams from IMCA (imecore_assoc.bin)
+    assoc_blended = 0
+    if args.assoc_bigrams:
+        assoc_path = pathlib.Path(args.assoc_bigrams)
+        if assoc_path.exists():
+            imca_bi, imca_tri = load_imca_edges(assoc_path)
+            for prev_w, nxt_w, sc in imca_bi:
+                if sc < 120:
+                    continue
+                id1 = word_to_bid.get(prev_w)
+                id2 = word_to_bid.get(nxt_w)
+                if id1 and id2:
+                    wt = min(28.0, sc / 140.0)
+                    bi_counts[(id1, id2)] += wt
+                    unigram_left[id1] += wt
+                    unigram_right[id2] += wt
+                    assoc_blended += 1
+            for w1, w2, nxt_w, sc in imca_tri:
+                if sc < 160:
+                    continue
+                joined_prev = w1 + w2
+                id1 = word_to_bid.get(joined_prev)
+                id2 = word_to_bid.get(nxt_w)
+                if id1 and id2:
+                    wt = min(24.0, sc / 150.0)
+                    bi_counts[(id1, id2)] += wt
+                    unigram_left[id1] += wt
+                    unigram_right[id2] += wt
+                    assoc_blended += 1
+            print(f"[bigram] blended {assoc_blended} sentence transitions from {assoc_path}")
+
+    # Propagate incoming locative/verb transitions from 2-3 char place stems (e.g. 深圳, 北京, 广东)
+    # to their common administrative compounds (深圳市, 北京市, 广东省) so cross-phrase utterances
+    # such as 我在->深圳市 / 在->深圳市 / 去->杭州市 inherit attested corpus transitions.
+    stem_to_admin = collections.defaultdict(list)
+    for w, bid in word_to_bid.items():
+        if 3 <= len(w) <= 4 and w[-1] in ("市", "省", "区") and word_freq.get(w, 0) >= 50000:
+            stem_id = word_to_bid.get(w[:-1])
+            if stem_id:
+                stem_to_admin[stem_id].append(bid)
+    admin_propagated = 0
+    for (id1, id2), cnt in list(bi_counts.items()):
+        if cnt >= 3.5 and id2 in stem_to_admin:
+            prop_wt = cnt * 0.75
+            for admin_bid in stem_to_admin[id2]:
+                if id1 != admin_bid:
+                    bi_counts[(id1, admin_bid)] += prop_wt
+                    unigram_left[id1] += prop_wt
+                    unigram_right[admin_bid] += prop_wt
+                    admin_propagated += 1
+    if admin_propagated:
+        print(f"[bigram] propagated {admin_propagated} place-stem transitions to 市/省/区 compounds")
+
     total_bi = sum(bi_counts.values()) + 1.0
     fallback_cost = 400
 
-    # Score transitions by smoothed negative PMI + conditional log-prob, mapped into [-120, 380]
+    # Score transitions by smoothed negative PMI + conditional log-prob, mapped into [-360, 380]
     scored_edges = []
     for (id1, id2), cnt in bi_counts.items():
         if cnt < 2.0:
@@ -1041,15 +1415,14 @@ def main():
             cur_off += len(lst)
     offsets[max_bid + 1] = cur_off
 
-    # Write IMCB v1
+    # Write IMCB v2 (with self-contained zero-copy vocabulary section)
     bi_path = out_dir / "imecore_bigram.bin"
-    with bi_path.open("wb") as f:
-        f.write(struct.pack("<4sIIIHhI", b"IMCB", 1, max_bid, cur_off, fallback_cost, min_cost, 0))
-        f.write(struct.pack(f"<{len(offsets)}I", *offsets))
-        f.write(flat_entries)
+    id_to_word_bytes = {bid: w.encode("utf-8") for w, bid in word_to_bid.items()}
+    offsets_bytes = struct.pack(f"<{len(offsets)}I", *offsets)
+    write_imcb_v2(bi_path, max_bid, cur_off, fallback_cost, min_cost, offsets_bytes, flat_entries, id_to_word_bytes)
 
     print(
-        f"[bigram] vocab={max_bid} edges={cur_off} minCost={min_cost} fallback={fallback_cost} "
+        f"[bigram] IMCB v2 vocab={max_bid} edges={cur_off} minCost={min_cost} fallback={fallback_cost} "
         f"size={bi_path.stat().st_size / (1024*1024):.2f}MB ({time.time()-t_bi:.2f}s)"
     )
 
@@ -1082,11 +1455,22 @@ def main():
     with dict_path.open("wb") as f:
         f.write(buf)
     print(
-        f"[dict] wrote {dict_path} entries={len(sorted_entries)} "
+        f"[dict] wrote raw IMCD v1 {dict_path} entries={len(sorted_entries)} "
         f"size={dict_path.stat().st_size / (1024*1024):.2f}MB ({time.time()-t_wr:.2f}s)"
     )
 
-    # Optional: dump clean canonical + multi-word + user-history query pool for MLP rerank training
+    if not args.v1_only:
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        abs_dict = str(dict_path.resolve())
+        subprocess.run(
+            ["go", "run", "./cmd/dicts-compile", "-in", abs_dict, "-out", abs_dict],
+            cwd=repo_root,
+            check=True,
+        )
+
+    # Optional: dump clean canonical + multi-word + user-history query pool for MLP rerank training.
+    # Canonical targets are restricted to genuinely common words (f >= 15000, rawCost <= 1360) plus
+    # synthesized multi-word bigram sentences of common words, preventing rare-target frequency inversion!
     if args.dump_queries:
         rng = random.Random(20261218)
         pool_2 = []
@@ -1095,34 +1479,40 @@ def main():
         user_alt = []
         seen_py = {}
         # sorted_entries is already sorted descending by frequency, so the first entry per pinyin
-        # is guaranteed to be the canonical highest-frequency target (prevents inverted rare-homophone bias).
+        # is guaranteed to be the canonical highest-frequency target.
         for (w, syls), f in sorted_entries:
             py = "".join(syls)
+            rc = entry_costs[(w, syls)]
             if py in seen_py:
-                # Secondary homophones are ONLY used in the explicit user_hit=1 personalization slice
-                if len(w) == 2 and f >= 800 and len(user_alt) < 4000 and seen_py[py] == 1:
+                # Secondary homophones are ONLY used in the explicit user_hit=1 personalization slice,
+                # and must themselves be reasonably common (f >= 15000) so base rawCost weights never invert.
+                if len(w) == 2 and f >= 15000 and rc <= 1360 and len(user_alt) < 2400 and seen_py[py] == 1:
                     user_alt.append((py, w, f, 1))
                     seen_py[py] = 2
                 continue
             seen_py[py] = 1
-            if len(w) == 2 and f >= 200:
+            if f < 15000 or rc > 1360:
+                continue
+            if len(w) == 2:
                 pool_2.append((py, w, f, 0))
-            elif 3 <= len(w) <= 4 and f >= 150:
+            elif 3 <= len(w) <= 4:
                 pool_34.append((py, w, f, 0))
-            elif 5 <= len(w) <= 8 and f >= 100:
+            elif 5 <= len(w) <= 8:
                 pool_long.append((py, w, f, 0))
 
-        # Also synthesize natural 2-phrase compound sentences (4..8 chars) from high-freq bigrams
+        # Synthesize natural 2-phrase compound sentences (4..8 chars) from high-freq common words & strong bigrams
         bid_to_best = {}
         for (w, syls), f in sorted_entries:
+            if f < 20000:
+                continue
             bid = word_to_bid.get(w, 0)
-            if bid and bid not in bid_to_best and len(w) >= 2:
+            if bid and bid not in bid_to_best and 2 <= len(w) <= 4:
                 bid_to_best[bid] = (w, "".join(syls), f)
 
         synth = []
         seen_synth_py = set()
-        for cost, id1, id2 in scored_edges[:150000]:
-            if cost > 120:
+        for cost, id1, id2 in scored_edges[:200000]:
+            if cost > 100:
                 continue
             a = bid_to_best.get(id1)
             b = bid_to_best.get(id2)
@@ -1130,11 +1520,11 @@ def main():
                 py = a[1] + b[1]
                 if py not in seen_synth_py and py not in seen_py:
                     seen_synth_py.add(py)
-                    synth.append((py, a[0] + b[0], 500, 0))
+                    synth.append((py, a[0] + b[0], min(a[2], b[2]), 0))
 
-        # Keep top-frequency head words + stratified sample so head readings stay rock-solid
-        head_2 = pool_2[:2000]
-        rest_2 = pool_2[2000:]
+        # Keep top-frequency head words + stratified common sample so head readings & tail order stay monotonic
+        head_2 = pool_2[:3000]
+        rest_2 = pool_2[3000:]
         rng.shuffle(rest_2)
         rng.shuffle(pool_34)
         rng.shuffle(pool_long)
@@ -1144,10 +1534,10 @@ def main():
         selected = (
             head_2
             + rest_2[:3000]
-            + pool_34[:7000]
-            + pool_long[:4000]
-            + synth[:6000]
-            + user_alt[:2000]
+            + pool_34[:5000]
+            + pool_long[:2000]
+            + synth[:8000]
+            + user_alt[:1200]
         )
         rng.shuffle(selected)
         qpath = pathlib.Path(args.dump_queries)

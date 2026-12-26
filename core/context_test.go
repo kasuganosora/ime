@@ -110,3 +110,19 @@ func TestFocusRestoresAssociationAndBoundariesClearIt(t *testing.T) {
 		}
 	}
 }
+
+func TestMultiSyllableAttestedContextPromotion(t *testing.T) {
+	eng := loadDictsEngine(t)
+	for _, tc := range []struct{ keys, prev, want string }{
+		{"biancheng", "学习", "编程"},
+		{"youyong", "去", "游泳"},
+		{"huifu", "数据", "恢复"},
+		{"renshi", "公司", "人事"},
+	} {
+		got := eng.ConvertWithContext(tc.keys, tc.prev)
+		if len(got) == 0 || got[0].Word != tc.want {
+			t.Errorf("ConvertWithContext(%q, %q) top = %v, want %s", tc.keys, tc.prev, assocWords(got, 5), tc.want)
+		}
+	}
+}
+

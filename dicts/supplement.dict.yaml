@@ -3,7 +3,7 @@
 # Format: word<TAB>pinyin<TAB>weight
 ---
 name: imecore_supplement
-version: "2026-12-18"
+version: "2026-12-25"
 sort: by_weight
 ...
 # Colloquial readings omitted by rime-ice
@@ -184,3 +184,269 @@ sort: by_weight
 好勒	hao lei	80000
 这月	zhe yue	90000
 麻烦看下	ma fan kan xia	90000
+
+# Missing single-syllable readings & characters omitted or underweighted upstream
+俩	lia	180000
+拽	zhuai	60000
+挼	rua	20000
+嗯	hm	30000
+噷	hm	10000
+欻	chua	15000
+
+# Linux / IBus / Input Method / Desktop / Systems / Developer / AI vocabulary
+开源	kai yuan	220000
+开源软件	kai yuan ruan jian	160000
+开源社区	kai yuan she qu	140000
+开源项目	kai yuan xiang mu	150000
+编程	bian cheng	260000
+学习编程	xue xi bian cheng	150000
+简拼	jian pin	170000
+全拼	quan pin	170000
+双拼	shuang pin	160000
+混拼	hun pin	120000
+模糊音	mo hu yin	160000
+自动纠错	zi dong jiu cuo	160000
+拼写纠错	pin xie jiu cuo	130000
+候选词	hou xuan ci	150000
+候选栏	hou xuan lan	140000
+候选框	hou xuan kuang	140000
+预编辑	yu bian ji	130000
+上屏	shang ping	140000
+选词	xuan ci	140000
+词库	ci ku	170000
+用户词库	yong hu ci ku	150000
+系统词库	xi tong ci ku	140000
+词频	ci pin	150000
+重排	chong pai	140000
+重排序	chong pai xu	140000
+联想词	lian xiang ci	140000
+中文输入法	zhong wen shu ru fa	160000
+拼音输入法	pin yin shu ru fa	160000
+全角	quan jiao	150000
+半角	ban jiao	150000
+简体	jian ti	160000
+繁体	fan ti	160000
+简繁转换	jian fan zhuan huan	140000
+错别字	cuo bie zi	150000
+命令行	ming ling hang	170000
+命令行	ming ling xing	150000
+发行版	fa xing ban	160000
+软件包	ruan jian bao	160000
+包管理器	bao guan li qi	140000
+软件源	ruan jian yuan	130000
+镜像源	jing xiang yuan	130000
+滚动更新	gun dong geng xin	120000
+桌面环境	zhuo mian huan jing	160000
+窗口管理器	chuang kou guan li qi	130000
+显示服务器	xian shi fu wu qi	120000
+终端模拟器	zhong duan mo ni qi	120000
+系统托盘	xi tong tuo pan	140000
+托盘图标	tuo pan tu biao	130000
+状态栏	zhuang tai lan	150000
+剪贴板	jian tie ban	160000
+剪切板	jian qie ban	130000
+快捷键	kuai jie jian	170000
+环境变量	huan jing bian liang	160000
+配置文件	pei zhi wen jian	170000
+系统设置	xi tong she zhi	160000
+系统服务	xi tong fu wu	150000
+守护进程	shou hu jin cheng	140000
+内核模块	nei he mo kuai	130000
+内核态	nei he tai	130000
+用户态	yong hu tai	130000
+驱动程序	qu dong cheng xu	150000
+文件系统	wen jian xi tong	160000
+文件描述符	wen jian miao shu fu	130000
+套接字	tao jie zi	140000
+软链接	ruan lian jie	140000
+硬链接	ying lian jie	130000
+挂载点	gua zai dian	130000
+分区表	fen qu biao	130000
+引导加载	yin dao jia zai	120000
+虚拟机	xu ni ji	160000
+容器化	rong qi hua	140000
+容器镜像	rong qi jing xiang	130000
+镜像仓库	jing xiang cang ku	130000
+协程	xie cheng	160000
+泛型	fan xing	140000
+死锁	si suo	150000
+私钥	si yao	160000
+公钥	gong yao	160000
+解密	jie mi	160000
+加密	jia mi	170000
+主键	zhu jian	140000
+外键	wai jian	130000
+视图	shi tu	150000
+共识	gong shi	150000
+告警	gao jing	160000
+限流	xian liu	150000
+熔断	rong duan	140000
+熔断降级	rong duan jiang ji	120000
+运维	yun wei	170000
+灰度发布	hui du fa bu	140000
+蓝绿发布	lan lv fa bu	140000
+链路追踪	lian lu zhui zong	130000
+服务发现	fu wu fa xian	130000
+代码仓库	dai ma cang ku	140000
+版本控制	ban ben kong zhi	150000
+分支管理	fen zhi guan li	130000
+拉取请求	la qu qing qiu	130000
+合并请求	he bing qing qiu	140000
+代码审查	dai ma shen cha	140000
+持续集成	chi xu ji cheng	150000
+持续部署	chi xu bu shu	140000
+内存泄漏	nei cun xie lou	150000
+空指针	kong zhi zhen	140000
+线程池	xian cheng chi	140000
+连接池	lian jie chi	140000
+回调函数	hui diao han shu	140000
+依赖注入	yi lai zhu ru	130000
+中间件	zhong jian jian	150000
+正则表达式	zheng ze biao da shi	150000
+接口文档	jie kou wen dang	140000
+数据库索引	shu ju ku suo yin	130000
+微架构	wei jia gou	120000
+数据恢复	shu ju hui fu	140000
+注意力机制	zhu yi li ji zhi	140000
+思维链	si wei lian	130000
+检索增强	jian suo zeng qiang	130000
+微调	wei tiao	150000
+蒸馏	zheng liu	140000
+过拟合	guo ni he	130000
+欠拟合	qian ni he	120000
+损失函数	sun shi han shu	140000
+激活函数	ji huo han shu	140000
+反向传播	fan xiang chuan bo	140000
+梯度下降	ti du xia jiang	140000
+归一化	gui yi hua	140000
+卷积	juan ji	140000
+池化	chi hua	130000
+张量	zhang liang	150000
+向量	xiang liang	170000
+
+# Prefecture cities & major urban districts
+北京市	bei jing shi	320000
+上海市	shang hai shi	320000
+广州市	guang zhou shi	280000
+深圳市	shen zhen shi	320000
+杭州市	hang zhou shi	240000
+成都市	cheng du shi	240000
+重庆市	chong qing shi	240000
+武汉市	wu han shi	240000
+南京市	nan jing shi	240000
+苏州市	su zhou shi	220000
+天津市	tian jin shi	220000
+西安市	xi an shi	220000
+郑州市	zheng zhou shi	200000
+长沙市	chang sha shi	200000
+东莞市	dong guan shi	200000
+佛山市	fo shan shi	190000
+宁波市	ning bo shi	190000
+青岛市	qing dao shi	200000
+合肥市	he fei shi	190000
+无锡市	wu xi shi	180000
+厦门市	xia men shi	190000
+福州市	fu zhou shi	180000
+济南市	ji nan shi	190000
+沈阳市	shen yang shi	180000
+大连市	da lian shi	180000
+昆明市	kun ming shi	180000
+珠海市	zhu hai shi	180000
+惠州市	hui zhou shi	170000
+中山市	zhong shan shi	170000
+常州市	chang zhou shi	170000
+南通市	nan tong shi	170000
+温州市	wen zhou shi	180000
+嘉兴市	jia xing shi	170000
+绍兴市	shao xing shi	170000
+烟台市	yan tai shi	170000
+南昌市	nan chang shi	180000
+石家庄市	shi jia zhuang shi	180000
+太原市	tai yuan shi	170000
+哈尔滨市	ha er bin shi	180000
+长春市	chang chun shi	180000
+南宁市	nan ning shi	170000
+贵阳市	gui yang shi	170000
+海口市	hai kou shi	170000
+三亚市	san ya shi	170000
+兰州市	lan zhou shi	170000
+乌鲁木齐市	wu lu mu qi shi	170000
+南山区	nan shan qu	170000
+福田区	fu tian qu	170000
+宝安区	bao an qu	160000
+龙岗区	long gang qu	160000
+龙华区	long hua qu	150000
+罗湖区	luo hu qu	150000
+光明区	guang ming qu	140000
+海淀区	hai dian qu	180000
+朝阳区	chao yang qu	180000
+西城区	xi cheng qu	160000
+东城区	dong cheng qu	160000
+浦东新区	pu dong xin qu	180000
+徐汇区	xu hui qu	150000
+静安区	jing an qu	150000
+黄浦区	huang pu qu	150000
+闵行区	min hang qu	150000
+天河区	tian he qu	160000
+越秀区	yue xiu qu	150000
+海珠区	hai zhu qu	150000
+番禺区	pan yu qu	150000
+西湖区	xi hu qu	160000
+余杭区	yu hang qu	160000
+滨江区	bin jiang qu	160000
+萧山区	xiao shan qu	150000
+武侯区	wu hou qu	150000
+
+# Modern brands, apps & everyday conversational phrases
+高德地图	gao de di tu	180000
+高德	gao de	130000
+百度地图	bai du di tu	170000
+小红书	xiao hong shu	180000
+飞书	fei shu	170000
+企业微信	qi ye wei xin	170000
+腾讯会议	teng xun hui yi	170000
+哔哩哔哩	bi li bi li	170000
+拼多多	pin duo duo	180000
+美团外卖	mei tuan wai mai	170000
+大众点评	da zhong dian ping	160000
+网易云音乐	wang yi yun yin yue	160000
+瑞幸咖啡	rui xing ka fei	150000
+不好意思	bu hao yi si	240000
+打扰一下	da rao yi xia	150000
+问题不大	wen ti bu da	160000
+谢谢啦	xie xie la	150000
+收到了	shou dao le	170000
+没问题	mei wen ti	200000
+不客气	bu ke qi	180000
+帮我看一下	bang wo kan yi xia	160000
+今天下午	jin tian xia wu	180000
+明天早上	ming tian zao shang	170000
+明天下午	ming tian xia wu	170000
+晚上回家	wan shang hui jia	150000
+晚上回去	wan shang hui qu	140000
+干嘛呢	gan ma ne	140000
+在哪儿	zai na er	160000
+没事儿	mei shi er	150000
+一会儿	yi hui er	160000
+恢复出厂设置	hui fu chu chang she zhi	140000
+人事部门	ren shi bu men	140000
+去游泳	qu you yong	140000
+公司人事	gong si ren shi	130000
+使用开源	shi yong kai yuan	130000
+打开终端	da kai zhong duan	140000
+切换输入法	qie huan shu ru fa	140000
+我想吃饭	wo xiang chi fan	160000
+请把名字	qing ba ming zi	140000
+请把文件	qing ba wen jian	140000
+我在深圳市	wo zai shen zhen shi	150000
+在深圳市	zai shen zhen shi	160000
+很好吃	hen hao chi	120000
+很好睡	hen hao shui	400
+很好食	hen hao shi	400
+我操你妈	wo cao ni ma	450
+我草泥马	wo cao ni ma	350
+来南宫	lai nan gong	300
+点拗	dian ao	80
+
+
+

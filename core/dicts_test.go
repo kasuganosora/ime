@@ -289,3 +289,98 @@ func topWords(cands []Candidate, k int) []string {
 	}
 	return out
 }
+
+func TestDictsDec25VocabularySingleSyllableAndMonotonicTail(t *testing.T) {
+	eng := loadRealEngineWithMLP(t)
+	defer eng.SetRerankEnabled(false)
+
+	top1Cases := []struct {
+		pinyin string
+		want   string
+	}{
+		// Single-syllable heads (must never be stolen by 2-syllable splits)
+		{"tian", "天"},
+		{"lian", "连"},
+		{"yuan", "原"},
+		{"yue", "越"},
+		{"jue", "觉"},
+		{"tuan", "团"},
+		{"lia", "俩"},
+		{"zhuai", "拽"},
+		{"rua", "挼"},
+		{"chua", "欻"},
+		{"hm", "嗯"},
+		// Linux / IBus / developer / AI / place / modern supplement
+		{"kaiyuan", "开源"},
+		{"jianpin", "简拼"},
+		{"siyao", "私钥"},
+		{"xianliu", "限流"},
+		{"yunwei", "运维"},
+		{"gaojing", "告警"},
+		{"jiemi", "解密"},
+		{"xiangliang", "向量"},
+		{"zhangliang", "张量"},
+		{"chihua", "池化"},
+		{"minglinghang", "命令行"},
+		{"minglingxing", "命令行"},
+		{"dongguanshi", "东莞市"},
+		{"gaodeditu", "高德地图"},
+		{"lanlvfabu", "蓝绿发布"},
+		{"wentibuda", "问题不大"},
+		{"xiexiela", "谢谢啦"},
+		{"wentibud", "问题不大"},
+		{"dongguans", "东莞市"},
+		// lu/nu -> lv/nv habit typing
+		{"luyou", "路由"},
+		{"quluyou", "去旅游"},
+		{"luse", "绿色"},
+		{"falu", "法律"},
+		{"xiaolu", "效率"},
+		{"gailu", "概率"},
+		{"pinlu", "频率"},
+		{"fenbianlu", "分辨率"},
+		{"nuhai", "女孩"},
+		{"nushi", "女士"},
+		{"nuren", "女人"},
+		{"nupengyou", "女朋友"},
+		{"nusheng", "女生"},
+	}
+	for _, tc := range top1Cases {
+		got := eng.Convert(tc.pinyin)
+		if len(got) == 0 || got[0].Word != tc.want {
+			t.Errorf("Convert(%q) top1 = %v, want %q", tc.pinyin, topWords(got, 4), tc.want)
+		}
+	}
+
+	if r := candidateRank(eng.Convert("luyou"), "旅游"); r == 0 || r > 3 {
+		t.Errorf("Convert(luyou) 旅游 rank = %d, want 2..3 (top5=%v)", r, topWords(eng.Convert("luyou"), 5))
+	}
+
+	// Verify frequency-monotonic MLP tail ordering (common #2/#3 homophones never demoted below rare tail words)
+	yc := eng.Convert("yanchi")
+	rYanci, rYanchiRare := candidateRank(yc, "言辞"), candidateRank(yc, "妍媸")
+	if rYanci == 0 || (rYanchiRare > 0 && rYanci > rYanchiRare) {
+		t.Errorf("Convert(yanchi) inverted common 言辞(%d) below rare 妍媸(%d): %v", rYanci, rYanchiRare, topWords(yc, 6))
+	}
+	if r := candidateRank(eng.Convert("zhishi"), "指示"); r == 0 || r > 5 {
+		t.Errorf("Convert(zhishi) 指示 rank = %d, want <= 5 (top5=%v)", r, topWords(eng.Convert("zhishi"), 5))
+	}
+	if r := candidateRank(eng.Convert("shishi"), "实施"); r == 0 || r > 5 {
+		t.Errorf("Convert(shishi) 实施 rank = %d, want <= 5 (top5=%v)", r, topWords(eng.Convert("shishi"), 5))
+	}
+
+	// Context disambiguation on >=2-syllable homophones
+	for _, ctxTC := range []struct {
+		py, ctx, want string
+	}{
+		{"biancheng", "学习", "编程"},
+		{"youyong", "去", "游泳"},
+		{"huifu", "数据", "恢复"},
+		{"renshi", "公司", "人事"},
+	} {
+		got := eng.ConvertWithContext(ctxTC.py, ctxTC.ctx)
+		if len(got) == 0 || got[0].Word != ctxTC.want {
+			t.Errorf("ConvertWithContext(%q, %q) top1 = %v, want %q", ctxTC.py, ctxTC.ctx, topWords(got, 4), ctxTC.want)
+		}
+	}
+}

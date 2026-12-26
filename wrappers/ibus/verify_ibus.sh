@@ -16,6 +16,14 @@ export XDG_DATA_HOME="$runtime/data" XDG_CACHE_HOME="$runtime/cache"
 export GSETTINGS_BACKEND=memory
 export IMECORE_DATA_DIR="$PWD/dicts" IMECORE_USER_DICT="$runtime/user.dict"
 export IBUS_COMPONENT_PATH="$runtime/components" IBUS_ADDRESS="unix:path=$runtime/bus"
+
+cat >"$runtime/mock-preferences" <<EOF
+#!/usr/bin/env bash
+printf 'ok\n' >"$runtime/preferences.launched"
+EOF
+chmod +x "$runtime/mock-preferences"
+export SORA_PREFERENCES_EXEC="$runtime/mock-preferences"
+
 mkdir "$IBUS_COMPONENT_PATH"
 cp build/ibus/imecore.xml "$IBUS_COMPONENT_PATH/"
 python=python3
@@ -27,9 +35,8 @@ dbus-run-session -- bash -eu -s -- "$python" <<'SESSION'
 ibus-daemon --single --emoji-extension=disable --cache=none --address="$IBUS_ADDRESS" &
 daemon=$!
 cleanup() {
-  if [[ -n "${engine:-}" ]]; then kill "$engine" 2>/dev/null || true; fi
   kill "$daemon" 2>/dev/null || true
-  wait
+  wait 2>/dev/null || true
 }
 trap cleanup EXIT
 for i in {1..80}; do
@@ -37,9 +44,6 @@ for i in {1..80}; do
   kill -0 "$daemon"
   sleep 0.1
 done
-# Loading the dictionaries can exceed the daemon's SetGlobalEngine timeout.
-# Start the engine ourselves and wait for it to own the component name.
-build/ibus/ibus-engine-imecore --ibus &
-engine=$!
-"$1" wrappers/ibus/verify_ibus.py --wait-for-owner --test-preferences
+# Verify ibus-daemon spawns ibus-engine-imecore on demand within SetGlobalEngine's D-Bus timeout.
+"$1" wrappers/ibus/verify_ibus.py --test-preferences
 SESSION

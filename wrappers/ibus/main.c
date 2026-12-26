@@ -1,6 +1,6 @@
 #include "engine.h"
 
-#include <signal.h>
+#include <glib-unix.h>
 #include <stdlib.h>
 
 static IBusBus *bus = NULL;
@@ -11,9 +11,13 @@ static void on_disconnected(IBusBus *unused, gpointer user_data) {
     ibus_quit();
 }
 
-static void on_signal(int sig) {
-    (void)sig;
+static gboolean on_unix_signal(gpointer user_data) {
+    guint *source_id = (guint *)user_data;
+    if (source_id != NULL) {
+        *source_id = 0;
+    }
     ibus_quit();
+    return G_SOURCE_REMOVE;
 }
 
 /* The default factory does not request context IDs. Without them a dummy
@@ -40,15 +44,12 @@ int main(int argc, char **argv) {
     (void)argv;
 
     ibus_init();
-    if (!ibus_imecore_engine_setup()) {
-        return 1;
-    }
 
+    /* ibus_bus_new() returns a non-floating singleton with an owned reference. */
     bus = ibus_bus_new();
-    g_object_ref_sink(bus);
     if (!ibus_bus_is_connected(bus)) {
         g_printerr("imecore: not connected to ibus\n");
-        ibus_imecore_engine_teardown();
+        g_object_unref(bus);
         return 1;
     }
     g_signal_connect(bus, "disconnected", G_CALLBACK(on_disconnected), NULL);
@@ -56,18 +57,38 @@ int main(int argc, char **argv) {
     IBusFactory *factory = ibus_factory_new(ibus_bus_get_connection(bus));
     g_object_ref_sink(factory);
     g_signal_connect(factory, "create-engine", G_CALLBACK(create_engine), NULL);
-    if (!ibus_bus_request_name(bus, "org.imecore.IBus", 0)) {
+
+    guint name_flags = IBUS_BUS_NAME_FLAG_REPLACE_EXISTING | IBUS_BUS_NAME_FLAG_ALLOW_REPLACEMENT;
+    if (!ibus_bus_request_name(bus, "org.imecore.IBus", name_flags)) {
         g_printerr("imecore: failed to request bus name\n");
-        ibus_imecore_engine_teardown();
+        ibus_object_destroy(IBUS_OBJECT(factory));
+        g_object_unref(factory);
+        g_object_unref(bus);
         return 1;
     }
 
-    signal(SIGTERM, on_signal);
-    signal(SIGINT, on_signal);
+    if (!ibus_imecore_engine_setup()) {
+        ibus_object_destroy(IBUS_OBJECT(factory));
+        g_object_unref(factory);
+        g_object_unref(bus);
+        return 1;
+    }
+
+    guint sigterm_id = 0;
+    guint sigint_id = 0;
+    sigterm_id = g_unix_signal_add(SIGTERM, on_unix_signal, &sigterm_id);
+    sigint_id = g_unix_signal_add(SIGINT, on_unix_signal, &sigint_id);
     ibus_main();
 
-    ibus_imecore_engine_teardown();
+    if (sigterm_id > 0) {
+        g_source_remove(sigterm_id);
+    }
+    if (sigint_id > 0) {
+        g_source_remove(sigint_id);
+    }
+    ibus_object_destroy(IBUS_OBJECT(factory));
     g_object_unref(factory);
+    ibus_imecore_engine_teardown();
     g_object_unref(bus);
     return 0;
 }

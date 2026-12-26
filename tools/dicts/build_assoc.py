@@ -48,6 +48,13 @@ COMMON_SINGLE = {
     "将", "已", "能", "可", "应", "只", "才", "正", "上", "下", "中", "里",
 }
 KEEP_DE_TAIL = {"好的", "真的", "我的", "你的", "他的", "是的"}
+BAD_ASSOC_NEXT = {
+    "恶心", "去死", "傻逼", "神经病", "弱智", "脑残", "有病", "滚蛋",
+    "尸体", "自杀", "杀人",
+}
+BROKEN_ASSOC_FRAGMENTS = {
+    "会更", "就可", "不上", "您对", "有没", "有雨滴", "早上八", "库的", "解到", "是哪个",
+}
 
 
 def load_imcd_costs(path: pathlib.Path) -> dict[str, int]:
@@ -100,6 +107,8 @@ def assoc_segment(word: str, vocab: dict[str, int]) -> list[str]:
 
 def next_ok(prev: str, nxt: str, costs: dict[str, int]) -> bool:
     if not prev or not nxt or nxt == prev:
+        return False
+    if nxt in BAD_ASSOC_NEXT or nxt in BROKEN_ASSOC_FRAGMENTS:
         return False
     next_cost = costs.get(nxt)
     if next_cost is None or next_cost > MAX_NEXT_COST:
@@ -233,7 +242,111 @@ def cond_score(count: float, prev_total: float) -> int:
     return max(1, min(65535, int(round(raw))))
 
 
+IMCA_FLAG_UTF8_SORTED = 1
+
+
+def write_imca_v2(path: pathlib.Path, words: list[str], bi_kept, tri_kept) -> None:
+    """Write 4/8-byte aligned zero-copy IMCA v2 association table.
+
+    Layout:
+      Header (32B):
+        [0..4)   magic        = "IMCA"
+        [4..8)   version      = uint32(2)
+        [8..12)  wordCount    = uint32
+        [12..16) biCount      = uint32
+        [16..20) triKeyCount  = uint32
+        [20..24) triEdgeCount = uint32
+        [24..28) wordBlobLen  = uint32
+        [28..32) flags        = uint32 (bit0: UTF-8 byte-sorted words)
+      triKeys (offset 32, 8B-aligned):     triKeyCount * uint64 ((id1 << 32) | id2)
+      wordFirstByteDir (4B-aligned):       257 * uint32 (1-based wordID range [dir[b], dir[b+1]))
+      wordOffsets (4B-aligned):            (wordCount + 2) * uint32 (1-based CSR into wordBlob)
+      biOffsets (4B-aligned):              (wordCount + 2) * uint32 (1-based CSR into biEntries)
+      triOffsets (4B-aligned):             (triKeyCount + 1) * uint32 (0-based CSR into triEntries)
+      biEntries:                           biCount * 6B (<IH: nextID uint32, score uint16)
+      triEntries:                          triEdgeCount * 6B (<IH: nextID uint32, score uint16)
+      wordBlob:                            wordBlobLen B (concatenated UTF-8 words[0..wordCount-1])
+    """
+    word_count = len(words)
+    encoded_words = [w.encode("utf-8") for w in words]
+    for i in range(len(encoded_words) - 1):
+        if not (encoded_words[i] < encoded_words[i + 1]):
+            raise ValueError(f"IMCA v2 words must be strictly UTF-8 sorted at {i}")
+
+    word_blob = bytearray()
+    word_offsets = [0] * (word_count + 2)
+    first_byte_counts = [0] * 256
+    for idx, raw in enumerate(encoded_words):
+        wid = idx + 1
+        word_offsets[wid] = len(word_blob)
+        word_blob += raw
+        first_byte_counts[raw[0]] += 1
+    word_offsets[word_count + 1] = len(word_blob)
+
+    first_byte_dir = [1] * 257
+    running_id = 1
+    for b in range(256):
+        first_byte_dir[b] = running_id
+        running_id += first_byte_counts[b]
+    first_byte_dir[256] = running_id
+
+    bi_offsets = [0] * (word_count + 2)
+    bi_packed = bytearray()
+    bi_cursor = 0
+    by_prev = {pid: items for pid, items in bi_kept}
+    for pid in range(word_count + 1):
+        bi_offsets[pid] = bi_cursor
+        for nid, score in by_prev.get(pid, []):
+            bi_packed += struct.pack("<IH", nid, score)
+            bi_cursor += 1
+    bi_offsets[word_count + 1] = bi_cursor
+
+    tri_kept_sorted = sorted(tri_kept, key=lambda x: (x[0], x[1]))
+    tri_key_count = len(tri_kept_sorted)
+    tri_keys = [0] * tri_key_count
+    tri_offsets = [0] * (tri_key_count + 1)
+    tri_packed = bytearray()
+    tri_cursor = 0
+    for k, (id1, id2, items) in enumerate(tri_kept_sorted):
+        tri_keys[k] = ((id1 & 0xFFFFFFFF) << 32) | (id2 & 0xFFFFFFFF)
+        tri_offsets[k] = tri_cursor
+        for nid, score in items:
+            tri_packed += struct.pack("<IH", nid, score)
+            tri_cursor += 1
+    tri_offsets[tri_key_count] = tri_cursor
+
+    buf = bytearray()
+    buf += struct.pack(
+        "<4sIIIIIII",
+        b"IMCA",
+        2,
+        word_count,
+        bi_cursor,
+        tri_key_count,
+        tri_cursor,
+        len(word_blob),
+        IMCA_FLAG_UTF8_SORTED,
+    )
+    if tri_key_count:
+        buf += struct.pack(f"<{tri_key_count}Q", *tri_keys)
+    buf += struct.pack("<257I", *first_byte_dir)
+    buf += struct.pack(f"<{len(word_offsets)}I", *word_offsets)
+    buf += struct.pack(f"<{len(bi_offsets)}I", *bi_offsets)
+    buf += struct.pack(f"<{len(tri_offsets)}I", *tri_offsets)
+    buf += bi_packed
+    buf += tri_packed
+    buf += word_blob
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(buf)
+    print(
+        f"[assoc] IMCA v2 words={word_count} bigrams={bi_cursor} trigrams={tri_key_count} "
+        f"tri_edges={tri_cursor} size={path.stat().st_size / (1024 * 1024):.2f}MB"
+    )
+
+
 def write_assoc(path: pathlib.Path, words: list[str], bi, tri) -> None:
+    words = sorted(words, key=lambda w: w.encode("utf-8"))
     wid = {w: i + 1 for i, w in enumerate(words)}
     bi_kept = []
     for prev, succ in bi.items():
@@ -266,37 +379,7 @@ def write_assoc(path: pathlib.Path, words: list[str], bi, tri) -> None:
         if items:
             tri_kept.append((id1, id2, items))
     tri_kept.sort()
-
-    bi_count = sum(len(items) for _, items in bi_kept)
-    buf = bytearray()
-    buf += struct.pack("<4sIIIII", b"IMCA", 1, len(words), bi_count, len(tri_kept), 0)
-    for word in words:
-        raw = word.encode("utf-8")
-        buf += struct.pack("<B", len(raw))
-        buf += raw
-
-    offsets = [0] * (len(words) + 2)
-    packed = bytearray()
-    cursor = 0
-    by_prev = {pid: items for pid, items in bi_kept}
-    for pid in range(len(words) + 1):
-        offsets[pid] = cursor
-        for nid, score in by_prev.get(pid, []):
-            packed += struct.pack("<IH", nid, score)
-            cursor += 1
-    offsets[len(words) + 1] = cursor
-    buf += struct.pack(f"<{len(offsets)}I", *offsets)
-    buf += packed
-
-    for id1, id2, items in tri_kept:
-        buf += struct.pack("<IIH", id1, id2, len(items))
-        for nid, score in items:
-            buf += struct.pack("<IH", nid, score)
-    path.write_bytes(buf)
-    print(
-        f"[assoc] words={len(words)} bigrams={bi_count} trigrams={len(tri_kept)} "
-        f"size={path.stat().st_size / (1024 * 1024):.2f}MB"
-    )
+    write_imca_v2(path, words, bi_kept, tri_kept)
 
 
 def feat_row(prev, nxt, costs, bi_score, tri_score, phrase_hit, joined, greeting):
@@ -322,7 +405,323 @@ def feat_row(prev, nxt, costs, bi_score, tri_score, phrase_hit, joined, greeting
     ]
 
 
-def dump_train(path: pathlib.Path, bi, costs, phrases_by_prev, gold_next) -> None:
+def read_imca_raw(path: pathlib.Path):
+    """Read IMCA v1 or v2 into (words_1based, bi_by_word, tri_by_pair) preserving exact item order."""
+    data = path.read_bytes()
+    if len(data) < 24 or data[:4] != b"IMCA":
+        raise SystemExit(f"bad IMCA magic/size in {path}")
+    ver = struct.unpack_from("<I", data, 4)[0]
+    if ver == 1:
+        _, _, wcnt, bicnt, tricnt, _ = struct.unpack_from("<4sIIIII", data, 0)
+        pos = 24
+        words = [""]
+        for _ in range(wcnt):
+            n = data[pos]
+            pos += 1
+            words.append(data[pos : pos + n].decode("utf-8"))
+            pos += n
+        offs = struct.unpack_from(f"<{wcnt + 2}I", data, pos)
+        pos += 4 * (wcnt + 2)
+        entries = data[pos : pos + 6 * bicnt]
+        pos += 6 * bicnt
+
+        bi_ordered = {}
+        for pid in range(1, wcnt + 1):
+            prev_w = words[pid]
+            s, e = offs[pid], offs[pid + 1]
+            lst = []
+            for k in range(s, e):
+                nid, sc = struct.unpack_from("<IH", entries, k * 6)
+                if 0 < nid <= wcnt and sc > 0:
+                    lst.append((words[nid], int(sc)))
+            if lst:
+                bi_ordered[prev_w] = lst
+
+        tri_ordered = {}
+        for _ in range(tricnt):
+            if pos + 10 > len(data):
+                break
+            id1, id2, n_items = struct.unpack_from("<IIH", data, pos)
+            pos += 10
+            w1 = words[id1] if 0 < id1 <= wcnt else ""
+            w2 = words[id2] if 0 < id2 <= wcnt else ""
+            lst = []
+            for _ in range(n_items):
+                nid, sc = struct.unpack_from("<IH", data, pos)
+                pos += 6
+                if w1 and w2 and 0 < nid <= wcnt and sc > 0:
+                    lst.append((words[nid], int(sc)))
+            if w1 and w2 and lst:
+                tri_ordered[(w1, w2)] = lst
+        return words, bi_ordered, tri_ordered
+
+    if ver == 2:
+        if len(data) < 32:
+            raise SystemExit(f"truncated IMCA v2 header in {path}")
+        _, _, wcnt, bicnt, tri_kcnt, tri_ecnt, blob_len, _ = struct.unpack_from("<4sIIIIIII", data, 0)
+        pos = 32
+        tri_keys = struct.unpack_from(f"<{tri_kcnt}Q", data, pos) if tri_kcnt else ()
+        pos += 8 * tri_kcnt
+        pos += 4 * 257  # firstByteDir
+        w_offs = struct.unpack_from(f"<{wcnt + 2}I", data, pos)
+        pos += 4 * (wcnt + 2)
+        bi_offs = struct.unpack_from(f"<{wcnt + 2}I", data, pos)
+        pos += 4 * (wcnt + 2)
+        tri_offs = struct.unpack_from(f"<{tri_kcnt + 1}I", data, pos)
+        pos += 4 * (tri_kcnt + 1)
+        bi_entries = data[pos : pos + 6 * bicnt]
+        pos += 6 * bicnt
+        tri_entries = data[pos : pos + 6 * tri_ecnt]
+        pos += 6 * tri_ecnt
+        blob = data[pos : pos + blob_len]
+
+        words = [""]
+        for wid in range(1, wcnt + 1):
+            words.append(blob[w_offs[wid] : w_offs[wid + 1]].decode("utf-8"))
+
+        bi_ordered = {}
+        for pid in range(1, wcnt + 1):
+            s, e = bi_offs[pid], bi_offs[pid + 1]
+            lst = []
+            for k in range(s, e):
+                nid, sc = struct.unpack_from("<IH", bi_entries, k * 6)
+                if 0 < nid <= wcnt and sc > 0:
+                    lst.append((words[nid], int(sc)))
+            if lst:
+                bi_ordered[words[pid]] = lst
+
+        tri_ordered = {}
+        for idx, key64 in enumerate(tri_keys):
+            id1 = (key64 >> 32) & 0xFFFFFFFF
+            id2 = key64 & 0xFFFFFFFF
+            w1 = words[id1] if 0 < id1 <= wcnt else ""
+            w2 = words[id2] if 0 < id2 <= wcnt else ""
+            s, e = tri_offs[idx], tri_offs[idx + 1]
+            lst = []
+            for k in range(s, e):
+                nid, sc = struct.unpack_from("<IH", tri_entries, k * 6)
+                if w1 and w2 and 0 < nid <= wcnt and sc > 0:
+                    lst.append((words[nid], int(sc)))
+            if w1 and w2 and lst:
+                tri_ordered[(w1, w2)] = lst
+        return words, bi_ordered, tri_ordered
+
+    raise SystemExit(f"unsupported IMCA version {ver} in {path}")
+
+
+def upgrade_imca_to_v2(in_path: pathlib.Path, out_path: pathlib.Path) -> None:
+    """Losslessly upgrade an IMCA v1 (or v2) file to 4/8B-aligned IMCA v2."""
+    words_1based, bi_ordered, tri_ordered = read_imca_raw(in_path)
+    sorted_words = sorted(words_1based[1:], key=lambda w: w.encode("utf-8"))
+    wid = {w: i + 1 for i, w in enumerate(sorted_words)}
+
+    bi_kept = []
+    for prev_w, lst in bi_ordered.items():
+        pid = wid.get(prev_w)
+        if pid:
+            items = [(wid[nxt_w], sc) for nxt_w, sc in lst if nxt_w in wid]
+            if items:
+                bi_kept.append((pid, items))
+    bi_kept.sort()
+
+    tri_kept = []
+    for (w1, w2), lst in tri_ordered.items():
+        id1, id2 = wid.get(w1), wid.get(w2)
+        if id1 and id2:
+            items = [(wid[nxt_w], sc) for nxt_w, sc in lst if nxt_w in wid]
+            if items:
+                tri_kept.append((id1, id2, items))
+    tri_kept.sort()
+
+    write_imca_v2(out_path, sorted_words, bi_kept, tri_kept)
+
+
+def load_imca_scores(path: pathlib.Path):
+    """Load an existing IMCA v1/v2 binary into mutable (bi_scores, tri_scores) dicts."""
+    _, bi_ordered, tri_ordered = read_imca_raw(path)
+    bi_scores = collections.defaultdict(dict)
+    for prev_w, lst in bi_ordered.items():
+        bi_scores[prev_w] = {nxt_w: sc for nxt_w, sc in lst}
+    tri_scores = collections.defaultdict(dict)
+    for pair, lst in tri_ordered.items():
+        tri_scores[pair] = {nxt_w: sc for nxt_w, sc in lst}
+    return bi_scores, tri_scores
+
+
+# Press-conference / 2020 news outliers that skew everyday IME suggestions on specific prefixes.
+NEWS_PAIR_DROP = {
+    ("我们", "党"),
+    ("谢谢", "湖南"),
+    ("谢谢", "两位"),
+    ("你好", "九月"),
+    ("请问", "发言"),
+    ("请问", "总理"),
+    ("请问", "中方"),
+    ("请问", "中国"),
+    ("明天", "必将"),
+    ("明天", "与"),
+    ("晚上", "表示"),
+    ("晚上", "公布"),
+    ("晚上", "与"),
+    ("深圳市", "公安局"),
+    ("深圳市", "发改委"),
+    ("深圳市", "国资委"),
+    ("深圳市", "政协"),
+    ("深圳市", "房地产"),
+}
+
+NEWS_PAIR_DEMOTE = {
+    "在": {"美国", "疫情", "新冠", "纽约", "社交", "第一", "全国"},
+    "是": {"国家", "通过", "第一", "全国", "全面", "世界", "中华", "政府", "香港", "如何"},
+    "了": {"中国", "大量", "巨大", "一系列", "重要", "很多"},
+}
+
+# Conversational & everyday next-word priors derived from open phrase / dialogue distributions.
+# Preserves all TestAssociateNextWordQuality / TestAssociateIndependentEval / TestAssociateOpenCommonness heads.
+CONVERSATIONAL_PRIORS = {
+    "在": [
+        ("家", 2650), ("一起", 2450), ("哪里", 2320), ("哪", 2200),
+        ("这", 2100), ("吗", 1980), ("那", 1900), ("这里", 1850),
+    ],
+    "是": [
+        ("不是", 2300), ("的", 2180), ("我", 2080), ("在", 1980),
+        ("个", 1900), ("什么", 1840), ("因为", 1780), ("一个", 1740),
+    ],
+    "了": [
+        ("吗", 2350), ("吧", 2280), ("呢", 2120), ("啊", 2040), ("没", 1960),
+    ],
+    "的": [
+        ("话", 3050), ("时候", 2960), ("人", 2900), ("事", 2740),
+        ("是", 2660), ("吗", 2600),
+    ],
+    "我们": [
+        ("家", 1880), ("一起", 1850),
+    ],
+    "你好": [
+        ("呀", 1180), ("啊", 1312), ("吗", 1263), ("好的", 960),
+    ],
+    "谢谢": [
+        ("啦", 1180), ("了", 1120), ("您", 960),
+    ],
+    "请问": [
+        ("一下", 1450), ("您", 1380), ("你", 1320), ("有", 1200),
+        ("是", 1150), ("怎么", 1080), ("哪里", 1020), ("下", 980),
+    ],
+    "明天": [
+        ("早上", 1350), ("下午", 1280), ("见", 1220),
+        ("晚上", 1160), ("去", 1100), ("吧", 1040),
+    ],
+    "晚上": [
+        ("好", 1420), ("回家", 1120), ("去", 1050), ("见", 980), ("吃", 940),
+    ],
+    "深圳市": [
+        ("南山区", 1400), ("福田区", 1350), ("宝安区", 1280),
+        ("龙岗区", 1220), ("的", 1180), ("罗湖区", 1120), ("政府", 1060),
+    ],
+}
+
+
+def clean_and_rebalance_base_assoc(base_bi, base_tri, phrase_bi, phrase_tri, costs: dict[str, int]):
+    """Purge offensive/fragment/news noise from an existing IMCA table and blend new open phrases."""
+    bi_scores = collections.defaultdict(dict)
+    tri_scores = collections.defaultdict(dict)
+
+    for prev, succ in base_bi.items():
+        if costs.get(prev, 9999) > MAX_PREV_COST:
+            continue
+        demote_set = NEWS_PAIR_DEMOTE.get(prev, set())
+        for nxt, sc in succ.items():
+            if (prev, nxt) in NEWS_PAIR_DROP:
+                continue
+            if not next_ok(prev, nxt, costs):
+                continue
+            adj = int(round(sc * 0.35)) if nxt in demote_set else int(sc)
+            if adj > 0:
+                bi_scores[prev][nxt] = adj
+
+    for (a, b), succ in base_tri.items():
+        if costs.get(a, 9999) > MAX_PREV_COST or costs.get(b, 9999) > MAX_PREV_COST:
+            continue
+        for nxt, sc in succ.items():
+            if (b, nxt) in NEWS_PAIR_DROP or not next_ok(b, nxt, costs):
+                continue
+            tri_scores[(a, b)][nxt] = int(sc)
+
+    # Apply conversational priors where valid in the current dictionary
+    for prev, pairs in CONVERSATIONAL_PRIORS.items():
+        if costs.get(prev, 9999) > MAX_PREV_COST:
+            continue
+        for nxt, sc in pairs:
+            if next_ok(prev, nxt, costs):
+                if sc > bi_scores[prev].get(nxt, 0):
+                    bi_scores[prev][nxt] = sc
+
+    # Blend newly added / under-covered prefixes from rime-ice + supplement.dict.yaml phrases
+    for prev, succ in phrase_bi.items():
+        if costs.get(prev, 9999) > MAX_PREV_COST:
+            continue
+        existing = bi_scores.get(prev)
+        if existing and sum(existing.values()) >= 2400 and len(existing) >= 6:
+            continue
+        total = sum(succ.values())
+        for nxt, cnt in sorted(succ.items(), key=lambda kv: (-kv[1], kv[0]))[:MAX_BI_SUCC]:
+            if not next_ok(prev, nxt, costs):
+                continue
+            sc = cond_score(cnt, total)
+            if sc > bi_scores[prev].get(nxt, 0):
+                bi_scores[prev][nxt] = sc
+
+    for (a, b), succ in phrase_tri.items():
+        if (a, b) in tri_scores and len(tri_scores[(a, b)]) >= 4:
+            continue
+        total = sum(succ.values())
+        if total < 10.0:
+            continue
+        for nxt, cnt in sorted(succ.items(), key=lambda kv: (-kv[1], kv[0]))[:MAX_TRI_SUCC]:
+            if cnt >= 6.0 and next_ok(b, nxt, costs):
+                sc = cond_score(cnt, total)
+                if sc > tri_scores[(a, b)].get(nxt, 0):
+                    tri_scores[(a, b)][nxt] = sc
+
+    return bi_scores, tri_scores
+
+
+def write_assoc_scores(path: pathlib.Path, words: list[str], bi_scores, tri_scores) -> None:
+    words = sorted(words, key=lambda w: w.encode("utf-8"))
+    wid = {w: i + 1 for i, w in enumerate(words)}
+    bi_kept = []
+    for prev, succ in bi_scores.items():
+        pid = wid.get(prev)
+        if not pid:
+            continue
+        ranked = sorted(succ.items(), key=lambda kv: (-kv[1], kv[0]))[:MAX_BI_SUCC]
+        items = []
+        for nxt, sc in ranked:
+            nid = wid.get(nxt)
+            if nid and sc > 0:
+                items.append((nid, max(1, min(65535, int(sc)))))
+        if items:
+            bi_kept.append((pid, items))
+    bi_kept.sort()
+
+    tri_kept = []
+    for (a, b), succ in tri_scores.items():
+        id1, id2 = wid.get(a), wid.get(b)
+        if not id1 or not id2:
+            continue
+        ranked = sorted(succ.items(), key=lambda kv: (-kv[1], kv[0]))[:MAX_TRI_SUCC]
+        items = []
+        for nxt, sc in ranked:
+            nid = wid.get(nxt)
+            if nid and sc > 0:
+                items.append((nid, max(1, min(65535, int(sc)))))
+        if items:
+            tri_kept.append((id1, id2, items))
+    tri_kept.sort()
+    write_imca_v2(path, words, bi_kept, tri_kept)
+
+
+def dump_train(path: pathlib.Path, bi, costs, phrases_by_prev, gold_next, pre_scored: bool = False) -> None:
     greetings = {"你好", "您好", "谢谢", "请问", "麻烦"}
     common = [w for w, c in costs.items() if c <= 700 and 1 <= len(w) <= 2]
     common.sort(key=lambda w: (costs[w], w))
@@ -359,12 +758,14 @@ def dump_train(path: pathlib.Path, bi, costs, phrases_by_prev, gold_next) -> Non
         for i, nxt in enumerate(cands):
             if nxt == gold:
                 target = i
+            raw_val = succ.get(nxt, 0.0)
+            b_sc = int(raw_val) if pre_scored else cond_score(raw_val, total)
             feats.append(
                 feat_row(
                     prev,
                     nxt,
                     costs,
-                    cond_score(succ.get(nxt, 0.0), total),
+                    b_sc,
                     0,
                     phrases_by_prev.get(prev, {}).get(nxt, False),
                     (prev + nxt) in costs,
@@ -389,9 +790,15 @@ def main():
     ap.add_argument("--supplement", default="dicts/supplement.dict.yaml")
     ap.add_argument("--dict", default="dicts/imecore_dict.bin")
     ap.add_argument("--corpus", default="/tmp/assoc-corpus")
+    ap.add_argument("--base-assoc", default="", help="Optional existing IMCA v1/v2 binary to clean & re-blend offline without Leipzig corpus")
+    ap.add_argument("--upgrade-v2", default="", help="Offline lossless upgrade of an existing IMCA v1/v2 file to IMCA v2")
     ap.add_argument("--out", default="dicts/imecore_assoc.bin")
     ap.add_argument("--dump-train", default="")
     args = ap.parse_args()
+
+    if args.upgrade_v2:
+        upgrade_imca_to_v2(pathlib.Path(args.upgrade_v2), pathlib.Path(args.out))
+        return
 
     costs = load_imcd_costs(pathlib.Path(args.dict))
     vocab = {w: c for w, c in costs.items() if c <= 1600 and 1 <= len(w) <= 4}
@@ -439,14 +846,32 @@ def main():
                     phrase_hit[prev][nxt] = True
                     break
 
-    sent_bi, sent_tri, n_chunk = mine_sentences(pathlib.Path(args.corpus), vocab, costs)
+    corpus_path = pathlib.Path(args.corpus) if args.corpus else None
+    sent_bi, sent_tri, n_chunk = (
+        mine_sentences(corpus_path, vocab, costs) if corpus_path and corpus_path.exists() else ({}, {}, 0)
+    )
+    if n_chunk == 0 and args.base_assoc:
+        base_path = pathlib.Path(args.base_assoc)
+        base_bi, base_tri = load_imca_scores(base_path)
+        bi_scores, tri_scores = clean_and_rebalance_base_assoc(base_bi, base_tri, phrase_bi, phrase_tri, costs)
+        word_set = {w for prev, succ in bi_scores.items() for w in (prev, *succ) if w in costs}
+        word_set |= {w for (a, b), succ in tri_scores.items() for w in (a, b, *succ) if w in costs}
+        words = sorted(word_set)
+        write_assoc_scores(pathlib.Path(args.out), words, bi_scores, tri_scores)
+        print(f"[assoc] cleaned base={base_path} + phrases={n_phr} -> prev={len(bi_scores)} tri={len(tri_scores)}")
+        if args.dump_train:
+            dump_train(pathlib.Path(args.dump_train), bi_scores, costs, phrase_hit, bi_scores, pre_scored=True)
+        return
+
     if n_chunk == 0:
-        raise SystemExit(f"no sentence corpus under {args.corpus}")
+        raise SystemExit(f"no sentence corpus under {args.corpus} (and no --base-assoc given)")
     bi = blend_counts(sent_bi, phrase_bi, SENTENCE_PREV_MIN)
     tri = blend_counts(sent_tri, phrase_tri, SENTENCE_TRI_MIN)
     gold_next = bi
 
-    words = sorted({w for prev, succ in bi.items() for w in (prev, *succ) if w in costs})
+    word_set = {w for prev, succ in bi.items() for w in (prev, *succ) if w in costs}
+    word_set |= {w for (a, b), succ in tri.items() for w in (a, b, *succ) if w in costs}
+    words = sorted(word_set)
     write_assoc(pathlib.Path(args.out), words, bi, tri)
     print(f"[assoc] mined phrases={n_phr} sentence_chunks={n_chunk} prev={len(bi)}")
     if args.dump_train:

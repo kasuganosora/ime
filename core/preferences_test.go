@@ -136,3 +136,29 @@ func TestPreferencesPinyinOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestPreferencesPreserveManualTraditionalToggle(t *testing.T) {
+	e := NewEngine(DefaultConfig())
+	e.dict = testDict()
+	s := e.NewSession()
+	p := DefaultPreferences()
+	s.ApplyPreferences(p)
+	if !s.ProcessKey('F', true, true).Handled {
+		t.Fatal("Ctrl+Shift+F not handled")
+	}
+	// Re-applying unchanged preferences (e.g. on focus-in) must preserve the runtime toggle.
+	s.ApplyPreferences(p)
+	s.SetInput("zhongguo")
+	if got := s.State().Candidates[0].Word; got != "中國" {
+		t.Fatalf("focus ApplyPreferences overwrote manual traditional toggle: %q", got)
+	}
+	// Changing the default in preferences.json updates the session script.
+	p.Traditional = true
+	s.ApplyPreferences(p)
+	p.Traditional = false
+	s.ApplyPreferences(p)
+	s.SetInput("zhongguo")
+	if got := s.State().Candidates[0].Word; got != "中国" {
+		t.Fatalf("updated preference default did not apply: %q", got)
+	}
+}

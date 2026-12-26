@@ -471,12 +471,15 @@ func (u *UserDict) bucket(index userIndex, key string, limit int) []Entry {
 }
 
 func (u *UserDict) Lookup(syls []string, partial bool) []Entry {
-	return u.lookupLimit(syls, partial, true, 0)
+	return u.lookupOptsLimit(syls, partial, true, true, 0)
 }
 func (u *UserDict) lookup(syls []string, partial, enableFuzzy bool) []Entry {
-	return u.lookupLimit(syls, partial, enableFuzzy, 0)
+	return u.lookupOptsLimit(syls, partial, enableFuzzy, enableFuzzy, 0)
 }
 func (u *UserDict) lookupLimit(syls []string, partial, enableFuzzy bool, limit int) []Entry {
+	return u.lookupOptsLimit(syls, partial, enableFuzzy, enableFuzzy, limit)
+}
+func (u *UserDict) lookupOptsLimit(syls []string, partial, enableFuzzy, enablePhoneticCor bool, limit int) []Entry {
 	if u == nil || len(syls) == 0 {
 		return nil
 	}
@@ -486,8 +489,8 @@ func (u *UserDict) lookupLimit(syls []string, partial, enableFuzzy bool, limit i
 	typed := syls[len(syls)-1]
 	lead := strings.Join(syls[:len(syls)-1], " ") + "\x00"
 	out := u.bucket(u.byLastPrefix, lead+typed, limit)
-	if enableFuzzy && len(typed) >= 2 {
-		for _, alt := range FuzzyOf(typed) {
+	if len(typed) >= 2 {
+		for _, alt := range prefixLookupAlts(typed, enableFuzzy, enablePhoneticCor) {
 			if len(alt) >= len(typed) {
 				out = append(out, u.bucket(u.byLastPrefix, lead+alt, limit)...)
 			}

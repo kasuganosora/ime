@@ -24,6 +24,75 @@ func BaseSyllables() []string {
 	return out
 }
 
+// orthographicUmlautSyllables 列出键盘上以 v 代替 ü 输入 j/q/x/y 撮口呼时的正字法等价音节。
+var orthographicUmlautSyllables = []string{
+	"jv", "jvan", "jve", "jvn",
+	"qv", "qvan", "qve", "qvn",
+	"xv", "xvan", "xve", "xvn",
+	"yv", "yvan", "yve", "yvn",
+}
+
+// orthographicUmlautOf 返回零代价的正字法等价音节（如 xve→xue、qvan→quan、lve↔lue）。
+func orthographicUmlautOf(s string) string {
+	switch s {
+	case "jv":
+		return "ju"
+	case "jvan":
+		return "juan"
+	case "jve":
+		return "jue"
+	case "jvn":
+		return "jun"
+	case "qv":
+		return "qu"
+	case "qvan":
+		return "quan"
+	case "qve":
+		return "que"
+	case "qvn":
+		return "qun"
+	case "xv":
+		return "xu"
+	case "xvan":
+		return "xuan"
+	case "xve":
+		return "xue"
+	case "xvn":
+		return "xun"
+	case "yv":
+		return "yu"
+	case "yvan":
+		return "yuan"
+	case "yve":
+		return "yue"
+	case "yvn":
+		return "yun"
+	case "lve":
+		return "lue"
+	case "lue":
+		return "lve"
+	case "nve":
+		return "nue"
+	case "nue":
+		return "nve"
+	}
+	return ""
+}
+
+// orthographicPrefixOf 将 jva/qva/xva/yva 或 jv/qv/xv/yv 等未完成撮口呼前缀映射到标准音节前缀。
+func orthographicPrefixOf(s string) string {
+	if len(s) >= 2 && (s[0] == 'j' || s[0] == 'q' || s[0] == 'x' || s[0] == 'y') && s[1] == 'v' {
+		return string(s[0]) + "u" + s[2:]
+	}
+	if s == "lv" {
+		return "lu"
+	}
+	if s == "nv" {
+		return "nu"
+	}
+	return ""
+}
+
 var baseSyllables = []string{
 	"a", "ai", "an", "ang", "ao",
 	"ba", "bai", "ban", "bang", "bao", "bei", "ben", "beng", "bi", "bian", "biao", "bie", "bin", "bing", "bo", "bu",

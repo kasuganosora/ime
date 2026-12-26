@@ -208,7 +208,7 @@ func ime_engine_free(eng C.ime_engine_t) C.ime_status_t {
 		setLastErrorMsg("invalid engine handle")
 		return C.IME_ERR_INVALID_HANDLE
 	}
-	if err := e.UserDict().Close(); err != nil {
+	if err := e.Close(); err != nil {
 		setLastError(err)
 		return C.IME_ERR_IO
 	}
@@ -611,6 +611,63 @@ func ime_session_candidate_pinned(sess C.ime_session_t, index C.int32_t) C.int32
 	return boolToInt32(s != nil && s.CandidatePinned(int(index)))
 }
 
+//export ime_session_candidate_corrected
+func ime_session_candidate_corrected(sess C.ime_session_t, index C.int32_t) C.int32_t {
+	s := getSession(sess)
+	return boolToInt32(s != nil && s.CandidateCorrected(int(index)))
+}
+
+//export ime_session_get_modes
+func ime_session_get_modes(sess C.ime_session_t, outFullWidth, outASCIIPunct, outTraditional *C.int32_t) C.ime_status_t {
+	if outFullWidth != nil {
+		*outFullWidth = 0
+	}
+	if outASCIIPunct != nil {
+		*outASCIIPunct = 0
+	}
+	if outTraditional != nil {
+		*outTraditional = 0
+	}
+	s := getSession(sess)
+	if s == nil {
+		setLastErrorMsg("invalid session handle")
+		return C.IME_ERR_INVALID_HANDLE
+	}
+	fw, ap, trad := s.Modes()
+	if outFullWidth != nil {
+		*outFullWidth = boolToInt32(fw)
+	}
+	if outASCIIPunct != nil {
+		*outASCIIPunct = boolToInt32(ap)
+	}
+	if outTraditional != nil {
+		*outTraditional = boolToInt32(trad)
+	}
+	return C.IME_OK
+}
+
+//export ime_session_set_modes
+func ime_session_set_modes(sess C.ime_session_t, fullWidth, asciiPunct, traditional C.int32_t) C.ime_status_t {
+	s := getSession(sess)
+	if s == nil {
+		setLastErrorMsg("invalid session handle")
+		return C.IME_ERR_INVALID_HANDLE
+	}
+	s.SetModes(fullWidth != 0, asciiPunct != 0, traditional != 0)
+	return C.IME_OK
+}
+
+//export ime_session_set_private
+func ime_session_set_private(sess C.ime_session_t, isPrivate C.int32_t) C.ime_status_t {
+	s := getSession(sess)
+	if s == nil {
+		setLastErrorMsg("invalid session handle")
+		return C.IME_ERR_INVALID_HANDLE
+	}
+	s.SetPrivate(isPrivate != 0)
+	return C.IME_OK
+}
+
 //export ime_session_process_key
 func ime_session_process_key(sess C.ime_session_t, keysym C.uint32_t, shift, ctrl C.int32_t, outRes *C.ime_select_result_t) C.ime_status_t {
 	if outRes == nil {
@@ -724,14 +781,15 @@ func ime_session_set_context(sess C.ime_session_t, appID *C.char, precedingText 
 		setLastErrorMsg("invalid session handle")
 		return C.IME_ERR_INVALID_HANDLE
 	}
-	app, prev := "", ""
+	app := ""
 	if appID != nil {
 		app = C.GoString(appID)
 	}
-	if precedingText != nil {
-		prev = C.GoString(precedingText)
+	if precedingText == nil {
+		s.SetAppID(app)
+		return C.IME_OK
 	}
-	s.SetContext(app, prev)
+	s.SetContext(app, C.GoString(precedingText))
 	return C.IME_OK
 }
 

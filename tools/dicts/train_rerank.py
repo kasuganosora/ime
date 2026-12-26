@@ -43,11 +43,37 @@ def load_training_data(path: pathlib.Path):
     return queries
 
 
+# Feature indices in core/features.go whose direction is monotonically tied to unigram commonness:
+#   f[23] = turnCorpusFreq(freq)         (higher => more common)
+#   f[25] = turnSysFreq(rawCost)         (higher => more common)
+#   f[37] = sumCost / (nWords*sysFreqHi) (higher => RARER / higher cost)
+#   f[38] = turnSysFreq(minCost)         (higher => more common)
+#   f[39] = turnSysFreq(maxCost)         (higher => more common)
+#   f[82] = turnSysFreq(pathCosts[0])    (higher => more common)
+POS_FREQ_DIMS = (23, 25, 38, 39, 82)
+NEG_COST_DIMS = (37,)
+
+
+def make_rare_counterfactual(x: np.ndarray) -> np.ndarray:
+    """Create a synthetic rare-word twin (rawCost ~ 1980..2046) sharing the same structure/rank context."""
+    y = x.copy()
+    y[23] = 0.004  # turnCorpusFreq(1)
+    y[25] = 0.008  # turnSysFreq(2035)
+    y[37] = max(float(x[37]), 0.97)
+    y[38] = min(float(x[38]), 0.02)
+    y[39] = 0.008
+    y[40] = max(0.0, float(y[38] - y[39]))
+    if y[82] > 0:
+        y[82] = 0.008
+    return y
+
+
 def build_pairs(queries, max_neg_per_query=10, rng=None):
     """Build (x_pos, x_neg, weight) ranking pairs:
-    1) Target vs negatives (strong weight, hard-negative emphasized)
-    2) Graded negative-vs-negative ordering pairs (moderate weight) so ranks #2..#20
-       stay smoothly calibrated by Viterbi/frequency quality instead of collapsing tail order.
+    1) Target vs negatives (unbiased across tail ranks so #2/#3 common homophones stay above rare tail words)
+    2) Frequency-consistent graded negative-vs-negative ordering pairs so ranks #2..#20
+       stay smoothly calibrated by Viterbi score and word commonness
+    3) Counterfactual common-vs-rare pairs enforcing strict unigram frequency monotonicity.
     """
     pos_list = []
     neg_list = []
@@ -69,25 +95,34 @@ def build_pairs(queries, max_neg_per_query=10, rng=None):
         for ni in sampled_negs:
             pos_list.append(x_pos)
             neg_list.append(feats[ni])
-            rank_w = 2.0 if ni < target_idx else (1.4 if ni < 3 else 1.0)
+            # Penalize candidates sitting above target_idx harder, but do NOT penalize rank 1..2
+            # harder than rank 3..20 when target_idx == 0 (otherwise #2/#3 common homophones get crushed).
+            rank_w = 2.0 if ni < target_idx else 1.0
             ov_w = 1.0 - 0.3 * float(overlaps[ni])
             wt_list.append(rank_w * ov_w)
 
-        # Graded ordering pairs among negatives (baseline indices are already sorted descending by Viterbi score)
+        # Graded ordering pairs among negatives that agree on both Viterbi score and word commonness
         m = len(neg_indices)
         if m >= 3:
-            # Sample up to 6 stratified (better_neg, worse_neg) pairs with clear baseline score gap
             pair_count = 0
-            for a_pos in range(0, min(m - 1, 10), 2):
-                b_pos = min(m - 1, a_pos + 2 + int(rng.integers(0, max(1, m - a_pos - 2))))
+            for a_pos in range(0, min(m - 1, 12)):
+                b_pos = min(m - 1, a_pos + 1 + int(rng.integers(0, max(1, m - a_pos - 1))))
                 ia, ib = neg_indices[a_pos], neg_indices[b_pos]
-                if base_scores[ia] > base_scores[ib] + 0.05:
+                if base_scores[ia] > base_scores[ib] + 0.04 and feats[ia, 25] >= feats[ib, 25] - 0.02:
                     pos_list.append(feats[ia])
                     neg_list.append(feats[ib])
-                    wt_list.append(0.35)
+                    wt_list.append(0.65)
                     pair_count += 1
-                    if pair_count >= 6:
+                    if pair_count >= 8:
                         break
+
+        # Counterfactual frequency-monotonicity pair on a non-top candidate (keeps tail common > rare)
+        probe_idx = neg_indices[0] if neg_indices else target_idx
+        if feats[probe_idx, 25] >= 0.45 and feats[probe_idx, 43] == 0.0:
+            pos_list.append(feats[probe_idx])
+            neg_list.append(make_rare_counterfactual(feats[probe_idx]))
+            wt_list.append(0.55)
+
     return (
         np.asarray(pos_list, dtype=np.float32),
         np.asarray(neg_list, dtype=np.float32),
@@ -152,6 +187,13 @@ class WideDeepMLP:
             if k in ("W0", "W1", "w2_h", "w2_f"):
                 p -= lr * wd * p
             p -= lr * m_hat / (np.sqrt(v_hat) + eps)
+        # Project wide skip weights onto frequency-monotonic cone (common >= rare)
+        for idx in POS_FREQ_DIMS:
+            if self.w2_f[idx] < 0.0:
+                self.w2_f[idx] = 0.0
+        for idx in NEG_COST_DIMS:
+            if self.w2_f[idx] > 0.0:
+                self.w2_f[idx] = 0.0
 
     def save_imcm(self, path: pathlib.Path, flags: int = 1):
         w2 = np.concatenate([self.w2_h, self.w2_f]).astype("<f4")

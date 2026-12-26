@@ -1,0 +1,15 @@
+Package: sora-ime
+Version: @DEB_VERSION@
+Section: utils
+Priority: optional
+Architecture: @DEB_ARCH@
+Installed-Size: @INSTALLED_SIZE@
+Maintainer: Sora Contributors <https://github.com/kasuganosora/ime>
+Homepage: https://github.com/kasuganosora/ime
+Depends: @SHLIB_DEPENDS@, libx11-6, libvulkan1, libfreetype6, ibus | fcitx5
+Recommends: fonts-noto-cjk, mesa-vulkan-drivers | vulkan-icd, xwayland, hicolor-icon-theme
+Description: Sora Chinese Pinyin input method for Fcitx5 and IBus
+ Sora is a fast, local Chinese Pinyin input method for Linux supporting
+ both Fcitx5 and IBus frontends, pre-indexed zero-copy mmap dictionaries,
+ typo correction, context-aware next-word association, and a graphical
+ preferences editor (sora-preferences).

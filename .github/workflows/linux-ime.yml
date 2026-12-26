@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   build:
-    name: Build Fcitx5 and IBus
+    name: Build and Test Fcitx5 and IBus
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -21,16 +21,28 @@ jobs:
             go.sum
             cmd/sora-preferences/go.sum
 
-      - name: Install Linux IME build dependencies
+      - name: Install Linux IME build and test dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential \
             cmake \
             pkg-config \
+            desktop-file-utils \
+            dbus-daemon \
+            python3-gi \
+            gir1.2-ibus-1.0 \
+            ibus \
             libibus-1.0-dev \
+            fcitx5 \
+            fcitx5-modules \
             libfcitx5core-dev \
+            libfcitx5config-dev \
+            libfcitx5utils-dev \
             extra-cmake-modules
+
+      - name: Run core, C/C++ wrapper, and preferences unit tests
+        run: make test
 
       - name: Build Fcitx5 addon and IBus engine
         run: make linux
@@ -38,6 +50,8 @@ jobs:
       - name: Check Linux IME artifacts
         run: |
           test -f build/libimecore.so
+          test -L build/libimecore.so.0
+          readelf -d build/libimecore.so | grep -F 'Library soname: [libimecore.so.0]'
           test -f build/fcitx5/libimecore-fcitx5.so
           test -f build/fcitx5/imecore-addon.conf
           test -f build/fcitx5/imecore.conf
@@ -48,21 +62,33 @@ jobs:
           grep -F '<longname>Sora</longname>' build/ibus/imecore.xml
           grep -F '<name>sora</name>' build/ibus/imecore.xml
 
+      - name: Run IBus end-to-end tests
+        run: make test-ibus
+
+      - name: Run Fcitx5 end-to-end tests
+        run: make test-fcitx5
+
       - name: Check Linux IME install layout
         run: |
           stage="$PWD/build/stage"
           make install DESTDIR="$stage" PREFIX=/usr
+          desktop-file-validate "$stage/usr/share/applications/ibus-setup-sora.desktop"
           test -f "$stage/usr/share/imecore/imecore_dict.bin"
           test -f "$stage/usr/lib/x86_64-linux-gnu/libimecore.so"
+          test -L "$stage/usr/lib/x86_64-linux-gnu/libimecore.so.0"
           test -f "$stage/usr/lib/x86_64-linux-gnu/fcitx5/libimecore-fcitx5.so"
+          (! readelf -d "$stage/usr/lib/x86_64-linux-gnu/fcitx5/libimecore-fcitx5.so" | grep -E 'RPATH|RUNPATH')
           test -f "$stage/usr/share/fcitx5/addon/imecore.conf"
           test -f "$stage/usr/share/fcitx5/inputmethod/sora.conf"
           grep -F 'Name=Sora' "$stage/usr/share/fcitx5/inputmethod/sora.conf"
+          test -f "$stage/usr/share/icons/hicolor/scalable/apps/fcitx-sora.svg"
+          test -f "$stage/usr/share/icons/hicolor/scalable/apps/ibus-sora.svg"
           test -x "$stage/usr/bin/sora-preferences"
           test -f "$stage/usr/share/applications/ibus-setup-sora.desktop"
           grep -F '<setup>/usr/bin/sora-preferences</setup>' "$stage/usr/share/ibus/component/sora.xml"
           test -x "$stage/usr/libexec/ibus-engine-imecore"
+          (! readelf -d "$stage/usr/libexec/ibus-engine-imecore" | grep -E 'RPATH|RUNPATH')
           test -f "$stage/usr/share/ibus/component/sora.xml"
           grep -F '<longname>Sora</longname>' "$stage/usr/share/ibus/component/sora.xml"
           grep -F '/usr/libexec/ibus-engine-imecore' "$stage/usr/share/ibus/component/sora.xml"
-          ! grep -F "$PWD/build" "$stage/usr/share/ibus/component/sora.xml"
+          (! grep -F "$PWD/build" "$stage/usr/share/ibus/component/sora.xml")

@@ -15,11 +15,13 @@
             <language>zh_CN</language>
             <license>GPL-3.0</license>
             <author>Sora</author>
+            <icon>@ICON_PATH@</icon>
             <layout>default</layout>
             <longname>Sora</longname>
             <description>Sora Pinyin</description>
             <rank>80</rank>
-            <symbol>Sora</symbol>
+            <symbol>中</symbol>
+            <icon_prop_key>InputMode</icon_prop_key>
         </engine>
     </engines>
 </component>

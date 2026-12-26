@@ -90,13 +90,13 @@ func TestRerankLayerReordersByMLPScore(t *testing.T) {
 	m := loadMLPForTest(t)
 	list := []Candidate{
 		{Word: "优", Pinyin: "you", Score: 5.0, Src: SourceSys},
-		{Word: "劣", Pinyin: "lie", Score: 4.0, Src: SourceSys},
-		{Word: "中", Pinyin: "zhong", Score: 3.0, Src: SourceSys},
+		{Word: "劣", Pinyin: "lie", Score: 3.9, Src: SourceSys},
+		{Word: "中", Pinyin: "zhong", Score: 3.8, Src: SourceSys},
 	}
 	feats := []FeatEntry{
 		{Word: "优", Pinyin: "you", Src: SourceSys, RuneCount: 1, SylCount: 1, RawCost: 454, PathCosts: []int{454}},
-		{Word: "劣", Pinyin: "lie", Src: SourceSys, RuneCount: 1, SylCount: 1, RawCost: 500, PathCosts: []int{500}},
-		{Word: "中", Pinyin: "zhong", Src: SourceSys, RuneCount: 1, SylCount: 1, RawCost: 2046, PathCosts: []int{2046}},
+		{Word: "劣", Pinyin: "lie", Src: SourceSys, RuneCount: 1, SylCount: 1, RawCost: 2046, PathCosts: []int{2046}},
+		{Word: "中", Pinyin: "zhong", Src: SourceSys, RuneCount: 1, SylCount: 1, RawCost: 500, PathCosts: []int{500}},
 	}
 	if !rerankLayer(list, feats, m) {
 		t.Fatal("rerankLayer returned false, want active")
@@ -105,9 +105,9 @@ func TestRerankLayerReordersByMLPScore(t *testing.T) {
 		t.Fatalf("top = %q, want 优", list[0].Word)
 	}
 	if list[1].Word != "中" || list[2].Word != "劣" {
-		t.Fatalf("tail = [%q %q], want [中 劣]", list[1].Word, list[2].Word)
+		t.Fatalf("tail = [%q %q], want frequency-monotonic [中(cost=500) 劣(cost=2046)]", list[1].Word, list[2].Word)
 	}
-	if list[1].Score == 4.0 {
+	if list[1].Score == 3.9 {
 		t.Fatalf("score of 中 = %v, want overwritten MLP score", list[1].Score)
 	}
 }
@@ -115,19 +115,19 @@ func TestRerankLayerReordersByMLPScore(t *testing.T) {
 func TestRerankTop1ProtectionGate(t *testing.T) {
 	m := loadMLPForTest(t)
 	list := []Candidate{
-		{Word: "优", Pinyin: "you", Score: 5.0, Src: SourceSys},
-		{Word: "中", Pinyin: "zhong", Score: 4.0, Src: SourceSys},
-		{Word: "劣", Pinyin: "lie", Score: 3.0, Src: SourceSys},
+		{Word: "罕", Pinyin: "han", Score: 5.0, Src: SourceSys, Aligned: true},
+		{Word: "优", Pinyin: "han", Score: 4.0, Src: SourceSys, Aligned: true},
+		{Word: "中", Pinyin: "han", Score: 3.0, Src: SourceSys, Aligned: true},
 	}
 	feats := []FeatEntry{
-		{Word: "优", Pinyin: "you", Src: SourceSys, RuneCount: 1, SylCount: 1, RawCost: 454, PathCosts: []int{454}},
-		{Word: "中", Pinyin: "zhong", Src: SourceSys, RuneCount: 1, SylCount: 1, RawCost: 2046, PathCosts: []int{2046}},
-		{Word: "劣", Pinyin: "lie", Src: SourceSys, RuneCount: 1, SylCount: 1, RawCost: 500, PathCosts: []int{500}},
+		{Word: "罕", Pinyin: "han", Src: SourceSys, RuneCount: 1, SylCount: 1, RawCost: 2046, PathCosts: []int{2046}},
+		{Word: "优", Pinyin: "han", Src: SourceSys, RuneCount: 1, SylCount: 1, RawCost: 454, PathCosts: []int{454}, UserCount: 32},
+		{Word: "中", Pinyin: "han", Src: SourceSys, RuneCount: 1, SylCount: 1, RawCost: 900, PathCosts: []int{900}},
 	}
 	if rerankLayer(list, feats, m) {
-		t.Fatal("rerankLayer should roll back when MLP changes top-1")
+		t.Fatal("rerankLayer should roll back when MLP changes top-1 across a >0.35 Viterbi margin")
 	}
-	if list[0].Word != "优" || list[1].Word != "中" || list[2].Word != "劣" {
+	if list[0].Word != "罕" || list[1].Word != "优" || list[2].Word != "中" {
 		t.Fatalf("gate must restore baseline order, got [%q %q %q]", list[0].Word, list[1].Word, list[2].Word)
 	}
 	if list[0].Score != 5.0 || list[1].Score != 4.0 || list[2].Score != 3.0 {

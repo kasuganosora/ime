@@ -1,0 +1,218 @@
+name: Linux Packages
+
+on:
+  push:
+    branches:
+      - master
+      - main
+    tags:
+      - 'v*'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-deb:
+    name: Build & Test .deb (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: cmd/sora-preferences/go.mod
+          cache-dependency-path: |
+            go.sum
+            cmd/sora-preferences/go.sum
+
+      - name: Install Debian packaging and IME build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            cmake \
+            pkg-config \
+            dpkg-dev \
+            desktop-file-utils \
+            libibus-1.0-dev \
+            libfcitx5core-dev \
+            libfcitx5config-dev \
+            libfcitx5utils-dev \
+            extra-cmake-modules
+
+      - name: Build .deb package
+        run: ./scripts/build-deb.sh
+
+      - name: Clean Ubuntu 24.04 container install smoke test
+        run: |
+          docker run --rm -v "$PWD/dist:/pkg:ro" ubuntu:24.04 bash -euxc '
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update
+            apt-get install -y --no-install-recommends /pkg/sora-ime_*_'"${{ matrix.arch }}"'.deb
+            ldconfig -p | grep -F "libimecore.so.0"
+            case "$(uname -m)" in
+              x86_64)  LIBDIR=/usr/lib/x86_64-linux-gnu ;;
+              aarch64) LIBDIR=/usr/lib/aarch64-linux-gnu ;;
+              *) echo "unexpected arch: $(uname -m)" >&2; exit 1 ;;
+            esac
+            test -f "$LIBDIR/libimecore.so.0"
+            test -L "$LIBDIR/libimecore.so"
+            test -f "$LIBDIR/fcitx5/libimecore-fcitx5.so"
+            (! ldd "$LIBDIR/fcitx5/libimecore-fcitx5.so" | grep "not found")
+            (! ldd /usr/libexec/ibus-engine-imecore | grep "not found")
+            (! ldd /usr/bin/sora-preferences | grep "not found")
+            test -f /usr/share/imecore/imecore_dict.bin
+            test -f /usr/share/fcitx5/addon/imecore.conf
+            test -f /usr/share/fcitx5/inputmethod/sora.conf
+            test -f /usr/share/ibus/component/sora.xml
+            test -f /usr/share/applications/ibus-setup-sora.desktop
+            test -f /usr/share/icons/hicolor/scalable/apps/ibus-sora.svg
+            test -f /usr/share/icons/hicolor/scalable/apps/fcitx-sora.svg
+            apt-get install -y --no-install-recommends binutils
+            (! readelf -d "$LIBDIR/fcitx5/libimecore-fcitx5.so" | grep -E "RPATH|RUNPATH")
+            (! readelf -d /usr/libexec/ibus-engine-imecore | grep -E "RPATH|RUNPATH")
+            apt-get purge -y sora-ime
+            (! test -e "$LIBDIR/libimecore.so.0")
+            (! test -e /usr/share/imecore)
+          '
+
+      - name: Upload .deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: deb-${{ matrix.arch }}
+          path: dist/sora-ime_*_${{ matrix.arch }}.deb
+          if-no-files-found: error
+
+  build-rpm:
+    name: Build & Test .rpm (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Build .rpm package in Fedora 41 container
+        run: ./scripts/build-rpm.sh
+
+      - name: Clean Fedora 41 container dnf install smoke test
+        run: |
+          docker run --rm -v "$PWD/dist:/pkg:ro" registry.fedoraproject.org/fedora:41 bash -euxc '
+            dnf install -y --setopt=install_weak_deps=False /pkg/sora-ime-*.'"${{ matrix.arch }}"'.rpm
+            ldconfig -p | grep -F "libimecore.so.0"
+            test -f /usr/lib64/libimecore.so.0
+            test -L /usr/lib64/libimecore.so
+            test -f /usr/lib64/fcitx5/libimecore-fcitx5.so
+            (! ldd /usr/lib64/fcitx5/libimecore-fcitx5.so | grep "not found")
+            (! ldd /usr/libexec/ibus-engine-imecore | grep "not found")
+            (! ldd /usr/bin/sora-preferences | grep "not found")
+            test -f /usr/share/imecore/imecore_dict.bin
+            test -f /usr/share/fcitx5/addon/imecore.conf
+            test -f /usr/share/fcitx5/inputmethod/sora.conf
+            test -f /usr/share/ibus/component/sora.xml
+            test -f /usr/share/applications/ibus-setup-sora.desktop
+            test -f /usr/share/icons/hicolor/scalable/apps/ibus-sora.svg
+            test -f /usr/share/icons/hicolor/scalable/apps/fcitx-sora.svg
+            dnf install -y --setopt=install_weak_deps=False binutils
+            (! readelf -d /usr/lib64/fcitx5/libimecore-fcitx5.so | grep -E "RPATH|RUNPATH")
+            (! readelf -d /usr/libexec/ibus-engine-imecore | grep -E "RPATH|RUNPATH")
+            dnf remove -y sora-ime
+            (! test -e /usr/lib64/libimecore.so.0)
+            (! test -e /usr/share/imecore)
+          '
+
+      - name: Clean openSUSE Tumbleweed container zypper install smoke test
+        run: |
+          docker run --rm -v "$PWD/dist:/pkg:ro" registry.opensuse.org/opensuse/tumbleweed:latest bash -euxc '
+            zypper --non-interactive --no-gpg-checks install --no-recommends /pkg/sora-ime-*.'"${{ matrix.arch }}"'.rpm
+            /sbin/ldconfig -p | grep -F "libimecore.so.0"
+            test -f /usr/lib64/libimecore.so.0
+            test -L /usr/lib64/libimecore.so
+            test -f /usr/lib64/fcitx5/libimecore-fcitx5.so
+            (! ldd /usr/lib64/fcitx5/libimecore-fcitx5.so | grep "not found")
+            (! ldd /usr/libexec/ibus-engine-imecore | grep "not found")
+            (! ldd /usr/bin/sora-preferences | grep "not found")
+            test -f /usr/share/imecore/imecore_dict.bin
+            test -f /usr/share/fcitx5/addon/imecore.conf
+            test -f /usr/share/fcitx5/inputmethod/sora.conf
+            test -f /usr/share/ibus/component/sora.xml
+            test -f /usr/share/applications/ibus-setup-sora.desktop
+            test -f /usr/share/icons/hicolor/scalable/apps/ibus-sora.svg
+            test -f /usr/share/icons/hicolor/scalable/apps/fcitx-sora.svg
+            zypper --non-interactive remove sora-ime
+            (! test -e /usr/lib64/libimecore.so.0)
+            (! test -e /usr/share/imecore)
+          '
+
+      - name: Upload .rpm artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rpm-${{ matrix.arch }}
+          path: dist/sora-ime-*.${{ matrix.arch }}.rpm
+          if-no-files-found: error
+
+  publish:
+    name: Bundle Checksums & Release
+    needs:
+      - build-deb
+      - build-rpm
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download built .deb and .rpm packages
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Verify package artifacts and generate SHA256SUMS
+        run: |
+          cd dist
+          ls -lh
+          test -f sora-ime_*_amd64.deb
+          test -f sora-ime_*_arm64.deb
+          test -f sora-ime-*.x86_64.rpm
+          test -f sora-ime-*.aarch64.rpm
+          sha256sum sora-ime_*.deb sora-ime-*.rpm | LC_ALL=C sort -k2 > SHA256SUMS
+          cat SHA256SUMS
+          sha256sum -c SHA256SUMS
+
+      - name: Upload unified sora-ime-packages workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sora-ime-packages
+          path: |
+            dist/sora-ime_*.deb
+            dist/sora-ime-*.rpm
+            dist/SHA256SUMS
+          if-no-files-found: error
+
+      - name: Publish packages to GitHub Release on version tags
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/sora-ime_*.deb
+            dist/sora-ime-*.rpm
+            dist/SHA256SUMS

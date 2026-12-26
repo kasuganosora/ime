@@ -201,3 +201,135 @@ func TestDefaultPageSelectsAllNineSlots(t *testing.T) {
 		}
 	}
 }
+
+func TestKeypadSmartTimeAndCtrlShiftF(t *testing.T) {
+	e := NewEngine(DefaultConfig())
+	e.AddWord("中国", []string{"zhong", "guo"}, 100, SourceSys)
+	e.AddWord("等于", []string{"deng", "yu"}, 95, SourceSys)
+	s := e.NewSession()
+
+	// Ctrl+Shift+F toggles Simplified/Traditional dynamically during composition.
+	s.SetInput("zhongguo")
+	if !s.ProcessKey('F', true, true).Handled {
+		t.Fatal("Ctrl+Shift+F should be handled")
+	}
+	if _, _, trad := s.Modes(); !trad {
+		t.Fatal("expected traditional mode after Ctrl+Shift+F")
+	}
+	if got := s.State().Candidates[0].Word; got != "中國" {
+		t.Fatalf("traditional candidate = %q, want 中國", got)
+	}
+	if !s.ProcessKey('f', true, true).Handled {
+		t.Fatal("Ctrl+Shift+f should toggle back")
+	}
+	if got := press(t, s, keyKPSpace).Committed; got != "中国" {
+		t.Fatalf("KP_Space commit = %q, want 中国", got)
+	}
+
+	// Smart time, port, ratio, and exponentiation punctuation after ASCII and keypad digits.
+	for _, expr := range []string{"12:30", "127.0.0.1:8080", "2^10"} {
+		for _, r := range expr {
+			if s.ProcessKey(uint32(r), false, false).Handled {
+				t.Fatalf("smart number expression %q intercepted at %q", expr, r)
+			}
+		}
+	}
+	if s.ProcessKey(keyKP0+3, false, false).Handled || s.ProcessKey('.', false, false).Handled {
+		t.Fatal("keypad digit did not protect following decimal point")
+	}
+	if s.ProcessKey(keyKP0+1, false, false).Handled || s.ProcessKey(':', false, false).Handled {
+		t.Fatal("keypad digit did not protect following colon")
+	}
+	if s.ProcessKey(keyKPDecimal, false, false).Handled {
+		t.Fatal("idle KP_Decimal should pass through in half-width mode")
+	}
+
+	// Keypad selection & operator commit during active composition.
+	s.SetInput("dengyu")
+	if got := press(t, s, keyKP0+1).Committed; got != "等于" {
+		t.Fatalf("KP_1 select = %q, want 等于", got)
+	}
+	s.SetInput("dengyu")
+	if got := press(t, s, keyKPAdd).Committed; got != "等于+" || s.State().Composing {
+		t.Fatalf("KP_Add during composition = %q, composing=%v", got, s.State().Composing)
+	}
+	s.SetInput("dengyu")
+	if got := press(t, s, keyKP0).Committed; got != "等于0" || s.State().Composing {
+		t.Fatalf("KP_0 during composition = %q, composing=%v", got, s.State().Composing)
+	}
+}
+
+func TestTempEnglishDomainsSchemesAndBackspace(t *testing.T) {
+	e := testSessionEngine()
+	for _, word := range []string{
+		"GitHub.com",
+		"Node.js",
+		"README.md",
+		"John@example.com",
+		"C++",
+		"C#",
+		"mailto:dev@example.org",
+		"ssh://git@github.com/repo",
+		"ftp://files.example.com/pub",
+	} {
+		s := e.NewSession()
+		got := ""
+		for _, r := range word + " " {
+			res := s.ProcessKey(uint32(r), false, false)
+			if !res.Handled {
+				got += string(r)
+			} else {
+				got += res.Committed
+			}
+		}
+		if got != word+" " || s.State().Composing {
+			t.Errorf("input %q became %q, state %+v", word, got, s.State())
+		}
+	}
+
+	// Backspace mid-URL preserves latinAddress so typing the corrected suffix stays ASCII.
+	s := e.NewSession()
+	buf := ""
+	for _, r := range "https://exampel" {
+		res := s.ProcessKey(uint32(r), false, false)
+		if !res.Handled {
+			buf += string(r)
+		} else {
+			buf += res.Committed
+		}
+	}
+	for i := 0; i < 2; i++ {
+		if s.ProcessKey(keyBackspace, false, false).Handled {
+			t.Fatal("host Backspace inside latinAddress should not be eaten")
+		}
+		buf = buf[:len(buf)-1]
+	}
+	for _, r := range "le.com " {
+		res := s.ProcessKey(uint32(r), false, false)
+		if !res.Handled {
+			buf += string(r)
+		} else {
+			buf += res.Committed
+		}
+	}
+	if buf != "https://example.com " || s.State().Composing {
+		t.Fatalf("URL after Backspace repair = %q, state %+v", buf, s.State())
+	}
+	press(t, s, 'n')
+	if s.State().RawKeys != "n" {
+		t.Fatal("did not resume pinyin after URL space")
+	}
+
+	// Deleting the entire single-letter capital with Backspace immediately exits latinWord.
+	s2 := e.NewSession()
+	if s2.ProcessKey('N', false, false).Handled {
+		t.Fatal("capital N should pass through")
+	}
+	if s2.ProcessKey(keyBackspace, false, false).Handled {
+		t.Fatal("Backspace after N should pass through")
+	}
+	press(t, s2, 'n')
+	if s2.State().RawKeys != "n" {
+		t.Fatal("deleting single uppercase char should immediately restore pinyin")
+	}
+}

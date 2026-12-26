@@ -9,7 +9,7 @@ G_BEGIN_DECLS
 
 GType ibus_imecore_engine_get_type(void);
 
-/* Load the shared dictionary once for the engine process. */
+/* Start asynchronous dictionary loading and preference file monitoring. */
 gboolean ibus_imecore_engine_setup(void);
 void ibus_imecore_engine_teardown(void);
 

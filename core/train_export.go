@@ -2,6 +2,8 @@ package imecore
 
 // train_export.go — 导出与线上完全同构的候选及其 101 维 MLP 输入特征（供离线重排模型训练，避免训练/推理特征漂移）。
 
+import "strings"
+
 // CandidateSample 表示单条候选及其对应的精确 101 维特征向量。
 type CandidateSample struct {
 	Word     string
@@ -27,11 +29,12 @@ func (e *Engine) ExtractAlignedSamples(keys string, maxSamples int) []CandidateS
 	if syls == "" {
 		return nil
 	}
-	segmentations := SegmentSyllables(syls, cfg.EnableFuzzy)
+	segmentations := segmentSyllablesForConfig(syls, cfg)
 	if len(segmentations) == 0 {
 		return nil
 	}
 
+	isExactSingleSyl := !strings.ContainsAny(keys, "' \t") && (sylSet[syls] || orthographicUmlautOf(syls) != "")
 	// 临时构造一次关闭重排但收集特征的候选提取
 	hasSys := dict != nil && dict.hasSys
 	var bg *Bigram
@@ -39,14 +42,16 @@ func (e *Engine) ExtractAlignedSamples(keys string, maxSamples int) []CandidateS
 		bg = dict.bigram
 	}
 	minTrans := 0.0
+	fallbackCost := DefaultBigramCost
 	fallbackTrans := 1.0
 	if bg != nil {
-		fallbackTrans = bg.fallbackCost() / costScale
+		fallbackCost = bg.fallbackCost()
+		fallbackTrans = fallbackCost / costScale
 		minTrans = bg.minCost / costScale
 		if minTrans > fallbackTrans {
 			minTrans = fallbackTrans
 		}
-	} else if dict != nil && len(dict.byWord) > 0 {
+	} else if dict.hasWords() {
 		minTrans = 0.2
 	}
 
@@ -117,10 +122,10 @@ func (e *Engine) ExtractAlignedSamples(keys string, maxSamples int) []CandidateS
 					}
 				}
 				if hasUserWords {
-					addEs(user.lookupLimit(span, partial, cfg.EnableFuzzy, lim), lim)
+					addEs(user.lookupOptsLimit(span, partial, cfg.EnableFuzzy, cfg.EnableTypoCorrection, lim), lim)
 				}
 				if dict != nil {
-					addEs(dict.lookup(span, partial, cfg.EnableFuzzy), lim)
+					addEs(dict.lookupOptsLimit(span, partial, cfg.EnableFuzzy, cfg.EnableTypoCorrection, lim), lim)
 				}
 			}
 			if !leaves && i+1 <= n {
@@ -150,13 +155,13 @@ func (e *Engine) ExtractAlignedSamples(keys string, maxSamples int) []CandidateS
 				if len(prevLayer) == 0 {
 					continue
 				}
-				nCost := nodeCost(cur.entry, hasSys) + float64(cur.fuzzy)*fuzzyEditCost
+				nCost := nodeCost(cur.entry, hasSys) + float64(cur.fuzzy)*fuzzyUnitCost
 				if cur.start == 0 {
 					cur.bestCost = nCost + bosBaseCost
 					cur.backptr = 0
 					continue
 				}
-				if bg != nil && cur.bigramID == 0 {
+				if bg != nil && cur.bigramID == 0 && len(cur.entry.Word) < 7 {
 					p0 := prevLayer[0]
 					if arena[p0].bestCost < 1e18 {
 						cur.bestCost = arena[p0].bestCost + nCost + fallbackTrans
@@ -167,6 +172,7 @@ func (e *Engine) ExtractAlignedSamples(keys string, maxSamples int) []CandidateS
 				best := 1e18
 				bestPrev := int32(-1)
 				cID := int(cur.bigramID)
+				curWord := cur.entry.Word
 				for _, prevIdx := range prevLayer {
 					prev := &arena[prevIdx]
 					pCost := prev.bestCost
@@ -175,8 +181,8 @@ func (e *Engine) ExtractAlignedSamples(keys string, maxSamples int) []CandidateS
 					}
 					tc := 1.0
 					if bg != nil {
-						if prev.bigramID > 0 {
-							tc = bg.BigramCostByID(int(prev.bigramID), cID) / costScale
+						if bi, ok := findBigramWithBackoff(bg, int(prev.bigramID), prev.entry.Word, cID, curWord, fallbackCost); ok {
+							tc = bi / costScale
 						} else {
 							tc = fallbackTrans
 						}
@@ -249,6 +255,9 @@ func (e *Engine) ExtractAlignedSamples(keys string, maxSamples int) []CandidateS
 				consumedKeys = n * 2
 			}
 			score := float64(consumedKeys)*charReward - nd.bestCost + 3.0
+			if isExactSingleSyl && len(seg.Syls) >= 2 {
+				score -= singleSylSplitPenalty
+			}
 			oldIdx, exists := merged[string(wordBuf)]
 			if exists && score <= sc.recs[oldIdx].c.Score {
 				continue

@@ -3,9 +3,13 @@
 package main
 
 import (
+	"fmt"
 	"log"
+	"os"
+	"os/exec"
 	"runtime"
 	"strconv"
+	"strings"
 
 	ime "github.com/kasuganosora/ime/core"
 	ui "github.com/kasuganosora/ui"
@@ -24,13 +28,85 @@ var (
 	accent = m.ColorHex("#9ad957")
 	ink    = m.ColorHex("#f0f2f1")
 	muted  = m.ColorHex("#a3abae")
+	dimmed = m.ColorHex("#636a6e")
 )
 
+var systemCJKFontCandidates = []string{
+	// Debian / Ubuntu (fonts-noto-cjk, fonts-wqy-microhei, fonts-wqy-zenhei)
+	"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+	"/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+	// Fedora / RHEL / Alma / Rocky (google-noto-sans-cjk-fonts, google-noto-sans-cjk-vf-fonts, wqy-microhei-fonts)
+	"/usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc",
+	"/usr/share/fonts/google-noto-sans-cjk-vf-fonts/NotoSansCJK-VF.otf.ttc",
+	"/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+	"/usr/share/fonts/google-noto-vf/NotoSansCJK-VF.otf.ttc",
+	// openSUSE (google-noto-sans-cjk-fonts)
+	"/usr/share/fonts/truetype/NotoSansCJK-Regular.ttc",
+	"/usr/share/fonts/truetype/NotoSansCJKsc-Regular.otf",
+	// Arch / Gentoo / Alpine (noto-fonts-cjk, wqy-microhei)
+	"/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+	"/usr/share/fonts/noto/NotoSansCJK-Regular.ttc",
+	"/usr/share/fonts/noto/NotoSansCJKsc-Regular.otf",
+	// WenQuanYi fallbacks across distros
+	"/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+	"/usr/share/fonts/wqy-microhei-fonts/wqy-microhei.ttc",
+	"/usr/share/fonts/wenquanyi/wqy-microhei/wqy-microhei.ttc",
+	"/usr/share/fonts/wqy-microhei/wqy-microhei.ttc",
+	"/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+	"/usr/share/fonts/wqy-zenhei-fonts/wqy-zenhei.ttc",
+}
+
+func isRegularFile(path string) bool {
+	if path == "" {
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
+}
+
+func resolveCJKFontFrom(candidates []string, fcMatch func() string) string {
+	for _, p := range candidates {
+		if isRegularFile(p) {
+			return p
+		}
+	}
+	if fcMatch != nil {
+		if p := strings.TrimSpace(fcMatch()); isRegularFile(p) {
+			return p
+		}
+	}
+	return ""
+}
+
+func resolveSystemCJKFont() string {
+	return resolveCJKFontFrom(systemCJKFontCandidates, func() string {
+		out, err := exec.Command("fc-match", "-f", "%{file}", "sans-serif:lang=zh-cn").Output()
+		if err != nil {
+			return ""
+		}
+		return string(out)
+	})
+}
+
 func main() {
+	if os.Getenv("DISPLAY") == "" {
+		if os.Getenv("WAYLAND_DISPLAY") != "" {
+			fmt.Fprintln(os.Stderr, "sora-preferences: 未检测到 X11/XWayland 显示环境（DISPLAY 为空），请安装并启用 xwayland，或直接编辑 ~/.config/imecore/preferences.json。")
+		} else {
+			fmt.Fprintln(os.Stderr, "sora-preferences: 未检测到图形桌面环境（DISPLAY 为空），请在桌面会话中运行，或直接编辑 ~/.config/imecore/preferences.json。")
+		}
+		os.Exit(1)
+	}
 	runtime.LockOSThread()
-	app, err := ui.NewApp(ui.AppOptions{Title: "Sora 首选项", Width: width, Height: height})
+	app, err := ui.NewApp(ui.AppOptions{
+		Title:  "Sora 首选项",
+		Width:  width,
+		Height: height,
+		Font:   resolveSystemCJKFont(),
+	})
 	if err != nil {
-		log.Fatal(err)
+		fmt.Fprintf(os.Stderr, "sora-preferences: 无法初始化图形窗口（请确认已安装 X11 与 Vulkan 驱动，如 mesa-vulkan-drivers）：%v\n", err)
+		os.Exit(1)
 	}
 	defer app.Destroy()
 	app.Window().SetMinSize(width, height)
@@ -118,18 +194,39 @@ func (w *window) choice(panel *widget.Div, y float32, title, left, right string,
 	group.OnChange(func(v string) { *field = v == right; w.changed() })
 }
 
-func (w *window) toggle(panel *widget.Div, y float32, title, note string, field *bool) {
+type toggleControl struct {
+	sw         *widget.Switch
+	setEnabled func(bool)
+}
+
+func (w *window) toggle(panel *widget.Div, y float32, title, note string, field *bool) toggleControl {
+	var titleText, noteText *widget.Text
 	if note != "" {
-		w.label(panel, title, 48, y-12, 475, 15, ink)
-		w.label(panel, note, 48, y+12, 520, 13, muted)
+		titleText = w.label(panel, title, 48, y-12, 475, 15, ink)
+		noteText = w.label(panel, note, 48, y+12, 520, 13, muted)
 	} else {
-		w.label(panel, title, 48, y, 510, 15, ink)
+		titleText = w.label(panel, title, 48, y, 510, 15, ink)
 	}
 	sw := widget.NewSwitch(w.tree, w.cfg)
 	sw.SetValue(*field)
 	sw.OnChange(func(on bool) { *field = on; w.changed() })
 	w.reset = append(w.reset, func() { sw.SetValue(*field) })
 	w.put(panel, sw, 578, y-2, 50, 30)
+	setEnabled := func(enabled bool) {
+		sw.SetDisabled(!enabled)
+		if enabled {
+			titleText.SetColor(ink)
+			if noteText != nil {
+				noteText.SetColor(muted)
+			}
+		} else {
+			titleText.SetColor(muted)
+			if noteText != nil {
+				noteText.SetColor(dimmed)
+			}
+		}
+	}
+	return toggleControl{sw: sw, setEnabled: setEnabled}
 }
 
 func (w *window) general(panel *widget.Div) {
@@ -201,12 +298,17 @@ func (w *window) build(closeWindow func()) {
 	p := content["拼音模式"]
 	w.section(p, "拼音输入", 116, 90)
 	w.toggle(p, 180, "简拼与混拼", "全拼始终可用，开启后也可以用首字母或部分音节输入", &w.p.Abbreviations)
-	w.section(p, "键盘纠错", 258, 155)
-	w.toggle(p, 320, "纠正拼写错误", "尝试修正邻键误触、多按、漏按和相邻字母颠倒", &w.p.TypoCorrection)
-	w.toggle(p, 390, "允许纠错结果作为首选", "启用键盘纠错后，优先显示匹配度高的纠错结果", &w.p.PreferCorrection)
+	w.section(p, "拼写与键盘纠错", 258, 155)
+	typoCtl := w.toggle(p, 320, "纠正拼写错误", "自动修正邻键误触、多按、漏按、字母颠倒及 gn/iou/uen 等拼写", &w.p.TypoCorrection)
+	preferCtl := w.toggle(p, 390, "允许纠错结果作为首选", "启用拼写纠错后，优先显示匹配度高的整句纠错结果", &w.p.PreferCorrection)
+	syncTypo := func() { preferCtl.setEnabled(w.p.TypoCorrection) }
+	syncTypo()
+	typoCtl.sw.OnChange(func(on bool) { w.p.TypoCorrection = on; syncTypo(); w.changed() })
+	w.reset = append(w.reset, syncTypo)
+
 	p = content["模糊音"]
 	w.section(p, "读音匹配", 116, 90)
-	w.toggle(p, 180, "启用模糊音", "允许相近的读音参与候选匹配，同时启用内置拼写规则", &w.p.Fuzzy)
+	w.toggle(p, 180, "启用模糊音", "允许相近的声母或韵母读音参与候选匹配", &w.p.Fuzzy)
 	w.section(p, "支持的常用读音", 257, 185)
 	for row, pairs := range [][]string{
 		{"z / zh", "c / ch", "s / sh"},
@@ -222,7 +324,7 @@ func (w *window) build(closeWindow func()) {
 			w.label(p, pair, float32(185+col*155), y, 144, 15, muted)
 		}
 	}
-	w.label(p, "只想纠正键盘误触时，可以关闭模糊音，保留拼音模式中的键盘纠错。", 32, 497, 605, 14, muted)
+	w.label(p, "固定拼写纠错（gn/mg/iou/uei/uen、ü/v）归属键盘纠错，关闭模糊音仍可保留。", 32, 497, 605, 14, muted)
 	p = content["词典"]
 	w.section(p, "系统词典", 116, 214)
 	w.toggle(p, 178, "候选词智能排序", "结合本地模型与整句上下文对候选词重新排序", &w.p.Rerank)
@@ -231,27 +333,43 @@ func (w *window) build(closeWindow func()) {
 	w.label(p, "联想使用本地词典和已学习的搭配。按 Esc 可以收起候选栏。", 32, 383, 602, 14, muted)
 	p = content["用户数据"]
 	w.section(p, "本地学习", 116, 226)
-	w.toggle(p, 178, "学习选过的词", "关闭后暂停记录新选择，已有词条会保留", &w.p.Learn)
-	w.toggle(p, 248, "将分段选词记为新词", "启用学习后，将分次选中的词合并为一条记录", &w.p.LearnPhrases)
-	w.toggle(p, 318, "学习前后词搭配", "启用学习后，记录光标前的一个中文词和本次选择", &w.p.LearnContext)
+	learnCtl := w.toggle(p, 178, "学习选过的词", "关闭后暂停记录新选择，已有词条会保留", &w.p.Learn)
+	phrasesCtl := w.toggle(p, 248, "将分段选词记为新词", "启用学习后，将分次选中的词合并为一条记录", &w.p.LearnPhrases)
+	ctxCtl := w.toggle(p, 318, "学习前后词搭配", "启用学习后，记录光标前的一个中文词和本次选择", &w.p.LearnContext)
+	syncLearn := func() {
+		phrasesCtl.setEnabled(w.p.Learn)
+		ctxCtl.setEnabled(w.p.Learn)
+	}
+	syncLearn()
+	learnCtl.sw.OnChange(func(on bool) { w.p.Learn = on; syncLearn(); w.changed() })
+	w.reset = append(w.reset, syncLearn)
+
 	w.section(p, "词库管理", 394, 120)
 	w.label(p, "Ctrl + ↑ 置顶       Ctrl + ↓ 取消置顶       Ctrl + Delete 删除学习记录", 48, 447, 576, 15, ink)
-	w.label(p, "词库保存在本机。恢复默认设置会保留所有个人词条。", 48, 487, 576, 14, muted)
+	w.label(p, "词库保存在本机。无痕模式下输入法不会记录新选词。", 48, 487, 576, 14, muted)
 	p = content["快捷键"]
-	w.section(p, "切换中英文", 116, 112)
-	w.toggle(p, 168, "单按 Shift", "", &w.p.ShiftSwitch)
-	w.toggle(p, 213, "Ctrl + 空格", "", &w.p.CtrlSpaceSwitch)
-	w.section(p, "输入时可用", 280, 267)
-	for i, pair := range [][2]string{{"中英文标点", "Ctrl + 句点"}, {"全角与半角", "Shift + 空格"}, {"选词", "1 – 9 或空格"}, {"移动高亮", "↑ / ↓"}, {"翻页", "Page Up / Page Down 或 - / ="}, {"上屏原文", "Enter"}} {
-		y := float32(330 + i*39)
-		w.label(p, pair[0], 48, y, 210, 15, ink)
-		w.label(p, pair[1], 295, y, 325, 15, muted)
+	w.section(p, "切换中英文", 116, 108)
+	w.toggle(p, 166, "单按 Shift", "", &w.p.ShiftSwitch)
+	w.toggle(p, 210, "Ctrl + 空格", "", &w.p.CtrlSpaceSwitch)
+	w.section(p, "输入与状态切换", 272, 286)
+	for i, pair := range [][2]string{
+		{"简繁切换", "Ctrl + Shift + F"},
+		{"中英文标点", "Ctrl + 句点"},
+		{"全角与半角", "Shift + 空格"},
+		{"选词 / 移动高亮", "1 – 9 或空格 / ↑ ↓"},
+		{"翻页", "Page Up / Down、Tab / Shift+Tab、- / ="},
+		{"编辑拼音光标", "← / → / Home / End / Backspace"},
+		{"上屏原文 / 取消", "Enter / Esc"},
+	} {
+		y := float32(318 + i*37)
+		w.label(p, pair[0], 48, y, 200, 15, ink)
+		w.label(p, pair[1], 260, y, 366, 15, muted)
 	}
 	p = content["关于"]
 	w.section(p, "关于 Sora", 116, 195)
 	w.label(p, "Sora 拼音输入法", 48, 178, 450, 23, ink)
 	w.label(p, "版本 "+ime.Version, 48, 220, 460, 15, muted)
-	w.label(p, "全拼、简拼、纠错和联想都在本机完成。", 48, 264, 575, 15, ink)
+	w.label(p, "全拼、简拼、纠错和联想都在本机完成，支持 Fcitx5 与 IBus 状态栏切换。", 48, 264, 575, 15, ink)
 	w.label(p, "github.com/kasuganosora/ime", 48, 300, 565, 14, muted)
 	w.status = w.label(w.root, "", 150, 640, 286, 13, muted)
 	button := func(title string, x, b float32, fn func()) *widget.Button {
@@ -280,7 +398,7 @@ func (w *window) build(closeWindow func()) {
 			}
 			return
 		}
-		w.status.SetText("已保存，重新聚焦输入框后生效")
+		w.status.SetText("已保存并立即生效")
 	})
 	save.SetTheme(widget.ThemePrimary)
 }

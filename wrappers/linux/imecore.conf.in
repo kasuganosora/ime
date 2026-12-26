@@ -1,7 +1,8 @@
 [InputMethod]
 Name=Sora
-Icon=imecore
-Label=Sora
+Name[zh_CN]=Sora 拼音
+Icon=fcitx-sora
+Label=中
 LangCode=zh_CN
 Addon=imecore
-Configurable=False
+Configurable=True

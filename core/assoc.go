@@ -85,12 +85,16 @@ func (d *Dict) normalizeAssocSuffix(prev, suf string) (string, Entry, bool) {
 }
 
 func (d *Dict) collapseAssocFragment(suf string, sufEnt Entry) (string, Entry, bool) {
-	rs := []rune(suf)
-	if len(rs) < 3 {
+	if utf8.RuneCountInString(suf) < 3 {
 		return suf, sufEnt, false
 	}
-	last := string(rs[len(rs)-1])
-	prefix := string(rs[:len(rs)-1])
+	_, wLast := utf8.DecodeLastRuneInString(suf)
+	if wLast <= 0 || wLast >= len(suf) {
+		return suf, sufEnt, false
+	}
+	cut := len(suf) - wLast
+	last := suf[cut:]
+	prefix := suf[:cut]
 	prefEnt, ok := d.assocWordCost(prefix)
 	if !ok || prefEnt.RawCost <= 0 || prefEnt.RawCost > 900 {
 		return suf, sufEnt, false
@@ -110,17 +114,24 @@ func (d *Dict) collapseAssocFragment(suf string, sufEnt Entry) (string, Entry, b
 // when prev+tail is absent from the open dictionary and the first character
 // is itself a usable word. Joined phrases such as 已经有了 stay intact.
 func (d *Dict) collapseUnattestedTail(prev, suf string) (string, Entry, bool) {
-	rs := []rune(suf)
-	if d == nil || len(rs) != 2 || prev == "" {
+	if d == nil || prev == "" {
 		return suf, Entry{}, false
 	}
-	if rs[1] != '了' && rs[1] != '没' {
+	_, w0 := utf8.DecodeRuneInString(suf)
+	if w0 <= 0 || w0 >= len(suf) {
+		return suf, Entry{}, false
+	}
+	r1, w1 := utf8.DecodeRuneInString(suf[w0:])
+	if w1 <= 0 || w0+w1 != len(suf) {
+		return suf, Entry{}, false
+	}
+	if r1 != '了' && r1 != '没' {
 		return suf, Entry{}, false
 	}
 	if _, joined := d.LookupWord(prev + suf); joined {
 		return suf, Entry{}, false
 	}
-	prefix := string(rs[0])
+	prefix := suf[:w0]
 	ent, ok := d.assocWordCost(prefix)
 	if !ok || ent.RawCost <= 0 || ent.RawCost > 980 || prefix == prev {
 		return suf, Entry{}, false
@@ -132,7 +143,8 @@ func isAssocFragmentTail(s string) bool {
 	if s == "" {
 		return false
 	}
-	return assocNumeralTail[[]rune(s)[0]]
+	r, _ := utf8.DecodeRuneInString(s)
+	return assocNumeralTail[r]
 }
 
 func (d *Dict) assocNextOK(prev, next string, nextEnt Entry) bool {
@@ -142,7 +154,7 @@ func (d *Dict) assocNextOK(prev, next string, nextEnt Entry) bool {
 	if nextEnt.RawCost > assocMaxNextCost {
 		return false
 	}
-	if assocWeakDeTail(next) || assocCatalogTail[next] {
+	if assocWeakDeTail(next) || assocCatalogTail[next] || assocBlockedWords[next] {
 		return false
 	}
 	prevLen := assocRuneLen(prev)
@@ -196,6 +208,36 @@ var assocCatalogTail = map[string]bool{
 	"类别": true, "大小": true, "简介": true, "名称": true, "介绍": true,
 }
 
+// assocBlockedWords 过滤无上下文主动弹出时突兀的负面词、过时新闻热词及非词残片。
+var assocBlockedWords = map[string]bool{
+	"恶心": true, "去死": true, "傻逼": true, "妈的": true, "滚蛋": true, "混蛋": true,
+	"疫情": true, "新冠": true, "新冠肺炎": true,
+	"会更": true, "就可": true, "不上": true, "都可": true, "也更": true, "还更": true, "就更": true, "有没": true,
+}
+
+// assocConversationalBoost 为高频单字虚词提升自然的日常对话续写，压制新闻语料偏置。
+var assocConversationalBoostMap = map[string]map[string]float64{
+	"在": {
+		"一起": 900, "哪里": 880, "家": 850, "哪": 820, "这里": 780, "这": 750, "那里": 720, "吗": 700, "线": 650,
+	},
+	"是": {
+		"不是": 900, "的": 880, "什么": 820, "我": 780, "你": 750, "这样": 720, "因为": 700, "吗": 680,
+	},
+	"了": {
+		"吗": 650, "吧": 620, "呢": 580,
+	},
+	"的": {
+		"时候": 900, "话": 880, "人": 820, "是": 780, "事": 750, "吗": 650,
+	},
+}
+
+func assocConversationalBoost(prev, next string) float64 {
+	if m, ok := assocConversationalBoostMap[prev]; ok {
+		return m[next]
+	}
+	return 0
+}
+
 func assocPhraseCostLimit(prev, suf string) float64 {
 	if assocOpenNext[suf] && assocGreetingPrev[prev] {
 		return assocMaxParticlePhrase
@@ -204,8 +246,12 @@ func assocPhraseCostLimit(prev, suf string) float64 {
 }
 
 func assocWeakDeTail(next string) bool {
-	rs := []rune(next)
-	return len(rs) == 2 && rs[1] == '的' && !assocKeepDeTail[next]
+	_, w0 := utf8.DecodeRuneInString(next)
+	if w0 <= 0 || w0 >= len(next) {
+		return false
+	}
+	r1, w1 := utf8.DecodeRuneInString(next[w0:])
+	return w1 > 0 && w0+w1 == len(next) && r1 == '的' && !assocKeepDeTail[next]
 }
 
 func assocPhraseScore(phraseCost, nextCost float64, suffixLen int) float64 {

@@ -37,4 +37,41 @@ func TestMLPLoadAndForward(t *testing.T) {
 	if _, err := nilM.Score(feat); err == nil {
 		t.Errorf("nil Score: expected error")
 	}
+	if err := nilM.Close(); err != nil {
+		t.Errorf("nil Close: %v", err)
+	}
+	if err := m.Close(); err != nil {
+		t.Errorf("Close: %v", err)
+	}
 }
+
+func TestParseMLPMalformedAndValid(t *testing.T) {
+	for i, bad := range [][]byte{
+		nil,
+		{},
+		[]byte("IM"),
+		[]byte("IMCM"),
+		[]byte("NOPE01234567890123456789"),
+		[]byte("IMCM\x01\x00\x00\x00\x65\x00\x00\x00\xa8\x00\x00\x00\xa8\x00\x00\x00\x01\x00\x00\x00"),
+	} {
+		if _, err := ParseMLP(bad); err == nil {
+			t.Fatalf("case %d: ParseMLP(len=%d) expected error", i, len(bad))
+		}
+	}
+
+	raw := buildMinimalIMCM()
+	m, err := ParseMLP(raw)
+	if err != nil {
+		t.Fatalf("ParseMLP(valid): %v", err)
+	}
+	feat := make([]float32, MLPInputDim)
+	feat[0] = 2.0
+	sc, err := m.Score(feat)
+	if err != nil || math.Abs(float64(sc-3.0)) > 1e-5 {
+		t.Fatalf("ParseMLP Score = (%v, %v), want (3.0, nil)", sc, err)
+	}
+	if _, err := ParseMLP(raw[:len(raw)-4]); err == nil {
+		t.Fatal("ParseMLP(truncated weights) expected error")
+	}
+}
+

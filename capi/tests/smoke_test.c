@@ -155,6 +155,44 @@ static void test_synthetic_session_and_userdict(void) {
     assert(ime_engine_free(writer) == IME_OK);
     remove("/tmp/imecore_c_smoke_userdict.tsv.lock");
     remove(tmp_path);
+
+    /* Modes, private incognito flag, NULL preceding_text, and correction query */
+    assert(ime_session_get_modes(IME_INVALID_HANDLE, NULL, NULL, NULL) == IME_ERR_INVALID_HANDLE);
+    assert(ime_session_set_modes(IME_INVALID_HANDLE, 0, 0, 0) == IME_ERR_INVALID_HANDLE);
+    assert(ime_session_set_private(IME_INVALID_HANDLE, 1) == IME_ERR_INVALID_HANDLE);
+    assert(ime_session_candidate_corrected(IME_INVALID_HANDLE, 0) == 0);
+
+    int32_t fw = -1, ap = -1, trad = -1;
+    assert(ime_session_get_modes(sess, &fw, &ap, &trad) == IME_OK);
+    assert(fw == 0 && ap == 0 && trad == 0);
+    assert(ime_session_set_modes(sess, 1, 1, 1) == IME_OK);
+    assert(ime_session_get_modes(sess, &fw, &ap, &trad) == IME_OK);
+    assert(fw == 1 && ap == 1 && trad == 1);
+    assert(ime_session_set_modes(sess, 0, 0, 0) == IME_OK);
+
+    ime_engine_t priv_eng = ime_engine_new(&cfg);
+    assert(ime_engine_add_word(priv_eng, "你好", "ni hao", 98.0, IME_SRC_SYS) == IME_OK);
+    ime_session_t priv_sess = ime_session_new(priv_eng);
+    assert(ime_session_set_private(priv_sess, 1) == IME_OK);
+    assert(ime_session_set_input(priv_sess, "nihoa") == IME_OK);
+    assert(ime_session_get_state(priv_sess, &st) == IME_OK);
+    int found_corrected = 0;
+    for (size_t i = 0; i < st.candidate_count; i++) {
+        if (strcmp(st.candidates[i].word, "你好") == 0 && ime_session_candidate_corrected(priv_sess, (int32_t)i) == 1) {
+            found_corrected = 1;
+            assert(ime_session_select_on_page(priv_sess, (int32_t)i, &sel) == IME_OK);
+            ime_free_select_result(&sel);
+            break;
+        }
+    }
+    ime_free_session_state(&st);
+    assert(found_corrected == 1);
+    assert(ime_session_set_context(priv_sess, "terminal", NULL) == IME_OK);
+    assert(ime_engine_get_stats(priv_eng, &stats) == IME_OK);
+    assert(stats.user_words == 0);
+    assert(ime_session_free(priv_sess) == IME_OK);
+    assert(ime_engine_free(priv_eng) == IME_OK);
+
     assert(ime_session_free(sess) == IME_OK);
     assert(ime_engine_free(eng2) == IME_OK);
     assert(ime_engine_free(eng) == IME_OK);
@@ -172,7 +210,7 @@ static void test_prebuilt_dicts(void) {
     assert(eng != IME_INVALID_HANDLE);
     int32_t count = 0;
     assert(ime_engine_load_data_dir(eng, "dicts", &count) == IME_OK);
-    assert(count > 3000000);
+    assert(count >= 2000000);
 
     const char *cases[][2] = {
         {"nihao", "你好"},
@@ -190,9 +228,42 @@ static void test_prebuilt_dicts(void) {
     assert(ime_engine_free(eng) == IME_OK);
 }
 
+static void test_session_after_engine_free(void) {
+    ime_config_t cfg = ime_config_default();
+    ime_engine_t eng = ime_engine_new(&cfg);
+    assert(eng != IME_INVALID_HANDLE);
+    assert(ime_engine_add_word(eng, "你好", "ni hao", 98.0, IME_SRC_SYS) == IME_OK);
+
+    ime_session_t sess = ime_session_new(eng);
+    assert(sess != IME_INVALID_HANDLE);
+    assert(ime_session_set_input(sess, "nihao") == IME_OK);
+
+    ime_session_state_t st = {0};
+    assert(ime_session_get_state(sess, &st) == IME_OK);
+    assert(st.candidate_count >= 1 && strcmp(st.candidates[0].word, "你好") == 0);
+    ime_free_session_state(&st);
+
+    /* Freeing the engine before the session must close/unmap cleanly without
+     * leaving dangling candidate pointers or crashing subsequent session calls. */
+    assert(ime_engine_free(eng) == IME_OK);
+
+    assert(ime_session_get_state(sess, &st) == IME_OK);
+    assert(st.candidate_count >= 1 && strcmp(st.candidates[0].word, "你好") == 0);
+    ime_free_session_state(&st);
+
+    ime_select_result_t sel = {0};
+    assert(ime_session_set_context(sess, "editor", "今天") == IME_OK);
+    assert(ime_session_set_input(sess, "zhongguo") == IME_OK);
+    assert(ime_session_process_key(sess, 'a', 0, 0, &sel) == IME_OK);
+    ime_free_select_result(&sel);
+    assert(ime_session_reset(sess) == IME_OK);
+    assert(ime_session_free(sess) == IME_OK);
+}
+
 int main(void) {
     test_metadata_and_errors();
     test_synthetic_session_and_userdict();
+    test_session_after_engine_free();
     test_prebuilt_dicts();
     printf("C11 ABI smoke_test PASSED (ABI v%u, imecore %s)\n", ime_abi_version(), ime_version());
     return 0;

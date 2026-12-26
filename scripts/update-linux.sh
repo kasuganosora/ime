@@ -56,20 +56,48 @@ as_root() {
 }
 
 restore_build_owner() {
-  if [[ -d "$ROOT/build" && "$(id -u)" -ne 0 ]]; then
+  if [[ ! -d "$ROOT/build" ]]; then
+    return
+  fi
+  if [[ "$(id -u)" -ne 0 ]]; then
     as_root chown -R "$(id -u):$(id -g)" "$ROOT/build"
+  elif [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != "root" ]]; then
+    chown -R "${SUDO_UID:-$SUDO_USER}:${SUDO_GID:-$SUDO_USER}" "$ROOT/build" 2>/dev/null || true
+  fi
+}
+
+as_desktop_user() {
+  if [[ "$(id -u)" -eq 0 && -n "${SUDO_USER:-}" && "$SUDO_USER" != "root" ]] && need_cmd sudo; then
+    local uid home runtime bus_addr
+    uid="$(id -u "$SUDO_USER" 2>/dev/null || true)"
+    home="$(getent passwd "$SUDO_USER" 2>/dev/null | cut -d: -f6 || true)"
+    runtime="/run/user/${uid}"
+    bus_addr="${DBUS_SESSION_BUS_ADDRESS:-}"
+    if [[ -z "$bus_addr" && -n "$uid" && -S "${runtime}/bus" ]]; then
+      bus_addr="unix:path=${runtime}/bus"
+    fi
+    sudo -u "$SUDO_USER" env \
+      HOME="${home:-/home/$SUDO_USER}" \
+      PATH="$PATH" \
+      CC="$CC" \
+      CXX="$CXX" \
+      XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-$runtime}" \
+      DBUS_SESSION_BUS_ADDRESS="$bus_addr" \
+      "$@"
+  else
+    "$@"
   fi
 }
 
 reload_imes() {
   if need_cmd ibus; then
-    ibus write-cache >/dev/null 2>&1 || true
-    if ibus address >/dev/null 2>&1; then
-      ibus restart >/dev/null 2>&1 || true
+    as_desktop_user ibus write-cache >/dev/null 2>&1 || true
+    if as_desktop_user ibus address >/dev/null 2>&1; then
+      as_desktop_user ibus restart >/dev/null 2>&1 || true
     fi
   fi
   if need_cmd fcitx5-remote; then
-    fcitx5-remote -r >/dev/null 2>&1 || true
+    as_desktop_user fcitx5-remote -r >/dev/null 2>&1 || true
   fi
 }
 
@@ -79,23 +107,23 @@ update_checkout() {
     return
   fi
 
-  if [[ -n "$(git -C "$ROOT" status --porcelain)" ]]; then
+  if [[ -n "$(as_desktop_user git -C "$ROOT" status --porcelain)" ]]; then
     echo "working tree has local changes; commit or stash them before updating" >&2
     exit 1
   fi
 
   local branch
-  branch="$(git -C "$ROOT" rev-parse --abbrev-ref HEAD)"
-  git -C "$ROOT" fetch origin master
+  branch="$(as_desktop_user git -C "$ROOT" rev-parse --abbrev-ref HEAD)"
+  as_desktop_user git -C "$ROOT" fetch origin master
   if [[ "$branch" != "master" ]]; then
     echo "current branch is ${branch}; rebuilding this checkout without switching to master"
     return
   fi
 
   local before after
-  before="$(git -C "$ROOT" rev-parse --short HEAD)"
-  git -C "$ROOT" merge --ff-only origin/master
-  after="$(git -C "$ROOT" rev-parse --short HEAD)"
+  before="$(as_desktop_user git -C "$ROOT" rev-parse --short HEAD)"
+  as_desktop_user git -C "$ROOT" merge --ff-only origin/master
+  after="$(as_desktop_user git -C "$ROOT" rev-parse --short HEAD)"
   if [[ "$before" == "$after" ]]; then
     echo "already up to date at ${after}"
   else
@@ -131,7 +159,7 @@ fi
 
 export CC CXX
 
-make linux PREFIX="$PREFIX" CC="$CC" CXX="$CXX"
+as_desktop_user make linux PREFIX="$PREFIX" CC="$CC" CXX="$CXX"
 as_root make install PREFIX="$PREFIX" CC="$CC" CXX="$CXX"
 restore_build_owner
 if need_cmd ldconfig; then

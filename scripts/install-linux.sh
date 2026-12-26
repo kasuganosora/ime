@@ -71,6 +71,8 @@ install_deps() {
       libibus-1.0-dev \
       ibus \
       libfcitx5core-dev \
+      libfcitx5config-dev \
+      libfcitx5utils-dev \
       extra-cmake-modules \
       fcitx5
     return
@@ -117,21 +119,58 @@ check_go() {
 }
 
 restore_build_owner() {
-  if [[ -d "$ROOT/build" && "$(id -u)" -ne 0 ]]; then
+  if [[ ! -d "$ROOT/build" ]]; then
+    return
+  fi
+  if [[ "$(id -u)" -ne 0 ]]; then
     as_root chown -R "$(id -u):$(id -g)" "$ROOT/build"
+  elif [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != "root" ]]; then
+    chown -R "${SUDO_UID:-$SUDO_USER}:${SUDO_GID:-$SUDO_USER}" "$ROOT/build" 2>/dev/null || true
+  fi
+}
+
+as_desktop_user() {
+  if [[ "$(id -u)" -eq 0 && -n "${SUDO_USER:-}" && "$SUDO_USER" != "root" ]] && need_cmd sudo; then
+    local uid home runtime bus_addr
+    uid="$(id -u "$SUDO_USER" 2>/dev/null || true)"
+    home="$(getent passwd "$SUDO_USER" 2>/dev/null | cut -d: -f6 || true)"
+    runtime="/run/user/${uid}"
+    bus_addr="${DBUS_SESSION_BUS_ADDRESS:-}"
+    if [[ -z "$bus_addr" && -n "$uid" && -S "${runtime}/bus" ]]; then
+      bus_addr="unix:path=${runtime}/bus"
+    fi
+    sudo -u "$SUDO_USER" env \
+      HOME="${home:-/home/$SUDO_USER}" \
+      XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-$runtime}" \
+      DBUS_SESSION_BUS_ADDRESS="$bus_addr" \
+      "$@"
+  else
+    "$@"
+  fi
+}
+
+user_home() {
+  if [[ "$(id -u)" -eq 0 && -n "${SUDO_USER:-}" && "$SUDO_USER" != "root" ]]; then
+    local home
+    home="$(getent passwd "$SUDO_USER" 2>/dev/null | cut -d: -f6 || true)"
+    echo "${home:-/home/$SUDO_USER}"
+  else
+    echo "$HOME"
   fi
 }
 
 enable_imes() {
-  local profile="${XDG_CONFIG_HOME:-$HOME/.config}/fcitx5/profile"
+  local target_home profile
+  target_home="$(user_home)"
+  profile="${XDG_CONFIG_HOME:-$target_home/.config}/fcitx5/profile"
   if need_cmd fcitx5; then
-    mkdir -p "$(dirname "$profile")"
+    as_desktop_user mkdir -p "$(dirname "$profile")"
     if [[ -f "$profile" ]]; then
-      sed -i 's/^Name=imecore$/Name=sora/' "$profile"
-      sed -i 's/^DefaultIM=imecore$/DefaultIM=sora/' "$profile"
+      as_desktop_user sed -i 's/^Name=imecore$/Name=sora/' "$profile"
+      as_desktop_user sed -i 's/^DefaultIM=imecore$/DefaultIM=sora/' "$profile"
     fi
     if [[ ! -f "$profile" ]]; then
-      cat >"$profile" <<'EOF'
+      as_desktop_user tee "$profile" >/dev/null <<'EOF'
 [Groups/0]
 Name=Default
 Default Layout=us
@@ -148,7 +187,7 @@ EOF
     elif ! grep -q '^Name=sora$' "$profile"; then
       local next
       next="$(grep -c '^\[Groups/0/Items/' "$profile" || true)"
-      cat >>"$profile" <<EOF
+      as_desktop_user tee -a "$profile" >/dev/null <<EOF
 
 [Groups/0/Items/${next}]
 Name=sora
@@ -159,12 +198,90 @@ EOF
 
   if need_cmd gsettings; then
     local current
-    current="$(gsettings get org.freedesktop.ibus.general preload-engines 2>/dev/null || true)"
+    current="$(as_desktop_user gsettings get org.freedesktop.ibus.general preload-engines 2>/dev/null || true)"
     if [[ -n "$current" && "$current" != *"'sora'"* ]]; then
       if [[ "$current" == "@as []" || "$current" == "[]" ]]; then
-        gsettings set org.freedesktop.ibus.general preload-engines "['sora']" >/dev/null 2>&1 || true
+        as_desktop_user gsettings set org.freedesktop.ibus.general preload-engines "['sora']" >/dev/null 2>&1 || true
       else
-        gsettings set org.freedesktop.ibus.general preload-engines "${current%]}, 'sora']" >/dev/null 2>&1 || true
+        as_desktop_user gsettings set org.freedesktop.ibus.general preload-engines "${current%]}, 'sora']" >/dev/null 2>&1 || true
+      fi
+    fi
+
+    local sources
+    sources="$(as_desktop_user gsettings get org.gnome.desktop.input-sources sources 2>/dev/null || true)"
+    if [[ -n "$sources" && "$sources" != *"'sora'"* ]]; then
+      if [[ "$sources" == "@a(ss) []" || "$sources" == "[]" ]]; then
+        as_desktop_user gsettings set org.gnome.desktop.input-sources sources "[('xkb', 'us'), ('ibus', 'sora')]" >/dev/null 2>&1 || true
+      else
+        as_desktop_user gsettings set org.gnome.desktop.input-sources sources "${sources%]}, ('ibus', 'sora')]" >/dev/null 2>&1 || true
+      fi
+    fi
+  fi
+}
+
+disable_imes() {
+  local target_home profile
+  target_home="$(user_home)"
+  profile="${XDG_CONFIG_HOME:-$target_home/.config}/fcitx5/profile"
+  if [[ -f "$profile" ]] && need_cmd python3; then
+    as_desktop_user python3 - "$profile" <<'PY' || true
+from pathlib import Path
+import re, sys
+
+path = Path(sys.argv[1])
+text = path.read_text(encoding="utf-8", errors="surrogateescape")
+if "sora" in text or "imecore" in text:
+    blocks = re.split(r"(?m)(?=^\[)", text)
+    kept = []
+    item_idx = {}
+    for blk in blocks:
+        m = re.match(r"^\[(Groups/\d+)/Items/\d+\]\r?\n", blk)
+        if m:
+            if re.search(r"(?m)^Name=(sora|imecore)\s*$", blk):
+                continue
+            grp = m.group(1)
+            idx = item_idx.get(grp, 0)
+            item_idx[grp] = idx + 1
+            blk = re.sub(r"^\[Groups/\d+/Items/\d+\]", f"[{grp}/Items/{idx}]", blk, count=1)
+        else:
+            blk = re.sub(r"(?m)^DefaultIM=(sora|imecore)\s*$", "DefaultIM=", blk)
+        kept.append(blk)
+    path.write_text("".join(kept).lstrip("\r\n"), encoding="utf-8", errors="surrogateescape")
+PY
+  fi
+
+  if need_cmd gsettings && need_cmd python3; then
+    local current cleaned
+    current="$(as_desktop_user gsettings get org.freedesktop.ibus.general preload-engines 2>/dev/null || true)"
+    if [[ -n "$current" && "$current" == *"'sora'"* ]]; then
+      cleaned="$(python3 - "$current" <<'PY'
+import ast, sys
+raw = sys.argv[1].strip()
+if raw.startswith("@as "):
+    raw = raw[4:]
+items = [x for x in ast.literal_eval(raw) if x != "sora"]
+print("@as []" if not items else repr(items))
+PY
+)" || cleaned=""
+      if [[ -n "$cleaned" ]]; then
+        as_desktop_user gsettings set org.freedesktop.ibus.general preload-engines "$cleaned" >/dev/null 2>&1 || true
+      fi
+    fi
+
+    local sources cleaned_sources
+    sources="$(as_desktop_user gsettings get org.gnome.desktop.input-sources sources 2>/dev/null || true)"
+    if [[ -n "$sources" && "$sources" == *"'sora'"* ]]; then
+      cleaned_sources="$(python3 - "$sources" <<'PY'
+import ast, sys
+raw = sys.argv[1].strip()
+if raw.startswith("@a(ss) "):
+    raw = raw[7:]
+items = [x for x in ast.literal_eval(raw) if x != ("ibus", "sora")]
+print("@a(ss) []" if not items else repr(items))
+PY
+)" || cleaned_sources=""
+      if [[ -n "$cleaned_sources" ]]; then
+        as_desktop_user gsettings set org.gnome.desktop.input-sources sources "$cleaned_sources" >/dev/null 2>&1 || true
       fi
     fi
   fi
@@ -172,13 +289,13 @@ EOF
 
 reload_imes() {
   if need_cmd ibus; then
-    ibus write-cache >/dev/null 2>&1 || true
-    if ibus address >/dev/null 2>&1; then
-      ibus restart >/dev/null 2>&1 || true
+    as_desktop_user ibus write-cache >/dev/null 2>&1 || true
+    if as_desktop_user ibus address >/dev/null 2>&1; then
+      as_desktop_user ibus restart >/dev/null 2>&1 || true
     fi
   fi
   if need_cmd fcitx5-remote; then
-    fcitx5-remote -r >/dev/null 2>&1 || true
+    as_desktop_user fcitx5-remote -r >/dev/null 2>&1 || true
   fi
 }
 
@@ -192,9 +309,10 @@ Enable Fcitx5:
   2. Open fcitx5-configtool and add Sora.
   3. Switch to Sora, then type pinyin such as nihao.
 
-Enable IBus:
-  1. Restart IBus: ibus restart
-  2. Open ibus-setup and add Sora.
+Enable IBus (GNOME / Ubuntu / Fedora / XFCE):
+  1. On GNOME: open Settings -> Keyboard -> Input Sources -> Add -> Chinese -> Sora
+     (if not already added automatically; on Wayland, log out and back in if needed).
+  2. On non-GNOME desktops: run 'ibus restart', open 'ibus-setup', and add Sora.
   3. Switch to Sora, then type pinyin such as nihao.
 
 Preferences: ${PREFIX}/bin/sora-preferences
@@ -206,6 +324,7 @@ EOF
 cd "$ROOT"
 
 if [[ "$UNINSTALL" -eq 1 ]]; then
+  disable_imes
   as_root make uninstall PREFIX="$PREFIX" CC="$CC" CXX="$CXX"
   restore_build_owner
   if need_cmd ldconfig; then

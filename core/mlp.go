@@ -1,13 +1,12 @@
 package imecore
 
-// mlp.go — IMCM v1 Wide&Deep 重排模型的纯 Go 推理实现。
+// mlp.go — IMCM v1 Wide&Deep 重排模型的纯 Go 推理实现（单块无指针布局 + 零临时分配加载）。
 
 import (
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
-	"os"
 )
 
 const (
@@ -28,6 +27,11 @@ type RerankMLP struct {
 	b1    [mlpHiddenDim]float32
 	w2H   [mlpHiddenDim]float32
 	w2F   [MLPInputDim]float32
+}
+
+// Close 是幂等无操作关闭接口（RerankMLP 权重在加载后已转置为单块无指针值结构并立即释放 mmap）。
+func (m *RerankMLP) Close() error {
+	return nil
 }
 
 func (m *RerankMLP) isRichNative() bool {
@@ -56,19 +60,25 @@ func newRerankMLP(w0, b0, w1, b1, w2 []float32) *RerankMLP {
 }
 
 func LoadMLP(path string) (*RerankMLP, error) {
-	data, err := os.ReadFile(path)
+	data, mapped, err := mmapReadOnly(path)
 	if err != nil {
 		return nil, fmt.Errorf("mlp: read %s: %w", path, err)
 	}
-	if len(data) < imcmHdrSize || string(data[:4]) != imcmMagic {
-		return nil, errors.New("mlp: bad magic (want IMCM)")
-	}
+	defer func() { _ = munmapReadOnly(data, mapped) }()
+	return ParseMLP(data)
+}
+
+// ParseMLP 从内存字节解析 IMCM v1 重排模型（含完整 24 字节头与魔数校验）。
+func ParseMLP(data []byte) (*RerankMLP, error) {
 	return parseNativeMLP(data)
 }
 
-// parseNativeMLP 解析 imecore 原生开源 MLP 模型格式（IMCM v1）。
+// parseNativeMLP 解析 imecore 原生开源 MLP 模型格式（IMCM v1），直接从字节切片转置填入单块无指针结构，零中间切片分配。
 // 布局：Header(24B: "IMCM", ver=1, in=101, h1=168, h2=168, flags=0) + 连续小端 float32 权重 w0,b0,w1,b1,w2。
 func parseNativeMLP(data []byte) (*RerankMLP, error) {
+	if len(data) < imcmHdrSize || string(data[:4]) != imcmMagic {
+		return nil, errors.New("mlp: bad magic (want IMCM)")
+	}
 	ver := binary.LittleEndian.Uint32(data[4:8])
 	inDim := int(binary.LittleEndian.Uint32(data[8:12]))
 	h1Dim := int(binary.LittleEndian.Uint32(data[12:16]))
@@ -81,22 +91,43 @@ func parseNativeMLP(data []byte) (*RerankMLP, error) {
 	if imcmHdrSize+totalFloats*4 != len(data) {
 		return nil, fmt.Errorf("mlp: IMCM size mismatch %d != %d", len(data), imcmHdrSize+totalFloats*4)
 	}
+
+	m := &RerankMLP{flags: flags}
 	pos := imcmHdrSize
-	readSlice := func(n int) []float32 {
-		out := make([]float32, n)
-		for i := 0; i < n; i++ {
-			out[i] = math.Float32frombits(binary.LittleEndian.Uint32(data[pos:]))
+
+	// w0: [mlpHiddenDim][MLPInputDim] -> 转置写入 m.w0T[j][i]
+	for i := 0; i < mlpHiddenDim; i++ {
+		for j := 0; j < MLPInputDim; j++ {
+			m.w0T[j][i] = math.Float32frombits(binary.LittleEndian.Uint32(data[pos:]))
 			pos += 4
 		}
-		return out
 	}
-	w0 := readSlice(mlpHiddenDim * MLPInputDim)
-	b0 := readSlice(mlpHiddenDim)
-	w1 := readSlice(mlpHiddenDim * mlpHiddenDim)
-	b1 := readSlice(mlpHiddenDim)
-	w2 := readSlice(mlpConcatDim)
-	m := newRerankMLP(w0, b0, w1, b1, w2)
-	m.flags = flags
+	// b0: [mlpHiddenDim]
+	for i := 0; i < mlpHiddenDim; i++ {
+		m.b0[i] = math.Float32frombits(binary.LittleEndian.Uint32(data[pos:]))
+		pos += 4
+	}
+	// w1: [mlpHiddenDim][mlpHiddenDim] -> 转置写入 m.w1T[j][i]
+	for i := 0; i < mlpHiddenDim; i++ {
+		for j := 0; j < mlpHiddenDim; j++ {
+			m.w1T[j][i] = math.Float32frombits(binary.LittleEndian.Uint32(data[pos:]))
+			pos += 4
+		}
+	}
+	// b1: [mlpHiddenDim]
+	for i := 0; i < mlpHiddenDim; i++ {
+		m.b1[i] = math.Float32frombits(binary.LittleEndian.Uint32(data[pos:]))
+		pos += 4
+	}
+	// w2: [mlpHiddenDim + MLPInputDim] -> m.w2H + m.w2F
+	for i := 0; i < mlpHiddenDim; i++ {
+		m.w2H[i] = math.Float32frombits(binary.LittleEndian.Uint32(data[pos:]))
+		pos += 4
+	}
+	for j := 0; j < MLPInputDim; j++ {
+		m.w2F[j] = math.Float32frombits(binary.LittleEndian.Uint32(data[pos:]))
+		pos += 4
+	}
 	return m, nil
 }
 

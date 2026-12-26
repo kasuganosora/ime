@@ -1,40 +1,61 @@
-# dicts — Open-Source Dictionary, Bigram & Rerank Model
+# dicts — Open-Source Zero-Copy `mmap` Dictionary, Bigram, Association & Rerank Models
 
 `dicts/` is the open-source data pack for `imecore`, built from [iDvel/rime-ice](https://github.com/iDvel/rime-ice) (雾凇拼音, **GPL-3.0**) plus a hand-curated modern/colloquial supplement (`dicts/supplement.dict.yaml`) and a Wide&Deep `101 -> 168 -> 168 -> 1` reranker MLP. Missing word forms are filled from other open dictionaries: the full rime-ice `tencent` list, [rime-frost](https://github.com/gaboolic/rime-frost) (**GPL-3.0**), and [rime-wanxiang](https://github.com/amzxyz/rime-wanxiang) (**CC-BY-4.0**). Existing rime-ice frequencies stay primary; fill sources only add absent word forms.
 
-The compiled binaries in this directory are committed to the repository. Clone the repo and load `dicts/` directly. Rebuilding is only needed when the dictionary or models change. Checksums are in `SHA256SUMS`.
+All large tables (`IMCD v2`, `IMCB v2`, `IMCA v2`) are pre-indexed, hardware-aligned, pointer-free binary images mapped directly via read-only `mmap` (`PROT_READ, MAP_SHARED`), enabling **sub-millisecond `Engine.LoadDataDir("dicts")` startup (`< 1 ms`)** and **`< 10 MB` private `RssAnon`** while remaining backward-compatible with legacy `v1` files.
+
+The compiled binaries in this directory are committed to the repository (each strictly `< 95 MB` without Git LFS). Clone the repo and load `dicts/` directly. Rebuilding is only needed when the dictionary or models change. Checksums are in `SHA256SUMS`.
 
 ## Contents
 
-| File | Format | Description |
-|------|--------|-------------|
-| `supplement.dict.yaml` | Rime YAML | Hand-curated modern terms (AI/LLM/cloud/software) and colloquial pronunciation readings (`那 nei`, `哪 nei`, `谁 shei`, `这 zhei`, etc.) missing from upstream `rime-ice`. |
-| `imecore_dict.bin` | `IMCD` v1 | Native binary dictionary merged from `rime-ice` (`8105`, `41448`, `base`, `ext`, `others`, full `tencent` phrases with auto-aligned pinyin) + `supplement.dict.yaml` + missing-word fills from rime-frost and rime-wanxiang + automatic `lve/nve -> lue/nue` aliases. Same-pinyin homophones keep a minimum `rawCost` gap so near-tied rime-ice weights cannot fall back to Unicode order. The builder also repairs rime-ice defects: anomalous numerals such as `十四`, under-weighted brands/phrases such as `抖音` / `京东` / `在哪里`, exact readings that lose to stronger fuzzy neighbors, `dei`/`de` aliases for `得`, and curated isolated-query homophone defaults. |
-| `imecore_bigram.bin` | `IMCB` v1 | Native CSR binary bigram table (top 180K vocabulary IDs, up to 3.2M negative-PMI frequency-weighted transition edges mined from `rime-ice` phrases, with per-word successor reservation so common collocations survive the global cap, cost range `[-360, 380]`). |
-| `imecore_rerank.bin` | `IMCM` v1 | Native Wide&Deep `101 -> 168 -> 168 -> 1` MLP reranker trained from scratch on `dicts` candidate features using pairwise logistic ranking loss (`RankNet` with hard-negative weighting and AdamW). |
-| `imecore_assoc.bin` | `IMCA` v1 | Next-word association table mined from open Chinese sentence corpora (Leipzig news, Wikipedia, and simplified web sentences), with rime-ice phrases only as backoff for rare prefixes. |
-| `imecore_assoc_rank.bin` | `IMAR` v1 | Tiny `16 -> 32 -> 16 -> 1` association ranker trained on open next-token labels, not on the table's own top-1 order. |
+| File | Format | Size / Scale | Description |
+|------|--------|--------------|-------------|
+| `supplement.dict.yaml` | Rime YAML | 440+ lines | Hand-curated modern terms (Linux/IBus/developer/systems/AI/cloud, prefecture cities & urban districts, everyday apps/brands, cross-phrase conversational collocations, and missing single-syllable/colloquial readings such as `俩 lia`, `拽 zhuai`, `嗯 hm`, `那 nei`, `谁 shei`, `命令行 ming ling xing`). |
+| `imecore_dict.bin` | `IMCD` v2 | 85.97 MiB / 90.14 MB (`2,277,877` entries, `2,267,019` unique words, `628,575` hot indexed `rawCost <= 1600`) | Pre-indexed 64B-aligned zero-copy `mmap` dictionary compiled from `rime-ice` (`8105`, `41448`, `base`, `ext` lifted via `--ext-floor 280` for clean 2–6 char phrases, `others`, clean 3–6 char `tencent` collocations) + `supplement.dict.yaml` + clean 2–6 char common-char missing-word fills from `rime-frost` and `rime-wanxiang` + automatic `lve/nve -> lue/nue` and `得 dei -> de` aliases. Includes substring-deduplicated `WordBlob`, inline/variable-byte `SylIDs`, and pre-built CSR indexes for exact pinyin, best-word lookup, proper last-syllable prefixes, continuations, hot/cold initials, and phrase suffixes. |
+| `imecore_bigram.bin` | `IMCB` v2 | 22.80 MiB / 23.90 MB (`180,000` vocab IDs, `3,200,000` edges) | Zero-copy `mmap` CSR binary bigram table (cost range `[-360, 380]`, fallback `400`) with an embedded self-contained `Word <-> BigramID` lookup section (zero Go maps), combining negative-PMI phrase transitions with open sentence transitions (`--assoc-bigrams`) and administrative place-stem propagation (`市/省/区` compounds such as `我在 -> 深圳市`). |
+| `imecore_rerank.bin` | `IMCM` v1 | 183,212 B (`101 -> 168 -> 168 -> 1`) | Native Wide&Deep MLP reranker trained on zero-skew `Engine.ExtractAlignedSamples` features using frequency-monotonic pairwise `RankNet` (unbiased tail negative weighting, counterfactual common-vs-rare pairs, and monotonic wide skip-weight projection). |
+| `imecore_assoc.bin` | `IMCA` v2 | 7.13 MiB / 7.47 MB (`78,301` words, `857,475` bigrams, `53,296` trigrams / `90,736` edges) | Pre-indexed 4/8B-aligned zero-copy `mmap` next-word association table mined from open Chinese sentence corpora (Leipzig news, Wikipedia, and simplified web sentences) with offensive/fragment/press-conference noise cleaned, conversational 1-char function prefixes (`在/是/了/的`) rebalanced, and `rime-ice` + `supplement.dict.yaml` backoff (`--base-assoc`). |
+| `imecore_assoc_rank.bin` | `IMAR` v1 | 4,376 B (`16 -> 32 -> 16 -> 1`) | Compact association ranker trained via vectorized mini-batch Adam on open next-token labels. |
 
 ## Binary Format Specifications (Little-Endian)
 
-### `IMCD` v1 (`imecore_dict.bin`)
-- **Header (16 bytes)**: `magic="IMCD"`, `version=uint32(1)`, `sylCount=uint32`, `entryCount=uint32`
-- **Syllable Table (`sylCount` items)**: `[len: uint8][ascii bytes]`
-- **Entries (`entryCount` items)**: `[wordLen: uint8][utf8 bytes][nSyl: uint8][sylID: uint16 * nSyl][rawCost: uint16][bigramID: uint32]`
+All loaders (`LoadNativeDict`, `LoadBigram`, `LoadAssocTable`) accept both the current `v2` zero-copy `mmap` formats and legacy `v1` files.
 
-### `IMCB` v1 (`imecore_bigram.bin`)
-- **Header (24 bytes)**: `magic="IMCB"`, `version=uint32(1)`, `maxWordID=uint32`, `entryCount=uint32`, `fallbackCost=int16`, `minCost=int16`, `reserved=uint32(0)`
-- **CSR Offsets**: `(maxWordID + 2) * uint32`
-- **Sorted Entries (`entryCount` items, 6 bytes each)**: `[curID: uint32][cost: int16]` sorted ascending by `curID` within each `prevID` bucket.
+### `IMCD` v2 (`imecore_dict.bin`, backward-compatible with `v1`)
+- **Header (320 bytes)**:
+  - Fixed header (`64 bytes`): `magic="IMCD"`, `version=uint32(2)`, `flags=uint32`, `headerSize=uint32(320)`, `fileSize=uint64`, `sylCount=uint32`, `entryCount=uint32`, `uniqueWordCount=uint32`, `maxSyl=uint32`, `maxBigramID=uint32`, `sectionCount=uint32(13)`, `checksum64=uint64` (FNV-1a over header + section directory), `reserved=uint64(0)`.
+  - Section directory (`16 * 16 bytes`): `{ offset: uint64, length: uint32, count: uint32 }`, every non-empty section 64-byte aligned.
+- **64B-Aligned Sections (`0..12`)**:
+  `[0] SylTable`, `[1] WordBlob` (overlap-deduplicated UTF-8), `[2] SylIDs` (varbyte-packed multi-syllable tuples; 1-syllable IDs inline in entry), `[3] Entries` (`12 B` packed `3 * uint32` sorted by `(keyBucket16, sylTuple, rawCost, word)`), `[4] BigramVocab` (`(maxBigramID+1) * uint32`), `[5] ByKeyDir` (`65537 * uint32`), `[6] ByWordBest` (`65537 * uint32` dir + UTF-8 bucket-sorted `entryIdx`), and `[7..12]` compact `HashCSR` tables (`ByLastPrefix`, `BySylPrefix`, `ByInitials`, `ByInitialsPref`, `TailInitials`, `PhrasePrefix`).
 
-### `IMCM` v1 (`imecore_rerank.bin`)
-- **Header (24 bytes)**: `magic="IMCM"`, `version=uint32(1)`, `inDim=uint32(101)`, `h1=uint32(168)`, `h2=uint32(168)`, `flags=uint32(1)` (`bit 0 = imcmFlagRichFeatures`: enables exact zero-skew Viterbi/bigram/path-structure/UserDict features)
-- **Weights (raw IEEE-754 float32)**: `w0[h1*inDim]`, `b0[h1]`, `w1[h2*h1]`, `b1[h2]`, `w2[h2+inDim]` (183,212 bytes total).
+### `IMCB` v2 (`imecore_bigram.bin`, backward-compatible with `v1`)
+- **Header (24 bytes)**: `magic="IMCB"`, `version=uint32(2)`, `maxWordID=uint32`, `entryCount=uint32`, `fallbackCost=uint16`, `minCost=int16`, `wordBlobLen=uint32` (`0` in `v1`).
+- **CSR Offsets (`offset 24`, 4B-aligned)**: `(maxWordID + 2) * uint32`.
+- **Sorted Entries (`entryCount * 6 bytes`)**: `[curID: uint32][cost: int16]` sorted ascending by `curID` within each `prevID` bucket, followed by `0` or `2` zero padding bytes to 4-byte alignment.
+- **Self-Contained Zero-Copy Vocab Section (`v2`)**:
+  - `idWordOffsets`: `(maxWordID + 2) * uint32` (1-based CSR offsets into `wordBlob` for O(1) `WordByID`).
+  - `wordHashDir`: `65537 * uint32` (16-bit prefix directory `fnv64a(word) >> 48`).
+  - `wordHashEntries`: `hashCount * 8 bytes` (`[hashLo32: uint32][wordID: uint32]` sorted per bucket for O(1) `WordID`).
+  - `wordBlob`: `wordBlobLen` raw UTF-8 bytes.
 
-## Usage
+### `IMCA` v2 (`imecore_assoc.bin`, backward-compatible with `v1`)
+- **Header (32 bytes)**: `magic="IMCA"`, `version=uint32(2)`, `wordCount=uint32`, `biCount=uint32`, `triKeyCount=uint32`, `triEdgeCount=uint32`, `wordBlobLen=uint32`, `flags=uint32(1)` (`bit 0 = UTF-8 byte-sorted word table`).
+- **`triKeys` (`offset 32`, 8B-aligned)**: `triKeyCount * uint64` sorted `((uint64(id1) << 32) | uint64(id2))`.
+- **4B-Aligned Directories & CSR Offsets**: `wordFirstByteDir[257]uint32` (1-based `wordID` range per leading UTF-8 byte), `wordOffsets[wordCount+2]uint32`, `biOffsets[wordCount+2]uint32`, `triOffsets[triKeyCount+1]uint32`.
+- **Packed Successors & UTF-8 Words**: `biEntries` (`biCount * 6B`: `[nextID: uint32][score: uint16]`), `triEntries` (`triEdgeCount * 6B`), and strictly UTF-8 sorted `wordBlob` (`wordBlobLen` bytes).
 
-The binaries below are already built. A normal checkout does not need the rebuild steps.
+### `IMCM` v1 (`imecore_rerank.bin`) & `IMAR` v1 (`imecore_assoc_rank.bin`)
+- **`IMCM` Header (24 bytes)**: `magic="IMCM"`, `version=uint32(1)`, `inDim=uint32(101)`, `h1=uint32(168)`, `h2=uint32(168)`, `flags=uint32(1)` (`bit 0 = imcmFlagRichFeatures`), followed by IEEE-754 `float32` weights `w0[h1*inDim]`, `b0[h1]`, `w1[h2*h1]`, `b1[h2]`, `w2[h2+inDim]` (`183,212 B` total).
+- **`IMAR` Header (20 bytes)**: `magic="IMAR"`, `version=uint32(1)`, `inDim=uint32(16)`, `h1=uint32(32)`, `h2=uint32(16)`, followed by IEEE-754 `float32` weights (`4,376 B` total).
 
+## Usage & Runtime Custom Overlay (`custom.dict.yaml`)
+
+The binaries in `dicts/` are prebuilt; a normal checkout does not need the rebuild steps.
+
+- **Runtime Custom Dictionary Overlay**:
+  `Engine.LoadDataDir(dir)` maps `dicts/*.bin` with zero Go heap allocation and overlays optional Rime-compatible `word<TAB>pinyin<TAB>weight` YAML/TSV files into a lazy delta layer (without rebuilding `.bin` files) from:
+  1. `<dir>/custom.dict.yaml` (if present)
+  2. `${XDG_CONFIG_HOME:-~/.config}/imecore/custom.dict.yaml` (if present)
 - **CLI**:
   ```bash
   ./build/imecore-cli
@@ -43,13 +64,14 @@ The binaries below are already built. A normal checkout does not need the rebuil
 - **Go API**:
   ```go
   eng := imecore.NewEngine(imecore.DefaultConfig())
+  defer eng.Close() // flushes UserDict and munmaps read-only dictionary/model pages
   n, err := eng.LoadDataDir("dicts")
-  assoc := eng.Associate("今天") // post-commit next-word candidates from dicts only; completions such as 和谐 are filtered
-  assoc = eng.AssociateWithContext("今天", "天气") // last-word association, with previous word as a light hint
-  prev2, prev1 := eng.ContextWords("今天天气很好") // core segments host preceding text supplied by the outer wrapper
+  assoc := eng.Associate("今天")                  // post-commit next-word candidates
+  assoc = eng.AssociateWithContext("今天", "天气") // trigram + bigram association
+  prev2, prev1 := eng.ContextWords("今天天气很好") // segments host preceding text
   ```
 - **C ABI**:
-  `ime_engine_load_data_dir(eng, "dicts", &count)` loads the dictionary, bigram, reranker, association table, and association ranker from the prebuilt directory.
+  `ime_engine_load_data_dir(eng, "dicts", &count)` maps the dictionary, optional `custom.dict.yaml` overlays, bigram table, reranker, and association table; `ime_engine_free(eng)` flushes user history and unmaps all mapped files.
 
 ## Rebuilding & Retraining From Scratch
 
@@ -61,32 +83,18 @@ git clone --depth 1 https://github.com/iDvel/rime-ice.git /tmp/rime-ice
 git clone --depth 1 https://github.com/gaboolic/rime-frost.git /tmp/rime-frost
 git clone --depth 1 -b wanxiang https://github.com/amzxyz/rime-wanxiang.git /tmp/rime-wanxiang
 
-# 2. Build imecore_dict.bin, imecore_bigram.bin, and stratified training queries
+# 2. Pass 1: Build raw IMCD v1 (--v1-only) so build_assoc.py can inspect unigram costs
 python3 tools/dicts/build_dicts.py \
   --rime-ice /tmp/rime-ice/cn_dicts \
   --supplement dicts/supplement.dict.yaml \
   --frost /tmp/rime-frost \
   --wanxiang /tmp/rime-wanxiang \
-  --out-dir dicts \
-  --max-tencent 2000000 \
-  --dump-queries /tmp/dicts_queries.tsv
+  --ext-floor 280 \
+  --v1-only \
+  --out-dir dicts
 
-# 3. Extract exact aligned 101-dim features from Go Engine (zero train/serve skew)
-go run ./cmd/dicts-dump \
-  -data-dir dicts \
-  -queries /tmp/dicts_queries.tsv \
-  -out /tmp/dicts_train.bin \
-  -limit 15000
-
-# 4. Train Wide&Deep MLP and export imecore_rerank.bin
-python3 tools/dicts/train_rerank.py \
-  --data /tmp/dicts_train.bin \
-  --out dicts/imecore_rerank.bin \
-  --epochs 24
-
-# 5. Mine the association table from open sentences, with phrase backoff
-# Leipzig corpora are CC-BY 4.0. Convert traditional lines with OpenCC when rebuilding.
-#   pip3 install opencc-python-reimplemented
+# 3. Clean & re-blend imecore_assoc.bin (emits aligned IMCA v2; offline via --base-assoc or from /tmp/assoc-corpus)
+# Optional fresh Leipzig download (CC-BY 4.0; convert traditional lines with OpenCC):
 #   curl -LO https://downloads.wortschatz-leipzig.de/corpora/zho_news_2020_300K.tar.gz
 #   curl -LO https://downloads.wortschatz-leipzig.de/corpora/zho_wikipedia_2018_300K.tar.gz
 #   curl -LO https://downloads.wortschatz-leipzig.de/corpora/zho-cn_web_2015_300K.tar.gz
@@ -95,16 +103,51 @@ python3 tools/dicts/build_assoc.py \
   --supplement dicts/supplement.dict.yaml \
   --dict dicts/imecore_dict.bin \
   --corpus /tmp/assoc-corpus \
+  --base-assoc dicts/imecore_assoc.bin \
   --out dicts/imecore_assoc.bin \
   --dump-train /tmp/dicts_assoc_train.bin
+
 python3 tools/dicts/train_assoc.py \
   --data /tmp/dicts_assoc_train.bin \
   --out dicts/imecore_assoc_rank.bin
+
+# 4. Pass 2: Blend sentence bigrams (--assoc-bigrams) into IMCB v2, compile IMCD v2 in-place via
+#    cmd/dicts-compile (< 95 MB), and dump common training queries
+python3 tools/dicts/build_dicts.py \
+  --rime-ice /tmp/rime-ice/cn_dicts \
+  --supplement dicts/supplement.dict.yaml \
+  --frost /tmp/rime-frost \
+  --wanxiang /tmp/rime-wanxiang \
+  --ext-floor 280 \
+  --assoc-bigrams dicts/imecore_assoc.bin \
+  --out-dir dicts \
+  --dump-queries /tmp/dicts_queries.tsv
+
+# (Optional offline format-only v1 -> v2 compilers without re-cloning upstream corpora):
+#   go run ./cmd/dicts-compile -in <imcd_v1.bin> -out dicts/imecore_dict.bin
+#   python3 tools/dicts/build_dicts.py --upgrade-bigram-v2 <imcb_v1.bin> --dict dicts/imecore_dict.bin --out dicts/imecore_bigram.bin
+#   python3 tools/dicts/build_assoc.py --upgrade-v2 <imca_v1.bin> --out dicts/imecore_assoc.bin
+
+# 5. Extract exact aligned 101-dim features from Go Engine (zero train/serve skew)
+go run ./cmd/dicts-dump \
+  -data-dir dicts \
+  -queries /tmp/dicts_queries.tsv \
+  -out /tmp/dicts_train.bin \
+  -limit 18000
+
+# 6. Train frequency-monotonic Wide&Deep MLP and export imecore_rerank.bin
+python3 tools/dicts/train_rerank.py \
+  --data /tmp/dicts_train.bin \
+  --out dicts/imecore_rerank.bin \
+  --epochs 24
+
+# 7. Update & verify SHA256SUMS
+(cd dicts && sha256sum imecore_assoc.bin imecore_assoc_rank.bin imecore_bigram.bin imecore_dict.bin imecore_rerank.bin supplement.dict.yaml > SHA256SUMS && sha256sum -c SHA256SUMS)
 ```
 
 ## License & Attribution
 
 - Upstream lexical corpus: [iDvel/rime-ice](https://github.com/iDvel/rime-ice) licensed under **GPL-3.0**.
 - Missing-word fills: [rime-frost](https://github.com/gaboolic/rime-frost) (**GPL-3.0**) and [rime-wanxiang](https://github.com/amzxyz/rime-wanxiang) (**CC-BY-4.0**).
-- Supplement (`dicts/supplement.dict.yaml`), build/training scripts (`tools/dicts/`), and native binary loaders (`core/nativedict.go`, `core/bigram.go`, `core/mlp.go`) belong to this repository.
+- Supplement (`dicts/supplement.dict.yaml`), build/training scripts (`tools/dicts/`, `cmd/dicts-compile`), and native zero-copy binary loaders (`core/nativedict.go`, `core/bigram.go`, `core/mlp.go`, `core/assocdict.go`) belong to this repository.
 - Association sentence counts: Leipzig Corpora Collection `zho_news_2020_300K`, `zho_wikipedia_2018_300K`, and `zho-cn_web_2015_300K` (**CC-BY 4.0**).

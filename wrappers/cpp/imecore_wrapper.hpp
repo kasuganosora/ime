@@ -113,6 +113,12 @@ struct SelectResult {
     std::string committed;
 };
 
+struct SessionModes {
+    bool full_width = false;
+    bool ascii_punct = false;
+    bool traditional = false;
+};
+
 namespace detail {
 
 inline Candidate from_c(const ime_candidate_t &c) {
@@ -228,6 +234,36 @@ public:
         check_status(
             ime_session_set_context(handle_, app_id.c_str(), preceding_text.c_str()),
             "ime_session_set_context");
+    }
+
+    void set_app_id(const std::string &app_id) const {
+        check_status(
+            ime_session_set_context(handle_, app_id.c_str(), nullptr),
+            "ime_session_set_context");
+    }
+
+    SessionModes modes() const {
+        int32_t fw = 0, ap = 0, trad = 0;
+        check_status(ime_session_get_modes(handle_, &fw, &ap, &trad), "ime_session_get_modes");
+        return SessionModes{fw != 0, ap != 0, trad != 0};
+    }
+
+    void set_modes(bool full_width, bool ascii_punct, bool traditional) const {
+        check_status(
+            ime_session_set_modes(handle_, full_width ? 1 : 0, ascii_punct ? 1 : 0, traditional ? 1 : 0),
+            "ime_session_set_modes");
+    }
+
+    void set_private(bool is_private) const {
+        check_status(ime_session_set_private(handle_, is_private ? 1 : 0), "ime_session_set_private");
+    }
+
+    bool candidate_pinned(int32_t page_index) const noexcept {
+        return ime_session_candidate_pinned(handle_, page_index) != 0;
+    }
+
+    bool candidate_corrected(int32_t page_index) const noexcept {
+        return ime_session_candidate_corrected(handle_, page_index) != 0;
     }
 
     SessionState state() const {

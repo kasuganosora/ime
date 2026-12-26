@@ -1,7 +1,11 @@
 [Addon]
-Name=imecore
+Name=Sora
+Name[zh_CN]=Sora 拼音
+Comment=Sora Chinese Pinyin Input Method
+Comment[zh_CN]=Sora 中文拼音输入法
 Category=InputMethod
 Library=libimecore-fcitx5
 Type=SharedLibrary
 Version=@IMECORE_VERSION@
 OnDemand=True
+Configurable=True

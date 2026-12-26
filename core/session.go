@@ -57,10 +57,13 @@ type Session struct {
 	highlight   int
 	asciiPunct  bool
 	fullWidth   bool
+	traditional bool
+	private     bool
 	singleQuote bool
 	doubleQuote bool
 	lastDigit   bool
 	latin       latinMode
+	latinLen    int
 	committed   []committedPart
 	cands       []Candidate
 	page        int
@@ -112,6 +115,7 @@ func (s *Session) SetInput(keys string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.latin = latinOff
+	s.latinLen = 0
 	s.committed = nil
 	s.associating = false
 	s.assocQuiet = false
@@ -167,6 +171,7 @@ func (s *Session) Reset() {
 	s.appID, s.preceding = "", ""
 	s.singleQuote, s.doubleQuote, s.lastDigit = false, false, false
 	s.latin = latinOff
+	s.latinLen = 0
 	s.clearLocked()
 	s.assocQuiet = false
 }
@@ -527,6 +532,9 @@ func (s *Session) totalPagesLocked() int {
 
 // CandidatePinned reports the pin for the displayed reading on the current page.
 func (s *Session) CandidatePinned(index int) bool {
+	if s == nil {
+		return false
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	i := s.page*s.pageSize + index
@@ -535,6 +543,80 @@ func (s *Session) CandidatePinned(index int) bool {
 	}
 	c := s.cands[i]
 	return s.engine.UserDict().IsPinned(c.Word, strings.Fields(c.Pinyin))
+}
+
+// CandidateCorrected reports whether the zero-based candidate on the current page is a correction.
+func (s *Session) CandidateCorrected(index int) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := s.page*s.pageSize + index
+	if s.associating || index < 0 || index >= s.pageSize || i >= len(s.cands) {
+		return false
+	}
+	return s.cands[i].correction
+}
+
+// SetAppID updates the host application identifier while preserving any
+// session-tracked preceding words when the host cannot report surrounding text.
+func (s *Session) SetAppID(appID string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.appID = appID
+	s.mu.Unlock()
+}
+
+// Modes returns the current session runtime toggles for width, ASCII punctuation, and Traditional output.
+func (s *Session) Modes() (fullWidth, asciiPunct, traditional bool) {
+	if s == nil {
+		return false, false, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.fullWidth, s.asciiPunct, s.traditional
+}
+
+// SetModes updates the session runtime toggles for width, ASCII punctuation, and Traditional output.
+func (s *Session) SetModes(fullWidth, asciiPunct, traditional bool) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.fullWidth = fullWidth
+	if fullWidth {
+		s.latin = latinOff
+		s.latinLen = 0
+	}
+	if s.asciiPunct != asciiPunct {
+		s.asciiPunct = asciiPunct
+		s.singleQuote, s.doubleQuote = false, false
+	}
+	s.traditional = traditional
+}
+
+// SetPrivate toggles incognito/private mode; when enabled, selections are not recorded in UserDict.
+func (s *Session) SetPrivate(private bool) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.private = private
+	s.mu.Unlock()
+}
+
+// IsPrivate reports whether incognito/private mode is active on this session.
+func (s *Session) IsPrivate() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.private
 }
 
 type UserWordAction int
@@ -547,6 +629,9 @@ const (
 
 // EditUserWord edits a zero-based, page-relative candidate without committing it.
 func (s *Session) EditUserWord(index int, action UserWordAction) bool {
+	if s == nil {
+		return false
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.editUserWordLocked(index, action)

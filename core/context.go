@@ -128,13 +128,78 @@ func (d *Dict) hasContextWord(word string) bool {
 	return false
 }
 
-// stabilizeContextCandidates 用无前文首选稳住头部，再按前词 bigram 调整其余候选。
-// 确认写入前文后，shi/de/wo 这类单音节查询仍保持无前文首选；尾部才按搭配重排。
+// contextBigramCost 查找 (prev1→word) 的搭配代价（含 3+ 字复合词 2 字前缀/后缀回退）。
+func contextBigramCost(dict *Dict, prev1, word string, fallback float64) (float64, bool) {
+	if dict == nil || prev1 == "" || word == "" || dict.bigram == nil {
+		return fallback, false
+	}
+	bg := dict.bigram
+	prevID, _ := bg.WordID(prev1)
+	curID, _ := bg.WordID(word)
+	c, ok := findBigramWithBackoff(bg, prevID, prev1, curID, word, fallback)
+	if !ok || c >= fallback {
+		return fallback, false
+	}
+	return c, true
+}
+
+func hasContextBigramHit(dict *Dict, prev1, word string) bool {
+	fb := DefaultBigramCost
+	if dict != nil && dict.bigram != nil {
+		fb = dict.bigram.fallbackCost()
+	}
+	if _, ok := contextBigramCost(dict, prev1, word, fb); ok {
+		return true
+	}
+	if dict != nil && prev1 != "" && word != "" {
+		if ent, ok := dict.LookupWord(prev1 + word); ok && (ent.RawCost == 0 || ent.RawCost <= 1450) {
+			return true
+		}
+	}
+	return false
+}
+
+// stabilizeContextCandidates 保持旧签名兼容（默认保守配置）。
 func stabilizeContextCandidates(base, ctx []Candidate, prev1 string, dict *Dict) []Candidate {
+	return stabilizeContextCandidatesWithConfig(base, ctx, "", prev1, dict, DefaultConfig())
+}
+
+// stabilizeContextCandidatesWithConfig 用无前文首选稳住单音节虚词头部，同时在多音节同音词
+// 或 PreferCorrection 高置信纠错获得明确前词搭配支撑时，允许上下文首选胜出。
+func stabilizeContextCandidatesWithConfig(base, ctx []Candidate, normKeys, prev1 string, dict *Dict, cfg Config) []Candidate {
 	if prev1 == "" || len(base) == 0 {
 		return ctx
 	}
+	fallback := DefaultBigramCost
+	if dict != nil && dict.bigram != nil {
+		fallback = dict.bigram.fallbackCost()
+	}
+
+	singleSyl := normKeys != "" && isSingleSyllableInput(normKeys, cfg)
 	pinned := base[0]
+	if !singleSyl && len(ctx) > 0 && ctx[0].Word != "" && ctx[0].Word != base[0].Word && utf8.RuneCountInString(ctx[0].Word) >= 2 {
+		ctxCost, ctxHit := contextBigramCost(dict, prev1, ctx[0].Word, fallback)
+		baseCost, baseHit := contextBigramCost(dict, prev1, base[0].Word, fallback)
+		joinedOK := false
+		if dict != nil {
+			if jEnt, ok := dict.LookupWord(prev1 + ctx[0].Word); ok && (jEnt.RawCost == 0 || jEnt.RawCost <= 1400) {
+				_, baseJoined := dict.LookupWord(prev1 + base[0].Word)
+				joinedOK = !baseJoined
+			}
+		}
+		if ctx[0].correction {
+			// PreferCorrection 开启且前词搭配明确支撑该多字纠错（优于无前文首选至少 120 代价分）时，保留 ctx[0] 首选。
+			if cfg.PreferCorrection && (joinedOK || (ctxHit && (!baseHit || baseCost-ctxCost >= 120))) {
+				pinned = ctx[0]
+			}
+		} else if ctx[0].Full && ctx[0].Aligned {
+			// >=2 音节正常同音词：前词形成已收录复合词（如 数据恢复/公司人事）或强搭配显著优于无前文首选时放行。
+			if joinedOK || (ctxHit && ctxCost <= 240 && (!baseHit || baseCost-ctxCost >= 140)) {
+				pinned = ctx[0]
+			}
+		}
+	}
+
 	seen := map[string]bool{pinned.Word: true}
 	rest := make([]Candidate, 0, len(ctx)+len(base))
 	add := func(c Candidate) {
@@ -151,14 +216,6 @@ func stabilizeContextCandidates(base, ctx []Candidate, prev1 string, dict *Dict)
 		add(c)
 	}
 
-	fallback := DefaultBigramCost
-	var bg *Bigram
-	if dict != nil {
-		bg = dict.bigram
-	}
-	if bg != nil {
-		fallback = bg.fallbackCost()
-	}
 	type scored struct {
 		c    Candidate
 		cost float64
@@ -166,11 +223,12 @@ func stabilizeContextCandidates(base, ctx []Candidate, prev1 string, dict *Dict)
 	}
 	ranked := make([]scored, len(rest))
 	for i, c := range rest {
-		cost := fallback
-		hit := false
-		if bg != nil {
-			cost = bg.BigramCost(prev1, c.Word)
-			hit = cost < fallback
+		cost, hit := contextBigramCost(dict, prev1, c.Word, fallback)
+		if !hit && dict != nil {
+			if jEnt, ok := dict.LookupWord(prev1 + c.Word); ok && (jEnt.RawCost == 0 || jEnt.RawCost <= 1450) {
+				cost = min(fallback-40, jEnt.RawCost*0.25)
+				hit = true
+			}
 		}
 		ranked[i] = scored{c: c, cost: cost, hit: hit}
 	}

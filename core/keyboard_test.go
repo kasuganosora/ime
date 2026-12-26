@@ -388,3 +388,197 @@ func TestCorrectRepeatedKeysBoundariesAndSentenceTails(t *testing.T) {
 		}
 	}
 }
+
+func TestPhoneticRulesDecoupledFromFuzzy(t *testing.T) {
+	eng := loadRealEngineWithMLP(t)
+
+	// 1. EnableFuzzy=false, EnableTypoCorrection=true, PreferCorrection=true:
+	// Fixed phonetic typo rules (gn/mg/uen/iou/uei) and retroflex-initial slip (shenzhendi) MUST work.
+	useKeyboardTestConfig(t, eng, func(cfg *Config) {
+		cfg.EnableFuzzy = false
+		cfg.EnableTypoCorrection = true
+		cfg.PreferCorrection = true
+	})
+	for _, tc := range []struct{ keys, want string }{
+		{"zhognguo", "中国"},
+		{"zhomgguo", "中国"},
+		{"shueiliou", "水流"},
+		{"chuentian", "春天"},
+		{"liouxing", "流行"},
+		{"hueijia", "回家"},
+		{"duenshi", "顿时"},
+		{"pegnyou", "朋友"},
+		{"liagnge", "两个"},
+		{"dianiygn", "电影"},
+		{"zhognguohechuentian", "中国和春天"},
+		{"wozaizhognguoshenzhendhi", "我在中国深圳市"},
+		{"shenzhendi", "深圳市"},
+		{"wozaishenzhendi", "我在深圳市"},
+	} {
+		got := eng.Convert(tc.keys)
+		if len(got) == 0 || got[0].Word != tc.want {
+			t.Errorf("Fuzzy=false,Typo=true Convert(%q) top = %v, want %s", tc.keys, abbrevWords(got, 5), tc.want)
+		}
+	}
+
+	// 2. EnableFuzzy=true, EnableTypoCorrection=false:
+	// Dialectal fuzzy works (zongguo->中国), while fixed phonetic typo rules turn OFF cleanly.
+	cfg := DefaultConfig()
+	cfg.EnableFuzzy = true
+	cfg.EnableTypoCorrection = false
+	eng.SetConfig(cfg)
+	if got := eng.Convert("zongguo"); len(got) == 0 || got[0].Word != "中国" {
+		t.Fatalf("Fuzzy=true,Typo=false should still decode zongguo->中国, got %v", abbrevWords(got, 4))
+	}
+	for _, tc := range []struct{ keys, forbidden string }{
+		{"zhognguo", "中国"},
+		{"zhomgguo", "中国"},
+		{"shueiliou", "水流"},
+		{"dianiygn", "电影"},
+	} {
+		if candidateHas(eng.Convert(tc.keys), tc.forbidden) {
+			t.Errorf("Fuzzy=true,Typo=false Convert(%q) still produced typo-rule candidate %s", tc.keys, tc.forbidden)
+		}
+	}
+}
+
+func TestOrthographicUmlautAndLuNuHabit(t *testing.T) {
+	eng := loadRealEngineWithMLP(t)
+
+	// Orthographic {j,q,x,y}+v/ü umlaut must work even when BOTH Fuzzy and TypoCorrection are disabled.
+	useKeyboardTestConfig(t, eng, func(cfg *Config) {
+		cfg.EnableFuzzy = false
+		cfg.EnableTypoCorrection = false
+	})
+	for _, tc := range []struct{ keys, want string }{
+		{"xvexi", "学习"},
+		{"xüexi", "学习"},
+		{"jvede", "觉得"},
+		{"qvanbu", "全部"},
+		{"yvanyin", "原因"},
+		{"jvnren", "军人"},
+		{"xvnzhao", "寻找"},
+		{"qvnzhong", "群众"},
+		{"yvnyong", "运用"},
+		{"jvzhu", "居住"},
+		{"qvshi", "趋势"},
+		{"xvyao", "需要"},
+		{"yvyin", "语音"},
+		{"nvedai", "虐待"},
+		{"nuedai", "虐待"},
+	} {
+		got := eng.Convert(tc.keys)
+		if len(got) == 0 || got[0].Word != tc.want {
+			t.Errorf("orthographic Convert(%q) = %v, want %s", tc.keys, abbrevWords(got, 4), tc.want)
+		}
+	}
+
+	// Unidirectional lu->lv and nu->nv habit matching under default config:
+	eng.SetConfig(DefaultConfig())
+	for _, tc := range []struct{ keys, want string }{
+		{"luyou", "路由"},
+		{"nuli", "努力"},
+		{"quluyou", "去旅游"},
+		{"luse", "绿色"},
+		{"falu", "法律"},
+		{"xiaolu", "效率"},
+		{"gailu", "概率"},
+		{"pinlu", "频率"},
+		{"fenbianlu", "分辨率"},
+		{"nuhai", "女孩"},
+		{"nupengyou", "女朋友"},
+	} {
+		got := eng.Convert(tc.keys)
+		if len(got) == 0 || got[0].Word != tc.want {
+			t.Errorf("habit lu/nu Convert(%q) = %v, want %s", tc.keys, abbrevWords(got, 4), tc.want)
+		}
+	}
+}
+
+func TestMultiTypoSentencesMultiWordPromiseAndContextBoost(t *testing.T) {
+	eng := loadRealEngineWithMLP(t)
+	useKeyboardTestConfig(t, eng, func(cfg *Config) {
+		cfg.PreferCorrection = true
+	})
+
+	for _, tc := range []struct{ keys, want string }{
+		// 2-typo disjoint span repair
+		{"nihsoxiexiw", "你好谢谢"},
+		{"wozaishenzhendhichifna", "我在深圳市吃饭"},
+		{"jintisntisnqibucuo", "今天天气不错"},
+		{"woxiangchifnaheshuijao", "我想吃饭和睡觉"},
+		{"zaijosn", "再见"},
+		// Multi-word DP promise scoring & trailing repeated vowel
+		{"woqushenzhem", "我去深圳"},
+		{"wpmenqushenzhen", "我们去深圳"},
+		{"wozaishenzhendi", "我在深圳市"},
+		{"wozaishenzhenchifam", "我在深圳吃饭"},
+		{"pegnyoumennihaoo", "朋友们你好"},
+		// Partial-prefix shadowing fix & unaligned abbrev non-hijack
+		{"pengyo", "朋友"},
+		{"jintisn", "今天"},
+		{"disnhua", "电话"},
+		{"zaijisn", "再见"},
+		{"nihso", "你好"},
+		{"wneti", "问题"},
+		{"womne", "我们"},
+	} {
+		got := eng.Convert(tc.keys)
+		if len(got) == 0 || got[0].Word != tc.want {
+			t.Errorf("PreferCorrection Convert(%q) = %v, want %s", tc.keys, abbrevWords(got, 5), tc.want)
+		}
+	}
+
+	// Context-boosted typo correction
+	for _, tc := range []struct{ keys, prev, want string }{
+		{"youxu", "玩", "游戏"},
+		{"yisu", "很有", "意思"},
+		{"shuijao", "去", "睡觉"},
+		{"pinghuo", "吃", "苹果"},
+		{"chifam", "我想", "吃饭"},
+	} {
+		got := eng.ConvertWithContext(tc.keys, tc.prev)
+		if len(got) == 0 || got[0].Word != tc.want {
+			t.Errorf("PreferCorrection ConvertWithContext(%q, %q) = %v, want %s", tc.keys, tc.prev, abbrevWords(got, 5), tc.want)
+		}
+	}
+
+	// Incomplete -on finals (even with EnableFuzzy=false), palatal medial glide (shuijao),
+	// strict-anomaly extra-key rescue (yignwei->因为), and exported Candidate.IsCorrected().
+	cfg := DefaultConfig()
+	cfg.EnableFuzzy = false
+	cfg.EnableTypoCorrection = true
+	cfg.PreferCorrection = true
+	eng.SetConfig(cfg)
+	for _, tc := range []struct {
+		keys        string
+		want        string
+		wantCorFlag bool
+	}{
+		{"zhonwen", "中文", false},
+		{"donxi", "东西", false},
+		{"gonzuo", "工作", false},
+		{"tonxue", "同学", false},
+		{"zhonwengonzuo", "中文工作", false},
+		{"donxihenhaoyon", "东西很好用", true},
+		{"shuijao", "睡觉", true},
+		{"shenzhendhi", "深圳市", true},
+	} {
+		got := eng.Convert(tc.keys)
+		if len(got) == 0 || got[0].Word != tc.want {
+			t.Errorf("Fuzzy=false incomplete-final/palatal Convert(%q) = %v, want %s", tc.keys, abbrevWords(got, 5), tc.want)
+			continue
+		}
+		if tc.wantCorFlag && !got[0].IsCorrected() {
+			t.Errorf("Convert(%q)[0] (%s) IsCorrected() = false, want true", tc.keys, got[0].Word)
+		}
+	}
+	if rank := candidateRank(eng.Convert("yignwei"), "因为"); rank < 1 || rank > 3 {
+		t.Errorf("Convert(yignwei) 因为 rank = %d, want in top 3, got %v", rank, abbrevWords(eng.Convert("yignwei"), 5))
+	}
+	if exact := eng.Convert("nihao"); len(exact) == 0 || exact[0].IsCorrected() {
+		t.Errorf("exact Convert(nihao) IsCorrected() should be false: %+v", exact)
+	}
+}
+
+

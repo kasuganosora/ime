@@ -324,3 +324,54 @@ func TestSetContextKeepsPageWhenUnchanged(t *testing.T) {
 		t.Fatalf("changed context should refresh from page 0, got %+v", changed)
 	}
 }
+
+func TestSessionAppIDModesPrivateAndCorrected(t *testing.T) {
+	eng := NewEngine(DefaultConfig())
+	eng.AddWord("你好", []string{"ni", "hao"}, 98, SourceSys)
+	eng.AddWord("中国", []string{"zhong", "guo"}, 100, SourceSys)
+	sess := eng.NewSession()
+
+	// Private/incognito mode suppresses UserDict learning.
+	sess.SetPrivate(true)
+	if !sess.IsPrivate() {
+		t.Fatal("expected IsPrivate() == true")
+	}
+	sess.SetInput("nihao")
+	if res := sess.SelectOnPage(0); !res.Done || res.Committed != "你好" {
+		t.Fatalf("commit in private mode: %+v", res)
+	}
+	if eng.Stats().UserWords != 0 {
+		t.Fatalf("private session recorded %d user words, want 0", eng.Stats().UserWords)
+	}
+	// SetAppID preserves self-tracked s.preceding from the previous commit.
+	sess.SetAppID("terminal")
+	if sess.preceding != "你好" || sess.appID != "terminal" {
+		t.Fatalf("SetAppID clobbered preceding=%q appID=%q", sess.preceding, sess.appID)
+	}
+
+	sess.SetPrivate(false)
+	sess.SetModes(true, true, true)
+	fw, ap, trad := sess.Modes()
+	if !fw || !ap || !trad {
+		t.Fatalf("Modes() = (%v, %v, %v), want all true", fw, ap, trad)
+	}
+	sess.SetInput("zhongguo")
+	if got := sess.State().Candidates[0].Word; got != "中國" {
+		t.Fatalf("SetModes traditional candidate = %q, want 中國", got)
+	}
+
+	// CandidateCorrected inspects typo correction flag on the displayed page.
+	sess.SetModes(false, false, false)
+	sess.SetInput("nihoa")
+	found := false
+	st := sess.State()
+	for i, c := range st.Candidates {
+		if c.Word == "你好" && sess.CandidateCorrected(i) {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected corrected candidate 你好 for nihoa in %+v", st.Candidates)
+	}
+}

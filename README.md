@@ -4,7 +4,7 @@ Sora 是一套可以直接安装使用的中文拼音输入法。Linux 上支持
 
 在输入法列表中切换到 **Sora**，输入 `nihao`，按空格上屏「你好」。也可以按 `1`–`9`（或小键盘数字键）直接选中当前页的候选词。Fcitx5 与 IBus 引擎均可在 30 毫秒内完成冷启动并就绪输入（无词库加载盲窗），同时在系统顶栏、托盘状态区（StatusArea / Kimpanel）或语言栏提供实时状态菜单与矢量图标（切换中英文、简繁体、中英文标点、全半角，以及一键打开首选项）。
 
-![在 IBus 中输入 nihao，第一页显示 9 个候选词，首选为「你好」](docs/images/input.png)
+[![在 IBus 中输入 nihao，第一页显示 9 个候选词，首选为「你好」](https://cdn.jsdelivr.net/gh/kasuganosora/ime@a34c8a9a02fe97b86ef7c94c725a01c64ac33cde/docs/images/input.png)](docs/images/input.png)
 
 本文的候选栏截图来自 IBus。不同桌面的外观可能略有差异，候选顺序也会随个人选词习惯变化。
 
@@ -111,9 +111,9 @@ make rpm   # 原生 rpmbuild 或通过 Fedora 41 容器生成 dist/sora-ime-<ver
 
 | 常规 | 拼音模式 |
 | :---: | :---: |
-| [![常规设置，可调节输入语言、简繁体和每页候选数](docs/images/preferences-basic.png)](docs/images/preferences-basic.png) | [![拼音模式设置，可开关简拼、拼写与键盘纠错及 v 模式拆字与笔画输入](docs/images/preferences-pinyin.png)](docs/images/preferences-pinyin.png) |
+| [![常规设置，可调节输入语言、简繁体和每页候选数](https://cdn.jsdelivr.net/gh/kasuganosora/ime@a34c8a9a02fe97b86ef7c94c725a01c64ac33cde/docs/images/preferences-basic.png)](docs/images/preferences-basic.png) | [![拼音模式设置，可开关简拼、拼写与键盘纠错及 v 模式拆字与笔画输入](https://cdn.jsdelivr.net/gh/kasuganosora/ime@a34c8a9a02fe97b86ef7c94c725a01c64ac33cde/docs/images/preferences-pinyin.png)](docs/images/preferences-pinyin.png) |
 | **用户词典** | **模糊音** |
-| [![用户词典管理，支持可视化增删改查、自动推导拼音、内置拼音输入与即时热加载](docs/images/preferences-user-dictionary.png)](docs/images/preferences-user-dictionary.png) | [![模糊音设置，展示 z / zh、in / ing 等常用读音匹配](docs/images/preferences-fuzzy.png)](docs/images/preferences-fuzzy.png) |
+| [![用户词典管理，支持可视化增删改查、自动推导拼音、内置拼音输入与即时热加载](https://cdn.jsdelivr.net/gh/kasuganosora/ime@a34c8a9a02fe97b86ef7c94c725a01c64ac33cde/docs/images/preferences-user-dictionary.png)](docs/images/preferences-user-dictionary.png) | [![模糊音设置，展示 z / zh、in / ing 等常用读音匹配](https://cdn.jsdelivr.net/gh/kasuganosora/ime@a34c8a9a02fe97b86ef7c94c725a01c64ac33cde/docs/images/preferences-fuzzy.png)](docs/images/preferences-fuzzy.png) |
 
 - 「常规」可选初始中英文、全半角、标点、简繁体、候选排列方向和拼音标注。默认每页 9 个候选，可调为 1 到 9 个。实际方向取决于桌面候选面板是否支持。
 - 「拼音模式」和「模糊音」可分别调整简拼、**`v` 模式拆字与笔画输入**、拼写与键盘纠错以及近音匹配。「词典」控制智能排序与下一词联想，也可以选择在同类候选中优先显示匹配拼音较长的词。
@@ -127,9 +127,9 @@ make rpm   # 原生 rpmbuild 或通过 Fedora 41 容器生成 dist/sora-ime-<ver
 
 遇到不认识或一时想不起读音的生僻字、叠字或独体字时，直接以 `v` 开头即可通过**部件拼音**、**通俗偏旁名称**或 **`h/s/p/n/z` 五种基本笔画**查字（覆盖 4 万余个通用及扩展汉字）：
 
-![输入 vhuohuohuo，辅助栏显示「拆字: 焱 (yàn)」，首选为「焱 (yàn)」](docs/images/vmode.png)
+[![输入 vhuohuohuo，辅助栏显示「拆字: 焱 (yàn)」，首选为「焱 (yàn)」](https://cdn.jsdelivr.net/gh/kasuganosora/ime@a34c8a9a02fe97b86ef7c94c725a01c64ac33cde/docs/images/vmode.png)](docs/images/vmode.png)
 
-![输入 vszszh，辅助栏显示「笔画: 丨𠃍丨𠃍一 · āo」，首选为「凹 (āo)」](docs/images/vmode-stroke.png)
+[![输入 vszszh，辅助栏显示「笔画: 丨𠃍丨𠃍一 · āo」，首选为「凹 (āo)」](https://cdn.jsdelivr.net/gh/kasuganosora/ime@a34c8a9a02fe97b86ef7c94c725a01c64ac33cde/docs/images/vmode-stroke.png)](docs/images/vmode-stroke.png)
 
 - **部件拼音拆字**：按部件读音拼合（支持有序输入、无序部件组合与末部件拼音前缀），例如 `vhuohuo`→「炎 (`yán`)」、`vhuohuohuo`→「焱 (`yàn`)」、`vmamama`→「骉 (`biāo`)」、`vwenwubei`（或 `vbeiwuwen`）→「赟 (`yūn`)」、`vshoufen`→「掰 (`bāi`)」。
 - **通俗偏旁名称**：支持日常偏旁叫法，如 `vsanshuiqing`（三点水 + 青）→「清 (`qīng`)」、`vtishoufen`（提手 + 分）→「扮 (`bàn`)」、`vdanrenmen`→「们」、`vcaotouhua`→「花」、`vshuxinqing`→「情」、`vbaogaizi`→「字」、`vjiaosigong`→「红」、`vfanquanmiao`→「猫」、`vzouwen` / `vzhichuowen`→「这」、`verdaoren`→「队」、`vzhesidian`→「煮」。
@@ -143,7 +143,7 @@ make rpm   # 原生 rpmbuild 或通过 Fedora 41 容器生成 dist/sora-ime-<ver
 
 如果把 `nihao` 打成了 `nihaoo`，可以直接从候选栏选「你好」。按下图中的 `2` 即可上屏，不会留下多余的 `o`。当高亮候选来自拼写或键位纠错时，候选面板辅助栏会提示 `纠错: <修正读音>`，便于核对意图。
 
-![输入 nihaoo 后，辅助栏提示「纠错: ni hao」，第二项「你好」已高亮](docs/images/correction.png)
+[![输入 nihaoo 后，辅助栏提示「纠错: ni hao」，第二项「你好」已高亮](https://cdn.jsdelivr.net/gh/kasuganosora/ime@a34c8a9a02fe97b86ef7c94c725a01c64ac33cde/docs/images/correction.png)](docs/images/correction.png)
 
 类似地，输入 `shenzhendhi`、`shenzhendi`、`shenem`、`dianao`，或同一句中连续两处误触（如 `nihsoxiexiw`→「你好谢谢」），都可以在候选中直接找到正确整句。
 
@@ -189,7 +189,7 @@ make rpm   # 原生 rpmbuild 或通过 Fedora 41 容器生成 dist/sora-ime-<ver
 
 部分选词后可继续编辑剩余拼音。完整选词后本次输入结束，不弹出联想。再次聚焦有中文前文的输入框时，Sora 会根据光标前（或替换选区前）的词语给出联想；不支持周围文本读取的终端或应用也会在同次聚焦内保留刚上屏的前文语境。下图中，光标在「北京」之后，按 `3` 选「大学」就能补全「北京大学」。
 
-![重新聚焦后，候选栏显示「联想 1/3」，第三项「大学」已高亮](docs/images/association.png)
+[![重新聚焦后，候选栏显示「联想 1/3」，第三项「大学」已高亮](https://cdn.jsdelivr.net/gh/kasuganosora/ime@a34c8a9a02fe97b86ef7c94c725a01c64ac33cde/docs/images/association.png)](docs/images/association.png)
 
 常用词在已有联想中获得加权，曾在相同前词后选过的词也可以进入候选。空前文、空白或标点结尾会清除旧联想。只显示联想时，退格、删除、回车和左右移动仍交给应用。
 
@@ -223,7 +223,7 @@ make rpm   # 原生 rpmbuild 或通过 Fedora 41 容器生成 dist/sora-ime-<ver
 
 用 ↑ / ↓ 高亮覆盖当前拼音的候选，再按 Ctrl+↑ 置顶。例如输入 `shijian`，将「实践」置顶后，它会移到第一位，旁边显示 ★。
 
-![输入 shijian 后，「实践 ★」排在「时间」和「事件」之前](docs/images/pin.png)
+[![输入 shijian 后，「实践 ★」排在「时间」和「事件」之前](https://cdn.jsdelivr.net/gh/kasuganosora/ime@a34c8a9a02fe97b86ef7c94c725a01c64ac33cde/docs/images/pin.png)](docs/images/pin.png)
 
 按 Ctrl+↓ 取消置顶，按 Ctrl+Delete 删除高亮词的学习记录。操作会刷新候选，保留待转换的拼音。每组全拼可置顶一个词，改置顶其他词会替换原来的置顶。删除学习记录后，系统词典中的同名词仍可能出现。
 

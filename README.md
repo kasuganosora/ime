@@ -111,6 +111,10 @@ make rpm   # 原生 rpmbuild 或通过 Fedora 41 容器生成 dist/sora-ime-<ver
 
 <p align="center">
   <a href="docs/images/preferences-general.png"><img src="docs/images/preferences-general.png" width="400" alt="常规设置，可调节输入语言、简繁体和每页候选数"></a>
+  <a href="docs/images/preferences-pinyin.png"><img src="docs/images/preferences-pinyin.png" width="400" alt="拼音模式设置，可开关简拼、拼写与键盘纠错及 v 模式拆字与笔画输入"></a>
+</p>
+<p align="center">
+  <a href="docs/images/preferences-userdict.png"><img src="docs/images/preferences-userdict.png" width="400" alt="用户词典管理，支持可视化增删改查、自动推导拼音、内置拼音输入与即时热加载"></a>
   <a href="docs/images/preferences-fuzzy.png"><img src="docs/images/preferences-fuzzy.png" width="400" alt="模糊音设置，展示 z / zh、in / ing 等常用读音匹配"></a>
 </p>
 
@@ -126,6 +130,10 @@ make rpm   # 原生 rpmbuild 或通过 Fedora 41 容器生成 dist/sora-ime-<ver
 
 遇到不认识或一时想不起读音的生僻字、叠字或独体字时，直接以 `v` 开头即可通过**部件拼音**、**通俗偏旁名称**或 **`h/s/p/n/z` 五种基本笔画**查字（覆盖 4 万余个通用及扩展汉字）：
 
+![输入 vhuohuohuo，辅助栏显示「拆字: 焱 (yàn)」，首选为「焱 (yàn)」](docs/images/vmode.png)
+
+![输入 vszszh，辅助栏显示「笔画: 丨𠃍丨𠃍一 · āo」，首选为「凹 (āo)」](docs/images/vmode-stroke.png)
+
 - **部件拼音拆字**：按部件读音拼合（支持有序输入、无序部件组合与末部件拼音前缀），例如 `vhuohuo`→「炎 (`yán`)」、`vhuohuohuo`→「焱 (`yàn`)」、`vmamama`→「骉 (`biāo`)」、`vwenwubei`（或 `vbeiwuwen`）→「赟 (`yūn`)」、`vshoufen`→「掰 (`bāi`)」。
 - **通俗偏旁名称**：支持日常偏旁叫法，如 `vsanshuiqing`（三点水 + 青）→「清 (`qīng`)」、`vtishoufen`（提手 + 分）→「扮 (`bàn`)」、`vdanrenmen`→「们」、`vcaotouhua`→「花」、`vshuxinqing`→「情」、`vbaogaizi`→「字」、`vjiaosigong`→「红」、`vfanquanmiao`→「猫」、`vzouwen` / `vzhichuowen`→「这」、`verdaoren`→「队」、`vzhesidian`→「煮」。
 - **部件首字母简拼**：支持 2–4 个部件声母简写，尤其便于输入品字形叠字，如 `vhhh`→「焱 (`yàn`)」、`vmmm`→「森 / 毳 / 骉」、`vjjj`→「鑫 (`xīn`)」。
@@ -138,7 +146,7 @@ make rpm   # 原生 rpmbuild 或通过 Fedora 41 容器生成 dist/sora-ime-<ver
 
 如果把 `nihao` 打成了 `nihaoo`，可以直接从候选栏选「你好」。按下图中的 `2` 即可上屏，不会留下多余的 `o`。当高亮候选来自拼写或键位纠错时，候选面板辅助栏会提示 `纠错: <修正读音>`，便于核对意图。
 
-![输入 nihaoo 后，第二项「你好」已高亮，第一项仍是「你好哦」](docs/images/correction.png)
+![输入 nihaoo 后，辅助栏提示「纠错: ni hao」，第二项「你好」已高亮](docs/images/correction.png)
 
 类似地，输入 `shenzhendhi`、`shenzhendi`、`shenem`、`dianao`，或同一句中连续两处误触（如 `nihsoxiexiw`→「你好谢谢」），都可以在候选中直接找到正确整句。
 

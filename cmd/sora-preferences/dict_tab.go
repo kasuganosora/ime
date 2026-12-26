@@ -58,6 +58,10 @@ type dictTabState struct {
 	pageLabel   *widget.Text
 	prevPageBtn *widget.Button
 	nextPageBtn *widget.Button
+
+	lastDX, lastDY float32
+	setVisFn       func(widget.Widget, bool)
+	setHomeRectFn  func(widget.Widget, float32, float32, float32, float32)
 }
 
 func (w *window) buildCustomDictTab(panel *widget.Div) *dictTabState {
@@ -72,7 +76,49 @@ func (w *window) buildCustomDictTab(panel *widget.Div) *dictTabState {
 		weight:   DefaultCustomWordWeight,
 	}
 
-	makeBtn := func(parent *widget.Div, label string, x, y, bw, bh float32, primary bool, fn func()) *widget.Button {
+	visState := map[core.ElementID]bool{}
+	homeRect := map[core.ElementID]m.Rect{}
+	putVis := func(parent *widget.Div, item widget.Widget, x, y, bw, bh float32, initialVis bool) {
+		id := item.ElementID()
+		visState[id] = initialVis
+		homeRect[id] = m.NewRect(x, y, bw, bh)
+		w.tree.SetVisible(id, initialVis)
+		parent.AppendChild(item)
+		w.layouts = append(w.layouts, func(dx, dy float32) {
+			dt.lastDX, dt.lastDY = dx, dy
+			if !visState[id] {
+				w.tree.SetLayout(id, core.LayoutResult{Bounds: m.NewRect(-9999, -9999, 0, 0)})
+				return
+			}
+			r := homeRect[id]
+			w.tree.SetLayout(id, core.LayoutResult{Bounds: m.NewRect(dx+r.X, dy+r.Y, r.Width, r.Height)})
+		})
+	}
+	dt.setVisFn = func(item widget.Widget, vis bool) {
+		if item == nil {
+			return
+		}
+		id := item.ElementID()
+		visState[id] = vis
+		w.tree.SetVisible(id, vis)
+		if !vis {
+			w.tree.SetLayout(id, core.LayoutResult{Bounds: m.NewRect(-9999, -9999, 0, 0)})
+		} else if r, ok := homeRect[id]; ok {
+			w.tree.SetLayout(id, core.LayoutResult{Bounds: m.NewRect(dt.lastDX+r.X, dt.lastDY+r.Y, r.Width, r.Height)})
+		}
+	}
+	dt.setHomeRectFn = func(item widget.Widget, x, y, bw, bh float32) {
+		if item == nil {
+			return
+		}
+		id := item.ElementID()
+		homeRect[id] = m.NewRect(x, y, bw, bh)
+		if visState[id] {
+			w.tree.SetLayout(id, core.LayoutResult{Bounds: m.NewRect(dt.lastDX+x, dt.lastDY+y, bw, bh)})
+		}
+	}
+
+	makeBtn := func(parent *widget.Div, label string, x, y, bw, bh float32, primary, initialVis bool, fn func()) *widget.Button {
 		cfg := *w.cfg
 		if primary {
 			cfg.PrimaryColor = m.ColorHex("#38762a")
@@ -85,8 +131,16 @@ func (w *window) buildCustomDictTab(panel *widget.Div) *dictTabState {
 			btn.SetVariant(widget.ButtonOutline)
 		}
 		btn.OnClick(fn)
-		w.put(parent, btn, x, y, bw, bh)
+		putVis(parent, btn, x, y, bw, bh, initialVis)
 		return btn
+	}
+
+	makeLabel := func(parent *widget.Div, text string, x, y, bw, size float32, color m.Color, initialVis bool) *widget.Text {
+		t := widget.NewText(w.tree, text, w.cfg)
+		t.SetFontSize(size * 0.875)
+		t.SetColor(color)
+		putVis(parent, t, x, y, bw, 26, initialVis)
+		return t
 	}
 
 	makeInput := func(parent *widget.Div, placeholder string, x, y, iw, ih float32) *widget.Input {
@@ -102,10 +156,10 @@ func (w *window) buildCustomDictTab(panel *widget.Div) *dictTabState {
 
 	// ---- Top section: Add / Edit entry + Inline Pinyin composer ----
 	dt.formTitle = w.label(panel, "添加自定义词条", 30, 112, 320, 14, accent)
-	dt.imeToggleBtn = makeBtn(panel, "内置输入: 拼 中", 522, 108, 136, 28, false, func() {
+	dt.imeToggleBtn = makeBtn(panel, "内置输入: 拼 中", 514, 108, 144, 28, false, true, func() {
 		w.composer.toggleMode()
 	})
-	dt.pasteBtn = makeBtn(panel, "粘贴", 666, 108, 68, 28, false, func() {
+	dt.pasteBtn = makeBtn(panel, "粘贴", 666, 108, 68, 28, false, true, func() {
 		dt.pasteClipboard()
 	})
 
@@ -114,36 +168,36 @@ func (w *window) buildCustomDictTab(panel *widget.Div) *dictTabState {
 	topCard.SetBorderRadius(10)
 	w.put(panel, topCard, 26, 142, width-52, 102)
 
-	dt.wordInput = makeInput(panel, "词条（如 春日野穹 / T恤）", 40, 154, 206, 34)
-	dt.pinyinInput = makeInput(panel, "拼音（留空自动推导）", 254, 154, 234, 34)
+	dt.wordInput = makeInput(panel, "词条（如 春日野穹 / T恤）", 40, 154, 198, 34)
+	dt.pinyinInput = makeInput(panel, "拼音（留空自动推导）", 246, 154, 222, 34)
 	dt.lastTextTarget = dt.wordInput
 
-	dt.weightBtn = makeBtn(panel, "优先级: 优先", 496, 154, 92, 34, false, func() {
+	dt.weightBtn = makeBtn(panel, "优先级: 优先", 476, 154, 114, 34, false, true, func() {
 		dt.weight = NextCustomWeightPreset(dt.weight)
 		dt.syncFormChrome()
 	})
-	dt.submitBtn = makeBtn(panel, "添加", 596, 154, 124, 34, true, func() {
+	dt.submitBtn = makeBtn(panel, "添加", 598, 154, 122, 34, true, true, func() {
 		dt.submitForm()
 	})
-	dt.cancelEditBtn = makeBtn(panel, "取消", 674, 154, 46, 34, false, func() {
+	dt.cancelEditBtn = makeBtn(panel, "取消", 668, 154, 52, 34, false, false, func() {
 		dt.cancelEdit()
 	})
 
 	// Inline Pinyin composer strip / Auto-pinyin live preview strip
-	dt.hintLabel = w.label(panel, "", 42, 203, 676, 13, muted)
-	dt.preeditLabel = w.label(panel, "", 42, 203, 134, 13, accent)
+	dt.hintLabel = makeLabel(panel, "", 42, 203, 676, 13, muted, true)
+	dt.preeditLabel = makeLabel(panel, "", 42, 203, 134, 13, accent, false)
 	for i := 0; i < inlineCandPageSize; i++ {
 		idx := i
-		btn := makeBtn(panel, "", 180+float32(i)*78, 199, 74, 28, false, func() {
+		btn := makeBtn(panel, "", 180+float32(i)*78, 199, 74, 28, false, false, func() {
 			_ = w.composer.selectCandidateOnPage(idx)
 		})
 		btn.SetLabelInset(4)
 		dt.candBtns[i] = btn
 	}
-	dt.candPrevBtn = makeBtn(panel, "◀", 654, 199, 30, 28, false, func() {
+	dt.candPrevBtn = makeBtn(panel, "◀", 654, 199, 30, 28, false, false, func() {
 		w.composer.pagePrev()
 	})
-	dt.candNextBtn = makeBtn(panel, "▶", 688, 199, 30, 28, false, func() {
+	dt.candNextBtn = makeBtn(panel, "▶", 688, 199, 30, 28, false, false, func() {
 		w.composer.pageNext()
 	})
 
@@ -177,13 +231,13 @@ func (w *window) buildCustomDictTab(panel *widget.Div) *dictTabState {
 		ry := float32(338 + i*40)
 		rowBg := widget.NewDiv(w.tree, w.cfg)
 		rowBg.SetBorderRadius(6)
-		w.put(panel, rowBg, 34, ry, width-68, 36)
+		putVis(panel, rowBg, 34, ry, width-68, 36, false)
 
-		wordLbl := w.label(panel, "", 44, ry+6, 192, 14, ink)
-		pyLbl := w.label(panel, "", 244, ry+6, 272, 13, muted)
-		wtLbl := w.label(panel, "", 524, ry+6, 70, 13, accent)
+		wordLbl := makeLabel(panel, "", 44, ry+6, 192, 14, ink, false)
+		pyLbl := makeLabel(panel, "", 244, ry+6, 272, 13, muted, false)
+		wtLbl := makeLabel(panel, "", 524, ry+6, 70, 13, accent, false)
 
-		editBtn := makeBtn(panel, "编辑", 600, ry+4, 54, 28, false, func() {
+		editBtn := makeBtn(panel, "编辑", 600, ry+4, 54, 28, false, false, func() {
 			dt.startEditSlot(slotIdx)
 		})
 		delCfg := *w.cfg
@@ -194,7 +248,7 @@ func (w *window) buildCustomDictTab(panel *widget.Div) *dictTabState {
 		delBtn.OnClick(func() {
 			dt.deleteSlot(slotIdx)
 		})
-		w.put(panel, delBtn, 660, ry+4, 54, 28)
+		putVis(panel, delBtn, 660, ry+4, 54, 28, false)
 
 		dt.rows[i] = dictRowSlot{
 			bg:        rowBg,
@@ -206,29 +260,19 @@ func (w *window) buildCustomDictTab(panel *widget.Div) *dictTabState {
 		}
 	}
 
-	dt.emptyLabel = w.label(panel, "", 48, 456, 664, 14, muted)
+	dt.emptyLabel = makeLabel(panel, "", 48, 456, 664, 14, muted, false)
 
 	botRule := widget.NewDiv(w.tree, w.cfg)
 	botRule.SetBgColor(m.ColorHex("#363a3f"))
 	w.put(panel, botRule, 38, 622, width-76, 1)
 
 	w.label(panel, "~/.config/imecore/custom.dict.yaml · 保存后即时热加载", 44, 631, 400, 12, dimmed)
-	dt.pageLabel = w.label(panel, "第 1 / 1 页", 458, 631, 114, 13, muted)
-	dt.prevPageBtn = makeBtn(panel, "◀ 上页", 576, 628, 68, 28, false, func() {
+	dt.pageLabel = w.label(panel, "第 1 / 1 页", 464, 631, 108, 13, muted)
+	dt.prevPageBtn = makeBtn(panel, "◀ 上页", 576, 628, 68, 28, false, false, func() {
 		dt.prevPage()
 	})
-	dt.nextPageBtn = makeBtn(panel, "下页 ▶", 650, 628, 68, 28, false, func() {
+	dt.nextPageBtn = makeBtn(panel, "下页 ▶", 650, 628, 68, 28, false, false, func() {
 		dt.nextPage()
-	})
-
-	// Dynamic submit/cancel button width layout when switching between Add and Edit modes.
-	w.layouts = append(w.layouts, func(dx, dy float32) {
-		if dt.editIdx >= 0 {
-			w.tree.SetLayout(dt.submitBtn.ElementID(), core.LayoutResult{Bounds: m.NewRect(dx+596, dy+154, 72, 34)})
-			w.tree.SetLayout(dt.cancelEditBtn.ElementID(), core.LayoutResult{Bounds: m.NewRect(dx+674, dy+154, 46, 34)})
-		} else {
-			w.tree.SetLayout(dt.submitBtn.ElementID(), core.LayoutResult{Bounds: m.NewRect(dx+596, dy+154, 124, 34)})
-		}
 	})
 
 	// Wire focus, composer, live preview, Enter submission, and live search.
@@ -273,6 +317,10 @@ func (dt *dictTabState) setWidgetVisible(item widget.Widget, vis bool) {
 	if item == nil {
 		return
 	}
+	if dt.setVisFn != nil {
+		dt.setVisFn(item, vis)
+		return
+	}
 	dt.w.tree.SetVisible(item.ElementID(), vis)
 }
 
@@ -300,11 +348,17 @@ func (dt *dictTabState) syncFormChrome() {
 	if dt.editIdx >= 0 && dt.editIdx < len(dt.entries) {
 		dt.formTitle.SetText(fmt.Sprintf("编辑词条：%s", dt.entries[dt.editIdx].Word))
 		dt.submitBtn.SetLabel("更新")
+		if dt.setHomeRectFn != nil {
+			dt.setHomeRectFn(dt.submitBtn, 598, 154, 64, 34)
+		}
 		dt.setWidgetVisible(dt.cancelEditBtn, true)
 	} else {
 		dt.editIdx = -1
 		dt.formTitle.SetText("添加自定义词条")
 		dt.submitBtn.SetLabel("添加")
+		if dt.setHomeRectFn != nil {
+			dt.setHomeRectFn(dt.submitBtn, 598, 154, 122, 34)
+		}
 		dt.setWidgetVisible(dt.cancelEditBtn, false)
 	}
 }
@@ -330,11 +384,8 @@ func (dt *dictTabState) syncComposerBar() {
 				dt.setWidgetVisible(dt.candBtns[i], false)
 			}
 		}
-		showPager := st.TotalPages > 1
-		dt.setWidgetVisible(dt.candPrevBtn, showPager)
-		dt.setWidgetVisible(dt.candNextBtn, showPager)
-		dt.candPrevBtn.SetDisabled(st.Page <= 0)
-		dt.candNextBtn.SetDisabled(st.Page+1 >= st.TotalPages)
+		dt.setWidgetVisible(dt.candPrevBtn, st.TotalPages > 1 && st.Page > 0)
+		dt.setWidgetVisible(dt.candNextBtn, st.TotalPages > 1 && st.Page+1 < st.TotalPages)
 		return
 	}
 
@@ -411,8 +462,13 @@ func (dt *dictTabState) refreshList() {
 		dt.countLabel.SetText(fmt.Sprintf("匹配 %d / %d 条词条", len(dt.filtered), len(dt.entries)))
 	}
 	dt.pageLabel.SetText(fmt.Sprintf("第 %d / %d 页", dt.page+1, totalPages))
-	dt.prevPageBtn.SetDisabled(dt.page <= 0)
-	dt.nextPageBtn.SetDisabled(dt.page+1 >= totalPages)
+	dt.setWidgetVisible(dt.prevPageBtn, totalPages > 1 && dt.page > 0)
+	dt.setWidgetVisible(dt.nextPageBtn, totalPages > 1 && dt.page+1 < totalPages)
+	if totalPages <= 1 {
+		dt.setHomeRectFn(dt.pageLabel, 636, 631, 88, 26)
+	} else {
+		dt.setHomeRectFn(dt.pageLabel, 464, 631, 108, 26)
+	}
 
 	if len(dt.filtered) == 0 {
 		dt.setWidgetVisible(dt.emptyLabel, true)

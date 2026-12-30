@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 jobs:
-  build-unix:
+  build-linux:
     name: Build & Verify SDK (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -25,8 +25,6 @@ jobs:
             runner: ubuntu-24.04
           - target: linux-arm64
             runner: ubuntu-24.04-arm
-          - target: darwin-arm64
-            runner: macos-latest
     steps:
       - uses: actions/checkout@v4
         with:
@@ -149,7 +147,7 @@ jobs:
   publish:
     name: Bundle SDK Checksums & Release
     needs:
-      - build-unix
+      - build-linux
       - build-windows
     runs-on: ubuntu-24.04
     permissions:
@@ -169,8 +167,7 @@ jobs:
           test -f libimecore-*-windows-amd64.zip
           test -f libimecore-*-linux-amd64.tar.gz
           test -f libimecore-*-linux-arm64.tar.gz
-          test -f libimecore-*-darwin-arm64.tar.gz
-          sha256sum libimecore-*-windows-amd64.zip libimecore-*-*.tar.gz | LC_ALL=C sort -k2 > libimecore-SHA256SUMS
+          sha256sum libimecore-*-windows-amd64.zip libimecore-*-linux-*.tar.gz | LC_ALL=C sort -k2 > libimecore-SHA256SUMS
           cat libimecore-SHA256SUMS
           sha256sum -c libimecore-SHA256SUMS
 
@@ -180,7 +177,7 @@ jobs:
           name: libimecore-sdk
           path: |
             dist/libimecore-*-windows-amd64.zip
-            dist/libimecore-*-*.tar.gz
+            dist/libimecore-*-linux-*.tar.gz
             dist/libimecore-SHA256SUMS
           if-no-files-found: error
 
@@ -191,5 +188,5 @@ jobs:
           generate_release_notes: true
           files: |
             dist/libimecore-*-windows-amd64.zip
-            dist/libimecore-*-*.tar.gz
+            dist/libimecore-*-linux-*.tar.gz
             dist/libimecore-SHA256SUMS

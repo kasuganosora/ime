@@ -6,10 +6,6 @@ package main
 #include <stdlib.h>
 #include <string.h>
 
-static const char *imecore_get_version(void) {
-	return "1.0.0";
-}
-
 static void imecore_free_cand_array(ime_candidate_t *items, size_t count) {
 	if (!items) {
 		return;
@@ -72,6 +68,9 @@ var (
 	envMu          sync.Mutex
 	cXDGConfigHome = [16]byte{'X', 'D', 'G', '_', 'C', 'O', 'N', 'F', 'I', 'G', '_', 'H', 'O', 'M', 'E', 0}
 	cHome          = [5]byte{'H', 'O', 'M', 'E', 0}
+
+	cVersionOnce sync.Once
+	cVersionPtr  *C.char
 )
 
 // syncConfigEnvFromC propagates live C setenv/unsetenv updates on XDG_CONFIG_HOME/HOME
@@ -179,7 +178,14 @@ func ime_abi_version() C.uint32_t {
 
 //export ime_version
 func ime_version() *C.char {
-	return (*C.char)(unsafe.Pointer(C.imecore_get_version()))
+	cVersionOnce.Do(func() {
+		v := imecore.Version
+		if v == "" {
+			v = "1.0.0"
+		}
+		cVersionPtr = C.CString(v)
+	})
+	return cVersionPtr
 }
 
 //export ime_last_error

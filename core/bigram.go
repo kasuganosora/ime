@@ -47,7 +47,7 @@ type Bigram struct {
 	dynIDWord map[int]string
 }
 
-// LoadBigram 使用零拷贝 mmap（非 Unix 回退 ReadFile）加载 IMCB v1/v2 bigram 文件。
+// LoadBigram 使用零拷贝 mmap（Linux/macOS/Windows，其他平台回退 ReadFile）加载 IMCB v1/v2 bigram 文件。
 func LoadBigram(path string) (*Bigram, error) {
 	data, mapped, err := mmapReadOnly(path)
 	if err != nil {

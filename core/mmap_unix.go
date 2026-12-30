@@ -21,6 +21,9 @@ func mmapReadOnly(path string) (data []byte, mapped bool, err error) {
 	if err != nil {
 		return nil, false, err
 	}
+	if fi.IsDir() {
+		return nil, false, fmt.Errorf("mmap: %s is a directory", path)
+	}
 	sz := fi.Size()
 	if sz <= 0 {
 		return nil, false, nil

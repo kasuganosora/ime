@@ -1,6 +1,6 @@
 %global debug_package %{nil}
-%{!?raw_version:%global raw_version 1.3.0}
-%{!?rpm_version:%global rpm_version 1.3.0}
+%{!?raw_version:%global raw_version 1.4.0}
+%{!?rpm_version:%global rpm_version 1.4.0}
 %{!?rpm_release:%global rpm_release 1}
 
 Name:           sora-ime
@@ -111,6 +111,9 @@ fi
 %{_datadir}/imecore/imecore_*.bin
 
 %changelog
+* Wed Dec 30 2026 Sora Contributors <https://github.com/kasuganosora/ime> - 1.4.0-1
+- Add Windows zero-copy read-only mmap, sub-200us parallel dict loading, runtime heap optimizations, and prebuilt cross-platform libimecore SDK archives
+
 * Sat Dec 26 2026 Sora Contributors <https://github.com/kasuganosora/ime> - 1.3.0-1
 - Add V-mode radical/stroke lookup (imecore_radical.bin) and visual user dictionary editor with live hot-reload
 

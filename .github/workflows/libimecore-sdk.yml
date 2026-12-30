@@ -1,0 +1,195 @@
+name: Prebuilt libimecore SDK
+
+on:
+  push:
+    branches:
+      - master
+      - main
+    tags:
+      - 'v*'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-unix:
+    name: Build & Verify SDK (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-amd64
+            runner: ubuntu-24.04
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+          - target: darwin-arm64
+            runner: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: cmd/sora-preferences/go.mod
+          cache-dependency-path: go.sum
+
+      - name: Build prebuilt dynamic library + dicts archive
+        run: bash ./scripts/build-sdk.sh
+
+      - name: Unpack archive and verify CMake, pkg-config, and CLI out-of-the-box
+        run: |
+          ARCHIVE="$(ls dist/libimecore-*-${{ matrix.target }}.tar.gz)"
+          test -f "$ARCHIVE"
+          WORK="$(mktemp -d)"
+          trap 'rm -rf -- "$WORK"' EXIT
+
+          tar -C "$WORK" -xzf "$ARCHIVE"
+          SDK_DIR="$(find "$WORK" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+          test -d "$SDK_DIR/dicts"
+          test -f "$SDK_DIR/include/imecore.h"
+          test -f "$SDK_DIR/include/imecore_wrapper.hpp"
+
+          # 1. Verify relocatable pkg-config metadata
+          if command -v pkg-config >/dev/null 2>&1; then
+            PKG_CONFIG_PATH="$SDK_DIR/lib/pkgconfig" pkg-config --exists imecore
+            PKG_CONFIG_PATH="$SDK_DIR/lib/pkgconfig" pkg-config --cflags --libs imecore
+          fi
+
+          # 2. Verify standalone CLI with bundled dicts
+          "$SDK_DIR/bin/imecore-cli" -data-dir "$SDK_DIR/dicts" nihao beijingdaxue rengongzhineng
+
+          # 3. Build and run external C++17 consumer using packaged CMake config & dicts
+          cmake -S packaging/sdk/verify -B "$WORK/consumer-build" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -Dimecore_DIR="$SDK_DIR/cmake"
+          cmake --build "$WORK/consumer-build" --config Release
+          "$WORK/consumer-build/sdk_verify" "$SDK_DIR/dicts"
+
+      - name: Upload ${{ matrix.target }} SDK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: libimecore-${{ matrix.target }}
+          path: dist/libimecore-*-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+
+  build-windows:
+    name: Build & Verify SDK (windows-amd64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: cmd/sora-preferences/go.mod
+          cache-dependency-path: go.sum
+
+      - name: Build prebuilt Windows DLL + import libs + dicts archive
+        shell: pwsh
+        run: ./scripts/build-sdk.ps1
+
+      - name: Unpack zip and verify MSVC CMake, MinGW g++, and CLI out-of-the-box
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not (Get-Command g++ -ErrorAction SilentlyContinue)) {
+              foreach ($p in @("C:\mingw64\bin", "C:\msys64\mingw64\bin", "C:\msys64\ucrt64\bin")) {
+                  if (Test-Path (Join-Path $p "g++.exe")) { $env:PATH = "$p;$env:PATH"; break }
+              }
+          }
+
+          $zip = Get-Item "dist\libimecore-*-windows-amd64.zip" | Select-Object -First 1
+          if (-not $zip) { throw "Windows SDK zip not found in dist/" }
+
+          $work = Join-Path ([System.IO.Path]::GetTempPath()) ("sdk-win-verify-" + [System.Guid]::NewGuid().ToString("N"))
+          try {
+              Expand-Archive -Path $zip.FullName -DestinationPath $work -Force
+              $sdkDir = (Get-ChildItem -Path $work -Directory | Select-Object -First 1).FullName
+
+              # 1. Verify standalone CLI with bundled dicts
+              & "$sdkDir\bin\imecore-cli.exe" -data-dir "$sdkDir\dicts" nihao beijingdaxue rengongzhineng
+              if ($LASTEXITCODE -ne 0) { throw "imecore-cli.exe smoke test failed" }
+
+              # 2. Verify CMake consumer (uses Visual Studio MSVC + lib/imecore.lib on windows-latest)
+              $msvcBuild = Join-Path $work "msvc-build"
+              & cmake -S packaging/sdk/verify -B $msvcBuild "-Dimecore_DIR=$sdkDir\cmake"
+              if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
+              & cmake --build $msvcBuild --config Release
+              if ($LASTEXITCODE -ne 0) { throw "CMake build failed" }
+
+              $exe = Get-ChildItem -Path $msvcBuild -Recurse -Filter "sdk_verify.exe" | Select-Object -First 1
+              if (-not $exe) { throw "sdk_verify.exe not produced" }
+              & $exe.FullName "$sdkDir\dicts"
+              if ($LASTEXITCODE -ne 0) { throw "MSVC sdk_verify.exe failed" }
+
+              # 3. Verify MinGW g++ consumer linking lib/libimecore.dll.a
+              $mingwExe = Join-Path $work "mingw_verify.exe"
+              & g++ -std=c++17 -O2 -Wall -Wextra -Werror "-I$sdkDir\include" packaging/sdk/verify/main.cpp `
+                  "-L$sdkDir\lib" -limecore -o $mingwExe
+              if ($LASTEXITCODE -ne 0) { throw "MinGW g++ build failed" }
+              Copy-Item "$sdkDir\bin\libimecore.dll" (Join-Path $work "libimecore.dll")
+              & $mingwExe "$sdkDir\dicts"
+              if ($LASTEXITCODE -ne 0) { throw "MinGW mingw_verify.exe failed" }
+          } finally {
+              Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $work
+          }
+
+      - name: Upload windows-amd64 SDK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: libimecore-windows-amd64
+          path: dist/libimecore-*-windows-amd64.zip
+          if-no-files-found: error
+
+  publish:
+    name: Bundle SDK Checksums & Release
+    needs:
+      - build-unix
+      - build-windows
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download all prebuilt SDK archives
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: libimecore-*
+          merge-multiple: true
+
+      - name: Verify SDK archives and generate libimecore-SHA256SUMS
+        run: |
+          cd dist
+          ls -lh
+          test -f libimecore-*-windows-amd64.zip
+          test -f libimecore-*-linux-amd64.tar.gz
+          test -f libimecore-*-linux-arm64.tar.gz
+          test -f libimecore-*-darwin-arm64.tar.gz
+          sha256sum libimecore-*-windows-amd64.zip libimecore-*-*.tar.gz | LC_ALL=C sort -k2 > libimecore-SHA256SUMS
+          cat libimecore-SHA256SUMS
+          sha256sum -c libimecore-SHA256SUMS
+
+      - name: Upload unified libimecore-sdk workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: libimecore-sdk
+          path: |
+            dist/libimecore-*-windows-amd64.zip
+            dist/libimecore-*-*.tar.gz
+            dist/libimecore-SHA256SUMS
+          if-no-files-found: error
+
+      - name: Publish prebuilt SDK archives to GitHub Release on version tags
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/libimecore-*-windows-amd64.zip
+            dist/libimecore-*-*.tar.gz
+            dist/libimecore-SHA256SUMS

@@ -56,6 +56,24 @@ sudo zypper --no-gpg-checks install "https://github.com/kasuganosora/ime/release
 sha256sum --ignore-missing -c SHA256SUMS
 ```
 
+### 下载嵌入式动态库 SDK（含全套预索引词典，开箱即用）
+
+若只需在游戏引擎、PCVR 客户端或桌面应用中直接调用 `libimecore`（无需安装桌面输入法框架或本地 Go 环境），可直接从 [GitHub Releases](https://github.com/kasuganosora/ime/releases/latest)（或 [GitHub Actions → Prebuilt libimecore SDK](https://github.com/kasuganosora/ime/actions/workflows/libimecore-sdk.yml) 最新构建的 `libimecore-*` 产物）下载预编译包并解压使用：
+
+| 平台 | 架构 | 预编译压缩包 | 内含核心产物 |
+|---|---|---|---|
+| Windows | `x86_64` (`amd64`) | `libimecore-<version>-windows-amd64.zip` | `bin/libimecore.dll`、`lib/imecore.lib`（MSVC）、`lib/libimecore.dll.a`（MinGW）、`lib/libimecore.def`、`bin/imecore-cli.exe`、`include/`、`cmake/`、`dicts/*.bin` |
+| Linux | `x86_64` (`amd64`) | `libimecore-<version>-linux-amd64.tar.gz` | `lib/libimecore.so.0.<version>`（含 `.so.0` / `.so` 软链）、`lib/pkgconfig/imecore.pc`、`bin/imecore-cli`、`include/`、`cmake/`、`dicts/*.bin` |
+| Linux | `ARM64` (`arm64`) | `libimecore-<version>-linux-arm64.tar.gz` | 同上（`aarch64` 动态库与 CLI） |
+| macOS | `Apple Silicon` (`arm64`) | `libimecore-<version>-darwin-arm64.tar.gz` | `lib/libimecore.0.dylib`、`lib/libimecore.dylib`、`lib/pkgconfig/imecore.pc`、`bin/imecore-cli`、`include/`、`cmake/`、`dicts/*.bin` |
+
+解压后即可通过内置的 `cmake/imecoreConfig.cmake`（`cmake -Dimecore_DIR=<解压目录>/cmake` + `find_package(imecore REQUIRED)` → `target_link_libraries(app PRIVATE imecore::imecore)`）或 `pkg-config` 直接链接，并将运行时词典目录指向解压包内的 `dicts/`。也可在本地生成同款预编译包：
+
+```bash
+make sdk                         # Linux / macOS（输出至 dist/libimecore-*.tar.gz）
+pwsh ./scripts/build-sdk.ps1     # Windows（输出至 dist/libimecore-*-windows-amd64.zip）
+```
+
 ### 从源码编译安装
 
 在仓库根目录执行：

@@ -6,6 +6,7 @@ package imecore
 import (
 	"sort"
 	"strings"
+	"sync"
 	"unicode/utf8"
 )
 
@@ -554,6 +555,69 @@ func collectMultiTypoEdits(keys string, cfg Config, registerBytes func(edited []
 	}
 }
 
+type keyboardScratch struct {
+	byEdited        map[string]correctionEdit
+	promises        []correctionPromise
+	normalWords     map[string]bool
+	seenCorrections map[string]int
+	entryBuf        []Entry
+	sylArena        []string
+}
+
+var keyboardScratchPool = sync.Pool{
+	New: func() any {
+		return &keyboardScratch{
+			byEdited:        make(map[string]correctionEdit, 256),
+			promises:        make([]correctionPromise, 0, 64),
+			normalWords:     make(map[string]bool, 48),
+			seenCorrections: make(map[string]int, maxKeyboardKeep),
+			entryBuf:        make([]Entry, 0, 16),
+			sylArena:        make([]string, 0, 32),
+		}
+	},
+}
+
+func acquireKeyboardScratch() *keyboardScratch {
+	return keyboardScratchPool.Get().(*keyboardScratch)
+}
+
+func releaseKeyboardScratch(sc *keyboardScratch) {
+	if len(sc.byEdited) > 2048 {
+		sc.byEdited = make(map[string]correctionEdit, 256)
+	} else {
+		clear(sc.byEdited)
+	}
+	if cap(sc.promises) > 512 {
+		sc.promises = make([]correctionPromise, 0, 64)
+	} else {
+		clear(sc.promises)
+		sc.promises = sc.promises[:0]
+	}
+	if len(sc.normalWords) > 512 {
+		sc.normalWords = make(map[string]bool, 48)
+	} else {
+		clear(sc.normalWords)
+	}
+	if len(sc.seenCorrections) > 256 {
+		sc.seenCorrections = make(map[string]int, maxKeyboardKeep)
+	} else {
+		clear(sc.seenCorrections)
+	}
+	if cap(sc.entryBuf) > 128 {
+		sc.entryBuf = make([]Entry, 0, 16)
+	} else {
+		clear(sc.entryBuf)
+		sc.entryBuf = sc.entryBuf[:0]
+	}
+	if cap(sc.sylArena) > 256 {
+		sc.sylArena = make([]string, 0, 32)
+	} else {
+		clear(sc.sylArena)
+		sc.sylArena = sc.sylArena[:0]
+	}
+	keyboardScratchPool.Put(sc)
+}
+
 // keyboardCorrections 返回已经换算到统一路径代价空间的完整纠错候选。
 func keyboardCorrections(normal []Candidate, keys, prevWord string, contextLen int, dict *Dict, user *UserDict, mlp *RerankMLP, cfg Config, wideContext bool) []Candidate {
 	keys = normalizeKeys(keys)
@@ -561,11 +625,14 @@ func keyboardCorrections(normal []Candidate, keys, prevWord string, contextLen i
 		return nil
 	}
 
+	ksc := acquireKeyboardScratch()
+	defer releaseKeyboardScratch(ksc)
+
 	hasFullNormal := len(normal) > 0 && normal[0].Full && normal[0].Aligned && !normal[0].fromAbbrev
 	bm := selectTrigramBitmap(cfg.EnableFuzzy, cfg.EnableTypoCorrection)
 	strictBm := selectTrigramBitmap(cfg.EnableFuzzy, false)
 
-	byEdited := make(map[string]correctionEdit, len(keys)*8)
+	byEdited := ksc.byEdited
 	registerBytes := func(edited []byte, kind correctionKind, pen float64) {
 		if bytesEqualString(edited, keys) || !isKeyboardInputBytes(edited) {
 			return
@@ -591,9 +658,9 @@ func keyboardCorrections(normal []Candidate, keys, prevWord string, contextLen i
 
 	enumerateSingleEditsBytesInRange(keys, 0, len(keys), hasFullNormal, registerBytes)
 
-	promises := make([]correctionPromise, 0, 32)
+	promises := ksc.promises[:0]
 	for _, edit := range byEdited {
-		if score := correctionPromiseScore(edit, prevWord, dict, user, cfg); score > 0 {
+		if score := correctionPromiseScoreScratch(edit, prevWord, dict, user, cfg, ksc); score > 0 {
 			promises = append(promises, correctionPromise{edit: edit, score: score})
 		}
 	}
@@ -603,11 +670,12 @@ func keyboardCorrections(normal []Candidate, keys, prevWord string, contextLen i
 		clear(byEdited)
 		collectMultiTypoEdits(keys, cfg, registerBytes)
 		for _, edit := range byEdited {
-			if score := correctionPromiseScore(edit, prevWord, dict, user, cfg); score > 0 {
+			if score := correctionPromiseScoreScratch(edit, prevWord, dict, user, cfg, ksc); score > 0 {
 				promises = append(promises, correctionPromise{edit: edit, score: score})
 			}
 		}
 	}
+	ksc.promises = promises
 	if len(promises) == 0 {
 		return nil
 	}
@@ -624,7 +692,7 @@ func keyboardCorrections(normal []Candidate, keys, prevWord string, contextLen i
 	})
 
 	// 仅把已完整且音节对齐的原样候选（或保守模式下被固定保留的首选 normal[0]）视作已覆盖
-	normalWords := make(map[string]bool, len(normal)+maxKeyboardKeep)
+	normalWords := ksc.normalWords
 	for idx, c := range normal {
 		if c.Full && (c.Aligned || (idx == 0 && !cfg.PreferCorrection)) {
 			normalWords[c.Word] = true
@@ -639,7 +707,7 @@ func keyboardCorrections(normal []Candidate, keys, prevWord string, contextLen i
 		normalTopCtxCost, normalTopHasCtx = contextBigramCost(dict, prevWord, normal[0].Word, fb)
 	}
 
-	seenCorrections := make(map[string]int, maxKeyboardKeep)
+	seenCorrections := ksc.seenCorrections
 	var corrections []Candidate
 	decodeLimit := maxKeyboardConvert
 	if wideContext || prevWord != "" {
@@ -653,7 +721,7 @@ func keyboardCorrections(normal []Candidate, keys, prevWord string, contextLen i
 		processed++
 		edit := item.edit
 		pen := edit.effectivePenalty()
-		got := convertDecoded(edit.keys, prevWord, contextLen, dict, user, mlp, cfg)
+		got := convertDecodedAlignedOnly(edit.keys, prevWord, contextLen, dict, user, mlp, cfg)
 		accepted := 0
 		for _, cand := range got {
 			if accepted >= maxKeyboardPerEdit {
@@ -718,6 +786,12 @@ func betterCorrection(a, b Candidate) bool {
 // correctionPromiseScore 用栈上 O(N) 多词覆盖 DP + 零分配完整切分缓冲评估编辑串在整句词库及前词搭配下的成词质量，
 // 解决长句中间/首尾错键（如 woqushenzhem、wpmenqushenzhen）无法整串单次 LookupExact 的盲区。
 func correctionPromiseScore(edit correctionEdit, prevWord string, dict *Dict, user *UserDict, cfg Config) float64 {
+	ksc := acquireKeyboardScratch()
+	defer releaseKeyboardScratch(ksc)
+	return correctionPromiseScoreScratch(edit, prevWord, dict, user, cfg, ksc)
+}
+
+func correctionPromiseScoreScratch(edit correctionEdit, prevWord string, dict *Dict, user *UserDict, cfg Config, ksc *keyboardScratch) float64 {
 	if !allKeyTrigramsValid(edit.keys, cfg.EnableFuzzy, cfg.EnableTypoCorrection) {
 		return 0
 	}
@@ -746,7 +820,7 @@ func correctionPromiseScore(edit correctionEdit, prevWord string, dict *Dict, us
 				limL := min(maxSpan, n-i)
 				for L := 1; L <= limL; L++ {
 					span := seg.Syls[i : i+L]
-					s, topWord := bestEntryScoreAndWord(span, prevWord, i == 0, dict, user)
+					s, topWord := bestEntryScoreAndWordScratch(span, prevWord, i == 0, dict, user, ksc)
 					if s <= 0 {
 						continue
 					}
@@ -780,6 +854,12 @@ func correctionPromiseScore(edit correctionEdit, prevWord string, dict *Dict, us
 }
 
 func bestEntryScoreAndWord(syls []string, prevWord string, atStart bool, dict *Dict, user *UserDict) (float64, string) {
+	ksc := acquireKeyboardScratch()
+	defer releaseKeyboardScratch(ksc)
+	return bestEntryScoreAndWordScratch(syls, prevWord, atStart, dict, user, ksc)
+}
+
+func bestEntryScoreAndWordScratch(syls []string, prevWord string, atStart bool, dict *Dict, user *UserDict, ksc *keyboardScratch) (float64, string) {
 	var best float64
 	var bestWord string
 	if dict != nil {
@@ -787,7 +867,10 @@ func bestEntryScoreAndWord(syls []string, prevWord string, atStart bool, dict *D
 		if atStart && prevWord != "" {
 			lim = 4
 		}
-		es := dict.lookupExactLimit(syls, lim)
+		ksc.entryBuf = ksc.entryBuf[:0]
+		ksc.sylArena = ksc.sylArena[:0]
+		es := dict.appendExactLimitInto(ksc.entryBuf, syls, lim, &ksc.sylArena)
+		ksc.entryBuf = es
 		for i := range es {
 			sc := entryDisplayScore(es[i])
 			if atStart && prevWord != "" && hasContextBigramHit(dict, prevWord, es[i].Word) {

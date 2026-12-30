@@ -308,7 +308,7 @@ func (e *Engine) ExtractAlignedSamples(keys string, maxSamples int) []CandidateS
 		exactF = append(exactF, rec.feat.featEntry(&rec.c, fu, 0))
 	}
 	sc.exact, sc.exactF = exact, exactF
-	sc.pairs = sortCandsWithFeatsBuf(exact, exactF, sc.pairs)
+	sortCandsWithFeats(exact, exactF)
 	if len(exact) > maxSamples {
 		exact = exact[:maxSamples]
 		exactF = exactF[:maxSamples]

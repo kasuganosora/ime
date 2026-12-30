@@ -132,7 +132,7 @@ func cloneCandidatesToHeap(out []Candidate) []Candidate {
 	return out
 }
 
-var Version = "1.3.0"
+var Version = "1.4.0"
 
 // Config 控制引擎运行参数。
 type Config struct {
@@ -417,7 +417,7 @@ func (e *Engine) LoadCustomDictYAML(path string) (int, error) {
 func (e *Engine) LoadDataDir(dir string) (int, error) {
 	alloc0 := readTotalHeapAllocs()
 
-	// 若在已加载过的 Engine 上重新调用 LoadDataDir，先原子替换并卸载旧的词典/模型映射，避免重复加载泄漏 VMA。
+	// 若在已加载过的 Engine 上重新调用 LoadDataDir，先卸载旧映射再并行映射新词典/模型，避免重复占用 VMA。
 	e.mu.Lock()
 	wasLoaded := e.dict.Len() > 0 || e.dict.bigram != nil || e.assoc != nil || e.mlp != nil || e.radical != nil
 	var prevDict *Dict
@@ -429,6 +429,7 @@ func (e *Engine) LoadDataDir(dir string) (int, error) {
 		prevAssoc = e.assoc
 		prevMLP = e.mlp
 		prevRadical = e.radical
+		e.dataDir = ""
 		e.dict = NewDict()
 		e.assoc = nil
 		e.mlp = nil
@@ -442,106 +443,134 @@ func (e *Engine) LoadDataDir(dir string) (int, error) {
 		_ = closeRadicalResource(prevRadical)
 	}
 
-	rollbackPartial := func() {
-		e.mu.Lock()
-		d := e.dict
-		a := e.assoc
-		m := e.mlp
-		r := e.radical
-		e.dataDir = ""
-		e.dict = NewDict()
-		e.assoc = nil
-		e.mlp = nil
-		e.radical = nil
-		e.mu.Unlock()
-		_ = closeDictResource(d)
-		_ = closeAssocResource(a)
-		_ = closeMLPResource(m)
-		_ = closeRadicalResource(r)
-	}
-
 	sep := string(os.PathSeparator)
 	biPath := dir + sep + "imecore_bigram.bin"
-	if _, err := os.Stat(biPath); err == nil {
-		if err := e.LoadBigram(biPath); err != nil {
-			rollbackPartial()
-			return 0, err
-		}
-	}
-
-	var overlays []string
-	dirCustom := dir + sep + "custom.dict.yaml"
-	if _, err := os.Stat(dirCustom); err == nil {
-		overlays = append(overlays, dirCustom)
-	}
-	if userCustom, err := CustomDictPath(); err == nil && userCustom != "" {
-		if filepath.Clean(userCustom) != filepath.Clean(dirCustom) {
-			if _, err := os.Stat(userCustom); err == nil {
-				overlays = append(overlays, userCustom)
-			}
-		}
-	}
-
 	dictPath := dir + sep + "imecore_dict.bin"
-	var n int
-	var err error
-	if len(overlays) == 0 {
-		n, err = e.LoadNativeDict(dictPath)
-		if err != nil {
-			rollbackPartial()
-			return 0, err
+	mlpPath := dir + sep + "imecore_rerank.bin"
+	assocPath := dir + sep + "imecore_assoc.bin"
+	radPath := dir + sep + "imecore_radical.bin"
+	dirCustom := dir + sep + "custom.dict.yaml"
+	userCustom, _ := CustomDictPath()
+
+	// 并行执行 5 个独立只读二进制文件的打开与 mmap 映射，在 Windows NTFS / Defender 首次扫描下显著隐藏冷启动 I/O 延迟。
+	var (
+		wg       sync.WaitGroup
+		bg       *Bigram
+		bgErr    error
+		mlp      *RerankMLP
+		mlpErr   error
+		assoc    *AssocTable
+		assocErr error
+		rad      *RadicalDict
+		radErr   error
+	)
+	wg.Add(4)
+	go func() {
+		defer wg.Done()
+		b, err := LoadBigram(biPath)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			bgErr = err
+			return
 		}
-	} else {
-		e.mu.Lock()
-		n, err = loadNativeDictOpts(dictPath, e.dict, e.dict.bigram, false)
-		if err == nil {
-			for _, ov := range overlays {
-				if added, ovErr := loadCustomDictYAMLOpts(ov, e.dict, false); ovErr == nil {
-					n += added
-				}
-			}
-			e.dict.Finalize()
+		bg = b
+	}()
+	go func() {
+		defer wg.Done()
+		m, err := LoadMLP(mlpPath)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			mlpErr = err
+			return
 		}
-		e.mu.Unlock()
-		if err != nil {
-			rollbackPartial()
-			return 0, err
+		mlp = m
+	}()
+	go func() {
+		defer wg.Done()
+		a, err := LoadAssocTable(assocPath)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			assocErr = err
+			return
+		}
+		assoc = a
+	}()
+	go func() {
+		defer wg.Done()
+		r, err := LoadRadicalDict(radPath)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			radErr = err
+			return
+		}
+		rad = r
+	}()
+
+	var overlayPayloads [][]byte
+	if data, err := os.ReadFile(dirCustom); err == nil {
+		overlayPayloads = append(overlayPayloads, data)
+	}
+	if userCustom != "" && filepath.Clean(userCustom) != filepath.Clean(dirCustom) {
+		if data, rErr := os.ReadFile(userCustom); rErr == nil {
+			overlayPayloads = append(overlayPayloads, data)
 		}
 	}
 
-	mlpPath := dir + sep + "imecore_rerank.bin"
-	if _, err := os.Stat(mlpPath); err == nil {
-		if err := e.LoadMLP(mlpPath); err != nil {
-			rollbackPartial()
-			return n, err
+	newDict := NewDict()
+	n, dictErr := loadNativeDictOpts(dictPath, newDict, nil, len(overlayPayloads) == 0)
+	if dictErr == nil && len(overlayPayloads) > 0 {
+		for _, ovData := range overlayPayloads {
+			if added, ovErr := parseCustomDictYAMLOpts(ovData, newDict, false); ovErr == nil {
+				n += added
+			}
+		}
+		newDict.Finalize()
+	}
+
+	wg.Wait()
+
+	var firstErr error
+	for _, err := range []error{bgErr, dictErr, mlpErr, assocErr, radErr} {
+		if err != nil {
+			firstErr = err
+			break
 		}
 	}
-	assocPath := dir + sep + "imecore_assoc.bin"
-	if _, err := os.Stat(assocPath); err == nil {
-		table, loadErr := LoadAssocTable(assocPath)
-		if loadErr != nil {
-			rollbackPartial()
-			return n, loadErr
+	if firstErr != nil {
+		_ = closeDictResource(newDict)
+		_ = closeBigramResource(bg)
+		_ = closeMLPResource(mlp)
+		_ = closeAssocResource(assoc)
+		_ = closeRadicalResource(rad)
+		if bgErr != nil || dictErr != nil {
+			return 0, firstErr
 		}
-		e.mu.Lock()
-		oldAssoc := e.assoc
-		e.assoc = table
-		e.mu.Unlock()
-		if oldAssoc != nil && oldAssoc != table {
-			_ = closeAssocResource(oldAssoc)
-		}
+		return n, firstErr
 	}
-	radPath := dir + sep + "imecore_radical.bin"
-	if _, err := os.Stat(radPath); err == nil {
-		if _, loadErr := e.LoadRadicalDict(radPath); loadErr != nil {
-			rollbackPartial()
-			return n, loadErr
+
+	if bg != nil {
+		hasStaticVocab := false
+		if sv, ok := any(bg).(staticVocabChecker); ok && sv.HasStaticVocab() {
+			hasStaticVocab = true
 		}
+		if !hasStaticVocab {
+			newDict.backfillBigram(bg)
+		}
+		newDict.SetBigram(bg)
 	}
 
 	e.mu.Lock()
+	raceDict := e.dict
+	raceAssoc := e.assoc
+	raceMLP := e.mlp
+	raceRadical := e.radical
+	e.dict = newDict
+	e.assoc = assoc
+	e.mlp = mlp
+	e.radical = rad
 	e.dataDir = dir
 	e.mu.Unlock()
+
+	_ = closeDictResource(raceDict)
+	_ = closeAssocResource(raceAssoc)
+	_ = closeMLPResource(raceMLP)
+	_ = closeRadicalResource(raceRadical)
 
 	// 仅在加载过程产生了超过 8 MiB 的瞬态堆分配（如 IMCD v1 回退或大体积 custom.dict.yaml）时主动回收 OS 页，
 	// 保持零拷贝 IMCD v2 mmap 路径 < 1ms 启动。
@@ -1073,11 +1102,6 @@ const (
 	beamWidth             = 40 // 中间层 Viterbi beam 宽度（保证前 20 全句候选无损且长句 O(N) 有界）
 )
 
-type candFeatPair struct {
-	c Candidate
-	f FeatEntry
-}
-
 type convertScratch struct {
 	arena     []node
 	layers    [][]int32
@@ -1096,7 +1120,6 @@ type convertScratch struct {
 	exactF    []FeatEntry
 	contF     []FeatEntry
 	prefixF   []FeatEntry
-	pairs     []candFeatPair
 }
 
 func (sc *convertScratch) internWordBytes(b []byte) string {
@@ -1137,7 +1160,6 @@ var convertScratchPool = sync.Pool{
 			exactF:    make([]FeatEntry, 0, 128),
 			contF:     make([]FeatEntry, 0, 64),
 			prefixF:   make([]FeatEntry, 0, 32),
-			pairs:     make([]candFeatPair, 0, 128),
 		}
 	},
 }
@@ -1166,7 +1188,7 @@ func releaseConvertScratch(sc *convertScratch) {
 		}
 		sc.layers = sc.layers[:0]
 	}
-	if cap(sc.entryBuf) > 512 {
+	if cap(sc.entryBuf) > 2048 {
 		sc.entryBuf = make([]Entry, 0, 64)
 	} else {
 		clear(sc.entryBuf)
@@ -1203,18 +1225,12 @@ func releaseConvertScratch(sc *convertScratch) {
 		clear(s)
 		return s[:0]
 	}
-	sc.exact = resetCands(sc.exact, 1024)
+	sc.exact = resetCands(sc.exact, 2048)
 	sc.cont = resetCands(sc.cont, 512)
-	sc.prefix = resetCands(sc.prefix, 256)
-	sc.exactF = resetFeats(sc.exactF, 1024)
+	sc.prefix = resetCands(sc.prefix, 512)
+	sc.exactF = resetFeats(sc.exactF, 2048)
 	sc.contF = resetFeats(sc.contF, 512)
-	sc.prefixF = resetFeats(sc.prefixF, 256)
-	if cap(sc.pairs) > 1024 {
-		sc.pairs = make([]candFeatPair, 0, 128)
-	} else {
-		clear(sc.pairs)
-		sc.pairs = sc.pairs[:0]
-	}
+	sc.prefixF = resetFeats(sc.prefixF, 512)
 	sc.pathBuf = sc.pathBuf[:0]
 	sc.wordBuf = sc.wordBuf[:0]
 	sc.pyBuf = sc.pyBuf[:0]
@@ -1352,7 +1368,22 @@ func convertInternal(keys, prevWord string, contextLen int, dict *Dict, user *Us
 // 由 finalizePresentationScores 统一成单调的展示分；MLP/词频等原始分值仍
 // 保留在内部 rankScore 中，供纠错与正常路径在同一量纲上比较。
 func convertDecoded(keys, prevWord string, contextLen int, dict *Dict, user *UserDict, mlp *RerankMLP, cfg Config) []Candidate {
-	out := convertDecodedRaw(keys, prevWord, contextLen, dict, user, mlp, cfg)
+	out := convertDecodedRawOpts(keys, prevWord, contextLen, dict, user, mlp, cfg, false)
+	maxOut := cfg.MaxCandidates
+	if maxOut <= 0 {
+		maxOut = 20
+	}
+	if len(out) > maxOut {
+		out = out[:maxOut]
+	}
+	finalizePresentationScores(out)
+	return out
+}
+
+// convertDecodedAlignedOnly 专供键盘纠错探针使用：仅收集、排序并 MLP 重排 full && aligned 候选，
+// 跳过前缀与续写候选的字符串拼接、特征提取与 MLP 前向推理。
+func convertDecodedAlignedOnly(keys, prevWord string, contextLen int, dict *Dict, user *UserDict, mlp *RerankMLP, cfg Config) []Candidate {
+	out := convertDecodedRawOpts(keys, prevWord, contextLen, dict, user, mlp, cfg, true)
 	maxOut := cfg.MaxCandidates
 	if maxOut <= 0 {
 		maxOut = 20
@@ -1365,13 +1396,17 @@ func convertDecoded(keys, prevWord string, contextLen int, dict *Dict, user *Use
 }
 
 func convertDecodedRaw(keys, prevWord string, contextLen int, dict *Dict, user *UserDict, mlp *RerankMLP, cfg Config) []Candidate {
+	return convertDecodedRawOpts(keys, prevWord, contextLen, dict, user, mlp, cfg, false)
+}
+
+func convertDecodedRawOpts(keys, prevWord string, contextLen int, dict *Dict, user *UserDict, mlp *RerankMLP, cfg Config, alignedOnly bool) []Candidate {
 	syls := normalizeKeys(keys)
 	if syls == "" {
 		return nil
 	}
 	segmentations := segmentSyllablesForConfig(syls, cfg)
 	if len(segmentations) == 0 {
-		if cfg.DisableAbbreviations {
+		if alignedOnly || cfg.DisableAbbreviations {
 			return nil
 		}
 		return cloneCandidatesToHeap(convertAbbreviations(syls, dict, user, cfg))
@@ -1506,6 +1541,9 @@ func convertDecodedRaw(keys, prevWord string, contextLen int, dict *Dict, user *
 		}
 		extends := pathExtends(nd, seg)
 		aligned := full && !literal && extra == 0 && !extends
+		if alignedOnly && !aligned {
+			return
+		}
 
 		consumedKeys := sumU8(seg.RawLen, 0, ndEnd)
 		if consumedKeys == 0 {
@@ -1840,7 +1878,7 @@ func convertDecodedRaw(keys, prevWord string, contextLen int, dict *Dict, user *
 		for _, ndIdx := range sc.layers[n] {
 			consider(ndIdx, seg, true)
 		}
-		if segFuzzy == minSegFuzzy && n == minSegLen {
+		if !alignedOnly && segFuzzy == minSegFuzzy && n == minSegLen {
 			for end := 1; end < n; end++ {
 				if len(sc.layers[end]) > 0 {
 					consider(sc.layers[end][0], seg, false)
@@ -1894,9 +1932,9 @@ func convertDecodedRaw(keys, prevWord string, contextLen int, dict *Dict, user *
 	sc.exactF, sc.contF, sc.prefixF = exactF, contF, prefixF
 
 	if useMLP {
-		sc.pairs = sortCandsWithFeatsBuf(exact, exactF, sc.pairs)
-		sc.pairs = sortCandsWithFeatsBuf(cont, contF, sc.pairs)
-		sc.pairs = sortCandsWithFeatsBuf(prefix, prefixF, sc.pairs)
+		sortCandsWithFeats(exact, exactF)
+		sortCandsWithFeats(cont, contF)
+		sortCandsWithFeats(prefix, prefixF)
 		// 仅对可能进入最终候选窗口的头部候选做 MLP 重排，避免极端长句对数百尾部候选做无效前向计算。
 		exactCap := maxOut * 6
 		if exactCap < 128 {
@@ -2011,36 +2049,85 @@ func sumU8(mask []uint8, start, end int) int {
 	return n
 }
 
-func sortCandsWithFeatsBuf(out []Candidate, feats []FeatEntry, buf []candFeatPair) []candFeatPair {
-	if len(out) <= 1 {
-		return buf
+func lessCandFeat(a, b *Candidate) bool {
+	if a.Score != b.Score {
+		return a.Score > b.Score
 	}
-	if len(feats) != len(out) {
+	return a.Word < b.Word
+}
+
+// sortCandsWithFeats 原地同步排序候选与特征切片（零接口装箱、零辅助缓冲分配）。
+// 调用方（convertDecodedRaw / train_export）已按 Word 去重，(Score DESC, Word ASC) 构成严格全序。
+func sortCandsWithFeats(out []Candidate, feats []FeatEntry) {
+	n := len(out)
+	if n <= 1 {
+		return
+	}
+	if len(feats) != n {
 		sortCands(out)
-		return buf
+		return
 	}
-	if cap(buf) < len(out) {
-		buf = make([]candFeatPair, len(out))
-	} else {
-		buf = buf[:len(out)]
-	}
-	for i := range out {
-		buf[i] = candFeatPair{c: out[i], f: feats[i]}
-	}
-	slices.SortStableFunc(buf, func(a, b candFeatPair) int {
-		if a.c.Score != b.c.Score {
-			if a.c.Score > b.c.Score {
-				return -1
-			}
-			return 1
+	quickSortCandsWithFeats(out, feats, 0, n-1)
+}
+
+func quickSortCandsWithFeats(out []Candidate, feats []FeatEntry, lo, hi int) {
+	for hi-lo > 12 {
+		mid := int(uint(lo+hi) >> 1)
+		// Median-of-three pivot selection on (lo, mid, hi).
+		if lessCandFeat(&out[mid], &out[lo]) {
+			out[lo], out[mid] = out[mid], out[lo]
+			feats[lo], feats[mid] = feats[mid], feats[lo]
 		}
-		return cmp.Compare(a.c.Word, b.c.Word)
-	})
-	for i := range out {
-		out[i] = buf[i].c
-		feats[i] = buf[i].f
+		if lessCandFeat(&out[hi], &out[lo]) {
+			out[lo], out[hi] = out[hi], out[lo]
+			feats[lo], feats[hi] = feats[hi], feats[lo]
+		}
+		if lessCandFeat(&out[hi], &out[mid]) {
+			out[mid], out[hi] = out[hi], out[mid]
+			feats[mid], feats[hi] = feats[hi], feats[mid]
+		}
+		pivot := out[mid]
+		i, j := lo, hi
+		for {
+			for lessCandFeat(&out[i], &pivot) {
+				i++
+			}
+			for lessCandFeat(&pivot, &out[j]) {
+				j--
+			}
+			if i >= j {
+				break
+			}
+			out[i], out[j] = out[j], out[i]
+			feats[i], feats[j] = feats[j], feats[i]
+			i++
+			j--
+		}
+		// Recurse on smaller partition, tail-loop on larger partition (O(log N) stack).
+		if j-lo < hi-i {
+			if lo < j {
+				quickSortCandsWithFeats(out, feats, lo, j)
+			}
+			lo = i
+		} else {
+			if i < hi {
+				quickSortCandsWithFeats(out, feats, i, hi)
+			}
+			hi = j
+		}
 	}
-	return buf
+	for i := lo + 1; i <= hi; i++ {
+		c := out[i]
+		f := feats[i]
+		j := i - 1
+		for j >= lo && lessCandFeat(&c, &out[j]) {
+			out[j+1] = out[j]
+			feats[j+1] = feats[j]
+			j--
+		}
+		out[j+1] = c
+		feats[j+1] = f
+	}
 }
 
 func sortCands(out []Candidate) {

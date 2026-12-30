@@ -3,7 +3,7 @@ SHELL := /bin/bash
 BUILD_DIR ?= build
 INCLUDE_DIR := include
 CPP_WRAPPER_DIR := wrappers/cpp
-VERSION ?= 1.3.0
+VERSION ?= 1.4.0
 SONAME_MAJOR := 0
 GO_BUILDFLAGS ?=
 GO_EXTRA_LDFLAGS ?=
@@ -59,7 +59,7 @@ LIBEXECDIR ?= $(PREFIX)/libexec
 DATADIR ?= $(PREFIX)/share
 DESTDIR ?=
 
-.PHONY: all shared static cli preferences test test-go test-c test-cpp fcitx5 ibus linux test-ibus test-fcitx5 deb rpm packages install uninstall clean
+.PHONY: all shared static cli preferences test test-go test-c test-cpp fcitx5 ibus linux test-ibus test-fcitx5 deb rpm sdk packages install uninstall clean
 
 all: shared cli
 
@@ -176,6 +176,13 @@ deb:
 
 rpm:
 	./scripts/build-rpm.sh
+
+sdk:
+ifeq ($(OS),Windows_NT)
+	pwsh -NoProfile -File ./scripts/build-sdk.ps1
+else
+	bash ./scripts/build-sdk.sh
+endif
 
 packages: deb rpm
 

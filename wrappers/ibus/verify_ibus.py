@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import time
 
@@ -44,6 +45,13 @@ def wait_until(predicate, timeout=1.5):
     return predicate()
 
 
+def ibus_name_owner(bus, name):
+    try:
+        return bus.get_name_owner(name)
+    except GLib.Error:
+        return None
+
+
 def press(ic, keyval, state=0):
     if not ic.process_key_event(keyval, 0, state):
         raise RuntimeError(f"engine did not handle key {keyval:#x} with modifiers {state:#x}")
@@ -74,14 +82,24 @@ def has_single_underline(ibus_text):
 
 
 def run_ja_missing(bus, ic, props, committed, preedit, lookup, aux):
+    package_retry = "--ja-package-retry" in sys.argv
     fixture = Path(__file__).resolve().parents[2] / "capi" / "tests" / "fixtures" / "ja-synthetic"
-    missing = Path(os.environ.get("SORA_JA_DATA_DIR", ""))
-    if not str(missing) or missing.exists():
-        print(f"missing-data mode requires an absent SORA_JA_DATA_DIR, got {missing}", file=sys.stderr)
-        return 1
-    if not fixture.is_dir():
-        print(f"Japanese fixture is missing at {fixture}", file=sys.stderr)
-        return 1
+    if package_retry:
+        if os.environ.get("SORA_JA_DATA_DIR", ""):
+            print("package retry mode requires SORA_JA_DATA_DIR to be unset", file=sys.stderr)
+            return 1
+        missing = Path("/usr/share/imecore/ja/current")
+        if missing.exists() or Path("/usr/share/imecore/ja/manifest.json").exists():
+            print("package retry mode requires the Japanese data package to be absent", file=sys.stderr)
+            return 1
+    else:
+        missing = Path(os.environ.get("SORA_JA_DATA_DIR", ""))
+        if not str(missing) or missing.exists():
+            print(f"missing-data mode requires an absent SORA_JA_DATA_DIR, got {missing}", file=sys.stderr)
+            return 1
+        if not fixture.is_dir():
+            print(f"Japanese fixture is missing at {fixture}", file=sys.stderr)
+            return 1
 
     def clear_state():
         committed.clear()
@@ -155,7 +173,24 @@ def run_ja_missing(bus, ic, props, committed, preedit, lookup, aux):
 
     # Make the pack available and reactivate Japanese. Activation retries a
     # failed load, and the same process must recover without a restart.
-    shutil.copytree(fixture, missing)
+    if package_retry:
+        install_command = os.environ.get("SORA_JA_RETRY_INSTALL_CMD", "")
+        if not install_command:
+            print("package retry mode requires SORA_JA_RETRY_INSTALL_CMD", file=sys.stderr)
+            return 1
+        engine_owner = ibus_name_owner(bus, "org.imecore.IBus")
+        if not engine_owner:
+            print("Japanese engine process has no bus owner before package install", file=sys.stderr)
+            return 1
+        subprocess.run(install_command, shell=True, check=True)
+        if not (missing / "manifest.json").is_file():
+            print(f"package install did not create {missing / 'manifest.json'}", file=sys.stderr)
+            return 1
+        if ibus_name_owner(bus, "org.imecore.IBus") != engine_owner:
+            print("IBus engine process changed during Japanese data package install", file=sys.stderr)
+            return 1
+    else:
+        shutil.copytree(fixture, missing)
     if not switch_engine("sora-ja"):
         print("sora-ja did not reactivate after the pack became available", file=sys.stderr)
         return 1
@@ -172,7 +207,128 @@ def run_ja_missing(bus, ic, props, committed, preedit, lookup, aux):
         print(f"sora-ja retry conversion commit = {committed[-1:]!r}, want ['本']", file=sys.stderr)
         return 1
 
-    print("ibus ja verify (missing data): failure hint, pass-through, Chinese isolation and retry ok")
+    if package_retry:
+        if ibus_name_owner(bus, "org.imecore.IBus") != engine_owner:
+            print("IBus engine process changed while retrying Japanese input", file=sys.stderr)
+            return 1
+        print(
+            f"ibus ja verify (installed package retry, engine owner {engine_owner}): "
+            "failure hint, pass-through, Chinese isolation, package install and retry ok"
+        )
+    else:
+        print("ibus ja verify (missing data): failure hint, pass-through, Chinese isolation and retry ok")
+    return 0
+
+
+def run_ja_session_upgrade(bus, ic, props, committed, preedit, lookup, aux):
+    del aux
+    if os.environ.get("SORA_JA_DATA_DIR", ""):
+        print("session upgrade mode requires SORA_JA_DATA_DIR to be unset", file=sys.stderr)
+        return 1
+    data_root = Path("/usr/share/imecore/ja")
+    current = data_root / "current"
+    if not (current / "manifest.json").is_file():
+        print(f"session upgrade mode requires an installed pack at {current}", file=sys.stderr)
+        return 1
+    upgrade_command = os.environ.get("SORA_JA_UPGRADE_CMD", "")
+    if not upgrade_command:
+        print("session upgrade mode requires SORA_JA_UPGRADE_CMD", file=sys.stderr)
+        return 1
+    old_data = current.resolve()
+
+    def clear_state():
+        committed.clear()
+        preedit.clear()
+        lookup.clear()
+
+    def switch_engine(name):
+        props.clear()
+        ic.set_engine(name)
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            pump(0.05)
+            current_engine = ic.get_engine()
+            if current_engine is not None and current_engine.get_name() == name:
+                return True
+        return False
+
+    if not bus.set_global_engine("sora-ja"):
+        print("failed to select sora-ja for the session upgrade test", file=sys.stderr)
+        return 1
+    ic.focus_in()
+    if not switch_engine("sora-ja"):
+        print("sora-ja did not activate for the session upgrade test", file=sys.stderr)
+        return 1
+    if not wait_until(
+        lambda: props.get("InputMode", {}).get("symbol") == "日"
+        and props.get("InputMode", {}).get("sensitive") is True,
+        timeout=90.0,
+    ):
+        print(f"sora-ja did not become ready for the session upgrade test: props={props!r}", file=sys.stderr)
+        return 1
+
+    engine_owner = ibus_name_owner(bus, "org.imecore.IBus")
+    if not engine_owner:
+        print("Japanese engine process has no bus owner before the package upgrade", file=sys.stderr)
+        return 1
+
+    clear_state()
+    type_keys(ic, "hon ")
+    if not wait_until(
+        lambda: bool(lookup)
+        and len(lookup[-1]) > 1
+        and any("本" in item for item in lookup[-1]),
+        2.0,
+    ):
+        print(f"session upgrade test produced no multi-candidate snapshot: {lookup[-1:]!r}", file=sys.stderr)
+        return 1
+    candidates_before = list(lookup[-1])
+    preedit_before = preedit[-1] if preedit else ""
+    if not preedit_before:
+        print("session upgrade test has no visible preedit before the package upgrade", file=sys.stderr)
+        return 1
+
+    subprocess.run(upgrade_command, shell=True, check=True)
+    if not current.is_symlink():
+        print(f"{current} is not a versioned package symlink after the upgrade", file=sys.stderr)
+        return 1
+    new_data = current.resolve()
+    if new_data == old_data:
+        print("Japanese data version did not change during the package upgrade", file=sys.stderr)
+        return 1
+    if old_data.exists():
+        print(f"old Japanese data directory survived the upgrade: {old_data}", file=sys.stderr)
+        return 1
+    if ibus_name_owner(bus, "org.imecore.IBus") != engine_owner:
+        print("IBus engine process changed during the Japanese package upgrade", file=sys.stderr)
+        return 1
+
+    pump(0.2)
+    if not lookup or lookup[-1] != candidates_before:
+        print(
+            f"candidate snapshot changed across package upgrade: before={candidates_before!r} "
+            f"after={lookup[-1:]!r}",
+            file=sys.stderr,
+        )
+        return 1
+    if not preedit or preedit[-1] != preedit_before:
+        print(
+            f"preedit changed across package upgrade: before={preedit_before!r} after={preedit[-1:]!r}",
+            file=sys.stderr,
+        )
+        return 1
+
+    press(ic, IBus.KEY_Return)
+    if not wait_until(lambda: committed[-1:] == ["本"], 2.0):
+        print(f"existing session commit after package upgrade = {committed[-1:]!r}, want ['本']", file=sys.stderr)
+        return 1
+    if ibus_name_owner(bus, "org.imecore.IBus") != engine_owner:
+        print("IBus engine process changed while using the old snapshot", file=sys.stderr)
+        return 1
+    print(
+        f"ibus ja verify (session upgrade, engine owner {engine_owner}): "
+        "preedit, candidates and commit survived package upgrade with the old pack removed"
+    )
     return 0
 
 
@@ -305,8 +461,10 @@ def main():
     )
     ic.connect("hide-lookup-table", lambda _ic: lookup.append([]))
 
-    if "--ja-missing" in sys.argv:
+    if "--ja-package-retry" in sys.argv or "--ja-missing" in sys.argv:
         return run_ja_missing(bus, ic, props, committed, preedit, lookup, aux)
+    if "--ja-session-upgrade" in sys.argv:
+        return run_ja_session_upgrade(bus, ic, props, committed, preedit, lookup, aux)
 
     # Cold-start activation: set_global_engine must succeed immediately without D-Bus timeout.
     t_activate = time.monotonic()

@@ -153,6 +153,14 @@ jobs:
             ubuntu:24.04 \
             bash /src/packaging/tests/run-installed-deb-e2e.sh
 
+      - name: Run installed-package Japanese data retry E2E in Ubuntu 24.04
+        run: |
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v "$PWD/dist:/pkg:ro" \
+            ubuntu:24.04 \
+            bash /src/packaging/tests/run-installed-deb-ja-package-retry-e2e.sh
+
   build-rpm:
     name: Build & Test .rpm (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}

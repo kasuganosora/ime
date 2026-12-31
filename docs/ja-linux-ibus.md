@@ -13,7 +13,7 @@
   `org.imecore.IBus` 组件内新增 `sora-ja`：`language=ja`、`symbol=日`、
   `longname=Sora 日本語`、`icon_prop_key=InputMode`，`setup` 指向共用的
   `sora-preferences`。IBus XML 由既有 CMake/Makefile 安装，不增加独立文件。
-- 日语数据目录在 setup 时解析一次：
+- 日语数据目录在每次启动或重试加载时动态解析：
   1. `SORA_JA_DATA_DIR`（显式指定；失败不会拼用其他目录）；
   2. 依次检查 `/usr/share/imecore/ja`、`/usr/local/share/imecore/ja`、
      `$XDG_DATA_HOME/imecore/ja`（或 `$HOME/.local/share/imecore/ja`）：优先使用
@@ -126,16 +126,20 @@ make test-ibus   # 中文完整回归 + 日语正常轨迹 + 日语缺数据轨�
 - `--missing`：失败状态与 aux 提示、无 `TradMode`、测试键直通且无
   preedit/lookup、中文在日语失败时仍可完成 `zhongguo → 中国`；在运行时补入
   夹具并重新激活 `sora-ja` 后，同一进程内重试成功并完成 `hon → 本`。
+- 已安装包场景（Ubuntu 24.04 amd64）通过：仅主包启动后由 Apt 补装数据包，
+  `org.imecore.IBus` 的 engine owner 在补装前后不变，同一 engine 进程重新激活
+  并完成 `hon → 本`；升级期间活跃 preedit、候选列表及提交结果保持。详见
+  [ja-linux-packaging.md](ja-linux-packaging.md)。
 
-同步运行 Fcitx5 的 `make test-fcitx5`（中文 + 日语正常 + 日语缺数据）保持通过。
+同步运行 Fcitx5 的 `make test-fcitx5`（中文 + 日语正常 + 日语缺数据/补入夹具重试）
+保持通过。
 
 ## 尚未完成
 
 - 尚无带真实延迟的大包/慢盘测试来覆盖“加载中”提示与 ASCII latch 的时序；当前
   自动测试覆盖失败提示、失败重试和未就绪按键直通。加载线程关闭/晚到回调的
   压力测试也待补。
-- 可选数据包 `sora-ime-ja`、NOTICE/许可证声明以及 Debian/RPM 打包脚本已接入，
-  安装脚本也会同时注册 `sora` 与 `sora-ja`，见
-  [ja-linux-packaging.md](ja-linux-packaging.md)；通过已安装包进行的真实桌面
-  会话回归、升级/回滚与版本目录原子切换仍未完成，真实公开大包在 IBus 下的内存/
-  就绪延迟未测。
+- 已安装包真实桌面轨迹、缺数据补装重试、升级/回滚与活跃会话快照已在
+  Debian/Ubuntu amd64 验证；RPM 包与 arm64 的已安装包桌面 E2E 尚未自动化
+  （RPM 已覆盖文件、依赖、生命周期与升级回滚），真实公开大包在 IBus 下的内存/
+  就绪延迟仍未测，见 [ja-linux-packaging.md](ja-linux-packaging.md)。

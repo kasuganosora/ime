@@ -4,6 +4,8 @@
 import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import time
 
@@ -85,8 +87,27 @@ def fail(msg):
     return 1
 
 
+def session_name_owner(bus, name):
+    try:
+        return bus.call_sync(
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "GetNameOwner",
+            GLib.Variant("(s)", (name,)),
+            GLib.VariantType("(s)"),
+            Gio.DBusCallFlags.NONE,
+            2000,
+            None,
+        ).unpack()[0]
+    except GLib.Error:
+        return None
+
+
 def main():
     bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    package_retry = "--ja-package-retry" in sys.argv
+    session_upgrade = "--ja-session-upgrade" in sys.argv
 
     kim_props = {}
     kim_tables = []
@@ -308,6 +329,21 @@ def main():
         for ch in keys:
             press(ord(ch), 0)
 
+    def type_keys_when_ready(keys, timeout=90.0):
+        if not keys:
+            return True
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            # A letter sent while the Japanese pack is still loading enters
+            # passthrough mode. Send a non-word key first so the probe cannot
+            # keep that state active after an asynchronous load completes.
+            raw_key(KEY_Escape)
+            if raw_key(ord(keys[0])):
+                type_keys(keys[1:])
+                return True
+            pump(0.1)
+        return False
+
     def kim_select(idx):
         bus.emit_signal(None, "/org/kde/impanel", "org.kde.impanel", "SelectCandidate", GLib.Variant("(i)", (idx,)))
         pump(0.05)
@@ -351,7 +387,14 @@ def main():
     ):
         return fail(f"sora-ja status missing 日: {kim_props!r}")
     pump(0.3)
-    if "--missing" in sys.argv:
+    if "--missing" in sys.argv or package_retry:
+        if package_retry and os.environ.get("SORA_JA_DATA_DIR", ""):
+            return fail("package retry mode requires SORA_JA_DATA_DIR to be unset")
+        if package_retry and (
+            Path("/usr/share/imecore/ja/current").exists()
+            or Path("/usr/share/imecore/ja/manifest.json").exists()
+        ):
+            return fail("package retry mode requires the Japanese data package to be absent")
         if not wait_until(
             lambda: any("読み込めません" in item for item in kim_aux), 3.0
         ):
@@ -360,7 +403,177 @@ def main():
             return fail("missing Japanese data still consumed a letter key")
         if any(preedit):
             return fail(f"missing Japanese data unexpectedly produced preedit: {preedit!r}")
-        print("fcitx5 ja verify (missing data): failure hint and pass-through ok")
+        if not package_retry:
+            override = os.environ.get("SORA_JA_DATA_DIR", "")
+            if not override:
+                return fail("fixture retry mode requires SORA_JA_DATA_DIR to point at the missing directory")
+            missing_dir = Path(override)
+            if missing_dir.exists():
+                return fail(f"fixture retry mode requires an absent data directory, got {missing_dir}")
+            fixture = (
+                Path(__file__).resolve().parents[2]
+                / "capi"
+                / "tests"
+                / "fixtures"
+                / "ja-synthetic"
+            )
+            if not fixture.is_dir():
+                return fail(f"Japanese fixture is missing at {fixture}")
+
+            set_current_im("sora")
+            if not wait_until(lambda: current_im() == "sora", 1.5):
+                return fail(f"Chinese source did not activate while Japanese data was missing: {current_im()!r}")
+            if not wait_until(
+                lambda: kim_props.get("/Fcitx/sora-input-mode", {}).get("label") == "中",
+                1.5,
+            ):
+                return fail(f"Chinese status missing while Japanese data was absent: {kim_props!r}")
+            committed.clear()
+            if not type_keys_when_ready("nihao "):
+                return fail("Chinese engine did not accept keys while Japanese data was missing")
+            if committed[-1:] != ["你好"]:
+                return fail(f"Chinese input while Japanese data was missing = {committed[-1:]!r}")
+
+            shutil.copytree(fixture, missing_dir)
+            set_current_im("sora-ja")
+            if not wait_until(lambda: current_im() == "sora-ja", 1.5):
+                return fail("sora-ja did not reactivate after the fixture became available")
+            committed.clear()
+            if not type_keys_when_ready("hon"):
+                return fail("sora-ja did not accept keys after the fixture retry")
+            press(KEY_KP_Space)
+            press(KEY_KP_Enter)
+            if committed != ["本"]:
+                return fail(f"sora-ja retry conversion = {committed!r}, want ['本']")
+            print(
+                "fcitx5 ja verify (missing data): failure hint, pass-through, "
+                "Chinese isolation and same-process retry ok"
+            )
+            return 0
+
+        install_command = os.environ.get("SORA_JA_RETRY_INSTALL_CMD", "")
+        if not install_command:
+            return fail("package retry mode requires SORA_JA_RETRY_INSTALL_CMD")
+        engine_owner = session_name_owner(bus, "org.fcitx.Fcitx5")
+        if not engine_owner:
+            return fail("Fcitx5 process has no bus owner before package install")
+
+        # The Chinese entry must remain usable while the Japanese pack is missing.
+        set_current_im("sora")
+        if not wait_until(lambda: current_im() == "sora", 1.5):
+            return fail(f"Chinese source did not activate: {current_im()!r}")
+        if not wait_until(
+            lambda: kim_props.get("/Fcitx/sora-input-mode", {}).get("label") == "中",
+            1.5,
+        ):
+            return fail(f"Chinese status missing after Japanese failure: {kim_props!r}")
+        committed.clear()
+        if not type_keys_when_ready("nihao "):
+            return fail("Chinese engine did not accept keys before the Japanese package install")
+        if committed[-1:] != ["你好"]:
+            return fail(f"Chinese input after Japanese failure = {committed[-1:]!r}")
+
+        subprocess.run(install_command, shell=True, check=True)
+        missing_manifest = Path("/usr/share/imecore/ja/current/manifest.json")
+        if not missing_manifest.is_file():
+            return fail(f"package install did not create {missing_manifest}")
+        if session_name_owner(bus, "org.fcitx.Fcitx5") != engine_owner:
+            return fail("Fcitx5 process changed during Japanese data package install")
+
+        # Reactivation retries the failed load in the existing daemon process.
+        set_current_im("sora-ja")
+        if not wait_until(lambda: current_im() == "sora-ja", 1.5):
+            return fail("sora-ja did not reactivate after the Japanese pack was installed")
+        if not wait_until(
+            lambda: kim_props.get("/Fcitx/sora-input-mode", {}).get("label") == "日",
+            3.0,
+        ):
+            return fail(f"sora-ja did not recover after package install: {kim_props!r}")
+        committed.clear()
+        if not type_keys_when_ready("hon"):
+            return fail(
+                "sora-ja did not accept keys after the Japanese package install: "
+                f"current_im={current_im()!r} props={kim_props!r} aux={kim_aux[-3:]!r}"
+            )
+        press(KEY_KP_Space)
+        press(KEY_KP_Enter)
+        if committed != ["本"]:
+            return fail(f"sora-ja retry conversion = {committed!r}, want ['本']")
+        if session_name_owner(bus, "org.fcitx.Fcitx5") != engine_owner:
+            return fail("Fcitx5 process changed while retrying Japanese input")
+        print(
+            f"fcitx5 ja verify (installed package retry, process owner {engine_owner}): "
+            "failure hint, pass-through, Chinese isolation, package install and retry ok"
+        )
+        return 0
+
+    if session_upgrade:
+        if os.environ.get("SORA_JA_DATA_DIR", ""):
+            return fail("session upgrade mode requires SORA_JA_DATA_DIR to be unset")
+        current = Path("/usr/share/imecore/ja/current")
+        if not (current / "manifest.json").is_file():
+            return fail(f"session upgrade mode requires an installed pack at {current}")
+        upgrade_command = os.environ.get("SORA_JA_UPGRADE_CMD", "")
+        if not upgrade_command:
+            return fail("session upgrade mode requires SORA_JA_UPGRADE_CMD")
+        old_data = current.resolve()
+        engine_owner = session_name_owner(bus, "org.fcitx.Fcitx5")
+        if not engine_owner:
+            return fail("Fcitx5 process has no bus owner before the package upgrade")
+
+        raw_key(KEY_Escape)
+        committed.clear()
+        preedit.clear()
+        kim_tables.clear()
+        if not type_keys_when_ready("hon "):
+            return fail("sora-ja did not accept keys before the package upgrade")
+        if not wait_until(
+            lambda: bool(kim_tables)
+            and len(kim_tables[-1]["texts"]) > 1
+            and any("本" in text for text in kim_tables[-1]["texts"]),
+            1.5,
+        ):
+            return fail(
+                f"session upgrade test produced no multi-candidate snapshot: {kim_tables[-1:]!r}"
+            )
+        candidates_before = list(kim_tables[-1]["texts"])
+        preedit_before = preedit[-1] if preedit else ""
+        if not preedit_before:
+            return fail("session upgrade test has no visible preedit before the package upgrade")
+
+        subprocess.run(upgrade_command, shell=True, check=True)
+        if not current.is_symlink():
+            return fail(f"{current} is not a versioned package symlink after the upgrade")
+        new_data = current.resolve()
+        if new_data == old_data:
+            return fail("Japanese data version did not change during the package upgrade")
+        if old_data.exists():
+            return fail(f"old Japanese data directory survived the upgrade: {old_data}")
+        if session_name_owner(bus, "org.fcitx.Fcitx5") != engine_owner:
+            return fail("Fcitx5 process changed during the Japanese package upgrade")
+
+        pump(0.2)
+        if not kim_tables or kim_tables[-1]["texts"] != candidates_before:
+            return fail(
+                f"candidate snapshot changed across package upgrade: before={candidates_before!r} "
+                f"after={kim_tables[-1:]!r}"
+            )
+        if not preedit or preedit[-1] != preedit_before:
+            return fail(
+                f"preedit changed across package upgrade: before={preedit_before!r} "
+                f"after={preedit[-1:]!r}"
+            )
+
+        committed.clear()
+        press(KEY_Return)
+        if not wait_until(lambda: committed == ["本"], 1.5):
+            return fail(f"existing session commit after package upgrade = {committed!r}, want ['本']")
+        if session_name_owner(bus, "org.fcitx.Fcitx5") != engine_owner:
+            return fail("Fcitx5 process changed while using the old snapshot")
+        print(
+            f"fcitx5 ja verify (session upgrade, process owner {engine_owner}): "
+            "preedit, candidates and commit survived package upgrade with the old pack removed"
+        )
         return 0
     if kim_props.get("/Fcitx/sora-punct", {}).get("label") != "、。":
         return fail(f"unexpected Japanese punctuation status: {kim_props.get('/Fcitx/sora-punct')!r}")

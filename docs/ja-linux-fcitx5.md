@@ -12,7 +12,7 @@ Fcitx5 侧已完成的行为、真实 D-Bus 验证与剩余缺口。
   库和设置进程。
 - CMake 安装 `sora-ja.conf` 到 `$(DATADIR)/fcitx5/inputmethod/`；`make uninstall`
   和 RPM 文件清单同步包含它。
-- 日语数据目录在引擎构造时解析一次：
+- 日语数据目录在每次启动或重试加载时动态解析：
   1. 启动环境 `SORA_JA_DATA_DIR`（显式指定；失败不拼用其他目录）；
   2. 依次检查 `/usr/share/imecore/ja`、`/usr/local/share/imecore/ja`、
      `$XDG_DATA_HOME/imecore/ja`（或 `$HOME/.local/share/imecore/ja`）：优先使用
@@ -93,7 +93,7 @@ Fcitx5 侧已完成的行为、真实 D-Bus 验证与剩余缺口。
 
 ```text
 make fcitx5
-make test-fcitx5   # 中文脚本 + 日语正常脚本 + 日语缺数据脚本
+make test-fcitx5   # 中文 + 日语正常 + 日语缺数据/补入夹具重试
 make test-ibus     # IBus 中文回归 + 日语正常/缺数据脚本
 ```
 
@@ -107,15 +107,20 @@ make test-ibus     # IBus 中文回归 + 日语正常/缺数据脚本
 - 同一 IC 内中文与日语会话互不干扰、显式切源提交一次、焦点离开取消、重新聚焦、
   密码字段旁路；
 - 日语偏好热重载（英文、ASCII 标点、全角、每页 2 项、显示读音）及恢复；
-- 缺失日语数据时的失败 aux 提示、键直通、无 preedit；
+- 缺失日语数据时的失败 aux 提示、键直通、无 preedit；补入夹具后同一 Fcitx5
+  进程重新激活并完成 `hon → 本`，失败期间中文仍能完成 `nihao → 你好`；
+- 已安装包场景（Ubuntu 24.04 amd64）通过：仅主包启动后由 Apt 补装数据包、
+  引擎进程 owner 不变并在同一进程恢复；活跃 preedit/候选快照在数据包升级并删除
+  旧版本目录后保持，详见 [ja-linux-packaging.md](ja-linux-packaging.md)；
 - 现有 IBus 中文完整回归；IBus 日语入口的实现与验证见
   [ja-linux-ibus.md](ja-linux-ibus.md)。
 
 ## 尚未完成
 
-- 可选数据包 `sora-ime-ja`、NOTICE/许可证声明以及 Debian/RPM 打包脚本已接入，
-  见 [ja-linux-packaging.md](ja-linux-packaging.md)；通过已安装包进行的真实桌面
-  会话回归、升级/回滚和版本目录原子切换仍未完成；
+- 已安装包真实桌面轨迹、缺数据补装重试、升级/回滚和活跃会话快照已在
+  Debian/Ubuntu amd64 验证；RPM 包与 arm64 的已安装包桌面 E2E 尚未自动化
+  （RPM 已覆盖文件、依赖、生命周期与升级回滚），见
+  [ja-linux-packaging.md](ja-linux-packaging.md)；
 - 慢盘/冷缓存下连续 ASCII latch 的真实文件延迟测试（Fcitx5 与 IBus 均待补）、
   fcitx5-configtool ExternalOption 验证、候选过期回调的 UI 级压力测试仍待补；
 - 真实公开 azooKey 大包在 Fcitx5 中的内存/就绪延迟与跨进程资源验收尚未进行。

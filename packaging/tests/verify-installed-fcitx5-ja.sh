@@ -1,19 +1,43 @@
 #!/usr/bin/env bash
 # Installed-package Fcitx5 Japanese E2E test. The engine, addon declarations,
 # Chinese dictionaries and Japanese data must all come from the installed
-# system paths; no build-tree or SORA_JA_DATA_DIR override is used.
+# system paths; no build-tree or SORA_JA_DATA_DIR override is used. With
+# --ja-package-retry the Japanese data package must be absent initially and is
+# installed by SORA_JA_RETRY_INSTALL_CMD while the Fcitx5 process stays alive.
+# With --ja-session-upgrade an active Japanese session must survive
+# SORA_JA_UPGRADE_CMD replacing the data package.
 set -euo pipefail
 
 ROOT="${SORA_SOURCE_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}"
 cd "$ROOT"
 
+mode="${1:-}"
 test -f /usr/share/fcitx5/addon/imecore.conf
 test -f /usr/share/fcitx5/inputmethod/sora.conf
 test -f /usr/share/fcitx5/inputmethod/sora-ja.conf
 test -f /usr/share/imecore/imecore_dict.bin
-test -L /usr/share/imecore/ja/current
-test -f /usr/share/imecore/ja/current/manifest.json
-(cd /usr/share/imecore/ja/current && sha256sum -c SHA256SUMS >/dev/null)
+if [[ "$mode" == "--ja-package-retry" ]]; then
+  test ! -e /usr/share/imecore/ja
+  if [[ -z "${SORA_JA_RETRY_INSTALL_CMD:-}" ]]; then
+    echo "verify-installed-fcitx5-ja: --ja-package-retry requires SORA_JA_RETRY_INSTALL_CMD" >&2
+    exit 2
+  fi
+elif [[ "$mode" == "--ja-session-upgrade" ]]; then
+  test -L /usr/share/imecore/ja/current
+  test -f /usr/share/imecore/ja/current/manifest.json
+  (cd /usr/share/imecore/ja/current && sha256sum -c SHA256SUMS >/dev/null)
+  if [[ -z "${SORA_JA_UPGRADE_CMD:-}" ]]; then
+    echo "verify-installed-fcitx5-ja: --ja-session-upgrade requires SORA_JA_UPGRADE_CMD" >&2
+    exit 2
+  fi
+elif [[ -n "$mode" ]]; then
+  echo "unknown verify-installed-fcitx5-ja mode: $mode" >&2
+  exit 2
+else
+  test -L /usr/share/imecore/ja/current
+  test -f /usr/share/imecore/ja/current/manifest.json
+  (cd /usr/share/imecore/ja/current && sha256sum -c SHA256SUMS >/dev/null)
+fi
 
 runtime=$(mktemp -d)
 trap 'rm -rf -- "$runtime"' EXIT
@@ -86,9 +110,10 @@ if ! "$python" -c 'import gi; gi.require_version("Gio", "2.0")' 2>/dev/null; the
   python=/usr/bin/python3
 fi
 
-dbus-run-session -- bash -eu -s -- "$python" "$runtime" <<'SESSION'
+dbus-run-session -- bash -eu -s -- "$python" "$runtime" "$mode" <<'SESSION'
 python_bin="$1"
 runtime_dir="$2"
+mode="$3"
 fcitx5 --disable all --enable keyboard,dbus,dbusfrontend,kimpanel,imecore -u kimpanel -D --keep >"$runtime_dir/fcitx5.log" 2>&1 &
 daemon=$!
 cleanup() {
@@ -99,9 +124,19 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if ! "$python_bin" wrappers/linux/verify_fcitx5_ja.py; then
+verify_args=()
+if [[ -n "$mode" ]]; then
+  verify_args+=("$mode")
+fi
+if ! "$python_bin" wrappers/linux/verify_fcitx5_ja.py "${verify_args[@]}"; then
   echo "=== fcitx5.log ===" >&2
   cat "$runtime_dir/fcitx5.log" >&2 || true
   exit 1
 fi
 SESSION
+
+if [[ "$mode" == "--ja-package-retry" ]]; then
+  test -L /usr/share/imecore/ja/current
+  test -f /usr/share/imecore/ja/current/manifest.json
+  (cd /usr/share/imecore/ja/current && sha256sum -c SHA256SUMS >/dev/null)
+fi

@@ -173,6 +173,13 @@ sudo make uninstall-ja   # 只移除日语数据
   使用系统安装的 engine/component 与默认数据目录运行 IBus 中文+日语完整回归。
   两个脚本都显式清除构建树相关环境变量、不设置 `SORA_JA_DATA_DIR`，避免把构建树
   或夹具误当成安装包内容。
+- 同一作业另起一个干净 Ubuntu 24.04 容器，只安装主包与桌面运行时，运行
+  [`packaging/tests/run-installed-deb-ja-package-retry-e2e.sh`](../packaging/tests/run-installed-deb-ja-package-retry-e2e.sh)：
+  测试进程在 Fcitx5/IBus 引擎存活时通过 `SORA_JA_RETRY_INSTALL_CMD` 执行 Apt
+  补装数据包，要求引擎 D-Bus owner 不变并在同一进程中恢复转换；随后卸载数据包、
+  清理 `imecore/ja`，再验证另一个桌面入口。该步骤使用工作流本次构建的当前版本
+  包。需要旧、新两套包的生命周期、升级回滚和活跃会话快照测试不在单版本
+  `packages.yml` 作业内，脚本见下方验证章节。
 - [`.github/workflows/libimecore-sdk.yml`](../.github/workflows/libimecore-sdk.yml)
   显式断言默认 SDK 不包含 `ja`/`system.jadict`/`conn.bin` 等日语数据。
 - 仓库 [`.gitattributes`](../.gitattributes) 对 shell、Python、desktop、配置模板
@@ -188,7 +195,9 @@ sudo make uninstall-ja   # 只移除日语数据
   两次独立编译字节一致，冻结集 holdout 门 `gate.passed=true`，并生成
   `sora-ja-quality-report-v1` JSON 报告（133,304 字节）。
 - Fcitx5/IBus 构建树夹具回归（`make test-fcitx5` 中文/日语正常/缺数据，
-  `make test-ibus` 中文/日语正常/缺数据）在改为优先解析 `ja/current` 后全部通过。
+  `make test-ibus` 中文/日语正常/缺数据）在改为优先解析 `ja/current` 后全部通过；
+  Fcitx5 的 `--missing` 还会在失败后补入夹具，验证同一 Fcitx5 进程的重新激活与
+  转换恢复。
 - Debian 版本化包在全新 `ubuntu:24.04` 容器中验证：
   - 仅装主包无 `imecore/ja`；补装数据包后 `ja/current -> versions/1.5.0-1`，
     版本目录、许可证与 `SHA256SUMS` 校验通过，postinst 完成原子切换；
@@ -196,6 +205,21 @@ sudo make uninstall-ja   # 只移除日语数据
     `/usr/share/imecore`；`NOTICE` 在容器 `dpkg` 文档策略下通过包内容清单验证，
     copyright 正常安装；
   - 已安装包 Fcitx5 日语轨迹与 IBus 中文+日语完整轨迹通过（IBus 冷激活 15–19 ms）。
+- 已安装包缺数据补装重试在全新 Ubuntu 24.04 容器中通过（仅主包启动）：
+  Fcitx5 与 IBus 分别验证缺数据提示、按键直通和中文隔离；测试进程内部通过 Apt
+  安装 `sora-ime-ja`，补装前后 `org.fcitx.Fcitx5` / `org.imecore.IBus` 的 owner
+  不变，重新激活后在同一引擎进程中转换为「本」并提交。卸载数据包后
+  `imecore/ja` 清理、主包仍可用，再补装并在 IBus 中重复恢复。测试脚本为
+  [`packaging/tests/run-installed-deb-ja-package-retry-e2e.sh`](../packaging/tests/run-installed-deb-ja-package-retry-e2e.sh)，
+  补装命令由 `SORA_JA_RETRY_INSTALL_CMD` 注入。
+- 活跃会话升级快照在全新 Ubuntu 24.04 容器中通过：保持 Fcitx5/IBus 的日语
+  preedit 与多候选窗口打开，测试进程内部通过 Apt 将主包和数据包从 1.5.0 升到
+  1.5.1。升级后旧 `versions/1.5.0-1` 已被包管理器删除、`ja/current` 指向
+  `versions/1.5.1-1`、引擎 owner 不变，原 preedit 和候选列表逐项保持，回车仍提交
+  原有选择的「本」。Fcitx5 验证后降级回 1.5.0，再对 IBus 重复同一路径；测试脚本
+  为
+  [`packaging/tests/run-installed-deb-ja-session-upgrade-e2e.sh`](../packaging/tests/run-installed-deb-ja-session-upgrade-e2e.sh)，
+  升级命令由 `SORA_JA_UPGRADE_CMD` 注入。
 - Debian `1.5.0 → 1.5.1 → 1.5.0` 升级/回滚：拒绝把 1.5.1 数据包装到 1.5.0 主包
   （`Depends: sora-ime (= 1.5.1-1)` 不满足）；双包升级成功，使用
   `--allow-downgrades` 回滚成功；`ja/current` 依次指向 `versions/1.5.1-1` /
@@ -225,13 +249,8 @@ sudo make uninstall-ja   # 只移除日语数据
 
 ## 尚未完成
 
-- 已安装包桌面 E2E 目前只自动化了 Debian/Ubuntu amd64（全新 Ubuntu 24.04 容器，
-  Fcitx5 日语 + IBus 中文/日语）；RPM 包的桌面 E2E 与 arm64 的桌面 E2E 尚未
-  自动化，RPM 目前验证文件、依赖与安装/卸载生命周期。
-- 版本目录的创建/校验/原子切换以及 Debian、RPM（Fedora）的升级/回滚/错误版本
-  拒绝已验证；但已有桌面引擎进程在数据包升级期间继续使用旧内存快照的行为尚未
-  单独自动化验证。源码夹具 missing 测试覆盖 wrapper 的重试状态机；安装包触发的
-  “主包先装、数据包后补”同进程桌面重试仍待补测试（默认解析保留
-  `/usr/share/imecore/ja/current` 回退路径）。
+- 已安装包桌面 E2E（含完整轨迹、缺数据补装重试与活跃会话升级快照）目前只自动化
+  了 Debian/Ubuntu amd64（全新 Ubuntu 24.04 容器）；RPM 包的桌面 E2E 与 arm64
+  的桌面 E2E 尚未自动化，RPM 目前验证文件、依赖、安装/卸载生命周期与升级回滚。
 - 上游 azooKey 数据组成/实际引入子表的权利复核、Sora 根许可文本确认与发布签署。
 - 真实公开大包在各桌面入口的内存、就绪延迟与长时间运行资源报告。

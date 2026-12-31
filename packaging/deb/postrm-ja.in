@@ -1,0 +1,18 @@
+#!/bin/sh
+set -e
+
+ja_root="/usr/share/imecore/ja"
+ja_version="@JA_VERSION@"
+case "$1" in
+    remove|purge)
+        if [ -L "$ja_root/current" ] &&
+           [ "$(readlink "$ja_root/current")" = "versions/$ja_version" ]; then
+            rm -f "$ja_root/current"
+        fi
+        rmdir "$ja_root/versions/$ja_version" 2>/dev/null || true
+        rmdir "$ja_root/versions" 2>/dev/null || true
+        rmdir "$ja_root" 2>/dev/null || true
+        ;;
+esac
+
+exit 0

@@ -30,7 +30,12 @@
 [`packaging/ja/NOTICE`](../packaging/ja/NOTICE) 记录来源、提交、归档哈希和修改说明；
 Debian 包另带 [`packaging/ja/copyright`](../packaging/ja/copyright)。实际安装位置为：
 
-- `/usr/share/imecore/ja/{manifest.json,system.jadict,conn.bin,LICENSE.azookey.txt}`
+- 数据包安装到版本目录
+  `/usr/share/imecore/ja/versions/<package-version>/`，内含
+  `manifest.json`、`system.jadict`、`conn.bin`、`LICENSE.azookey.txt` 与
+  构建时生成的 `SHA256SUMS`；
+- 活动符号链接 `/usr/share/imecore/ja/current` 由包的安装脚本在完整性校验后
+  原子切换到 `versions/<package-version>`；
 - `/usr/share/doc/sora-ime-ja/{NOTICE,copyright}`（Debian；RPM 为 `NOTICE` 与
   `%license` 标记的上游许可证）
 
@@ -66,7 +71,8 @@ Debian 包另带 [`packaging/ja/copyright`](../packaging/ja/copyright)。实际�
 engine）。主包**不包含** `/usr/share/imecore/ja`。没有数据包时日语入口仍然
 可见；包装器在有效焦点显示缺包提示并让按键直通，中文输入保持可用。
 
-可选包 `sora-ime-ja` 只拥有 `/usr/share/imecore/ja/` 与许可证/NOTICE 文档。
+可选包 `sora-ime-ja` 只拥有 `/usr/share/imecore/ja/versions/<version>/` 与
+许可证/NOTICE 文档；`ja/current` 是由安装脚本维护的活动链接。
 两个格式都精确依赖同一版本的主包：
 
 | 格式 | 主包 | 数据包 | 依赖 |
@@ -90,6 +96,28 @@ SORA_JA_VERIFY_REBUILD=1 make deb
 SHA-256，拒绝不匹配的包。`SORA_JA_SOURCE_ARCHIVE` 可传给脚本做离线构建。
 `SORA_WITH_JA=0` 时不会要求提供包，也不会生成 `sora-ime-ja`。
 
+## 版本化目录与原子切换
+
+- `build-deb.sh` 与 `build-rpm.sh` 在打包时把公开 pack 安装到
+  `ja/versions/<package-version>/`，并对 `manifest.json`、`system.jadict`、
+  `conn.bin`、`LICENSE.azookey.txt` 生成 `SHA256SUMS`。包版本来自 Debian 的
+  `DEB_VERSION` 或 RPM 的 `%{rpm_version}-%{rpm_release}`，因此数据内容变化必须
+  伴随包版本变化，不会对同一活动目录做原地覆盖。
+- Debian 数据包的 `postinst`（RPM 为 `%post`）在 `configure` 时对
+  `SHA256SUMS` 执行 `sha256sum -c` 全量校验。校验失败时保持旧 `current` 不变并
+  使安装失败；校验通过后创建临时符号链接并以 `mv -Tf` 原子替换
+  `ja/current`。
+- Debian `postrm` 仅在 `remove`/`purge` 且 `current` 指向本包版本时删除链接；
+  RPM `%postun` 仅在 `$1 = 0` 时做相同清理。升级/降级时旧包的清理脚本不碰
+  `current`，由新包的 postinst 完成一次性原子切换；旧版本目录随后由包管理器
+  删除。已有引擎进程在加载时已持有内存中的 Runtime 快照，不会因旧目录被删除
+  而失效；新进程从切换后的 `current` 加载。
+- 包装器默认路径解析按候选目录依次检查 `<dir>/current/manifest.json`，再检查
+  旧平铺的 `<dir>/manifest.json`；找不到数据时保留
+  `/usr/share/imecore/ja/current`。因此主包先安装、数据包后补装时，下一次激活
+  或失败重试即可通过新出现的 `current` 加载，而无需重启引擎进程；旧的平铺目录
+  （例如源码 `make install-ja`）仍可被识别。
+
 源码安装使用独立的显式目标：
 
 ```bash
@@ -97,6 +125,9 @@ SHA-256，拒绝不匹配的包。`SORA_JA_SOURCE_ARCHIVE` 可传给脚本做离
 sudo make install-ja     # 安装到 $(DATADIR)/imecore/ja
 sudo make uninstall-ja   # 只移除日语数据
 ```
+
+源码 `install-ja` 仍写入平铺的 `$(DATADIR)/imecore/ja/`；包装器只在没有
+`current/` 时使用它。需要版本化布局与原子切换时使用包管理器安装数据包。
 
 主包的 `make uninstall` 只移除主包拥有的文件并尝试 `rmdir` 空目录；存在
 `$(DATADIR)/imecore/ja` 时不会递归删除它。Debian/RPM 卸载主包时由包管理器按
@@ -130,7 +161,8 @@ sudo make uninstall-ja   # 只移除日语数据
   `build-deb`/`build-rpm` 以 `SORA_JA_VERIFY_REBUILD=1` 构建两种包；新增
   `ja-quality` 作业检查 NOTICE/copyright、两次重建与冻结集质量门并归档 JSON
   报告和 NOTICE。安装冒烟测试覆盖：仅主包无 `imecore/ja`、补装数据包、单独卸载
-  数据包、再卸载主包。架构无关的数据包只上传一次，发布校验和包含主包与数据包。
+  数据包、再卸载主包，并校验 `ja/current`、版本目录与 `SHA256SUMS`。架构无关的
+  数据包只上传一次，发布校验和包含主包与数据包。
 - 同一工作流新增 `desktop-e2e-deb` 作业：在全新 Ubuntu 24.04 容器中安装运行时
   依赖与已构建的 amd64 主包/数据包，执行
   [`packaging/tests/run-installed-deb-e2e.sh`](../packaging/tests/run-installed-deb-e2e.sh)。
@@ -155,31 +187,38 @@ sudo make uninstall-ja   # 只移除日语数据
 - `build-ja-pack.sh --verify-rebuild --quality-gate --quality-report ...` 已完成：
   两次独立编译字节一致，冻结集 holdout 门 `gate.passed=true`，并生成
   `sora-ja-quality-report-v1` JSON 报告（133,304 字节）。
-- Debian 主包与数据包构建成功（最终树以 `SORA_JA_VERIFY_REBUILD=1` 重建后再次
-  验证）；在全新 Ubuntu 24.04 容器中验证仅装主包无日语数据、补装数据包后
-  文件/许可证存在且依赖为精确版本、单独卸载数据包保留主包与中文数据、再卸载
-  主包清理全部。Ubuntu 容器的基础 dpkg 配置会排除文档文件；NOTICE 通过包内容
-  清单检查，copyright 文件正常安装。
-- `SORA_WITH_JA=0` 只生成 `sora-ime` 主包；提供非固定公开快照的
-  `SORA_JA_PACK_DIR` 时打包脚本拒绝继续。
-- 源码安装布局：`make test-install` 通过；暂存安装/卸载验证主包卸载保留
-  `imecore/ja`，`make install-ja`/`make uninstall-ja` 验证通过。
-- 在 Fedora 41 容器中构建出主包与 `sora-ime-ja` noarch RPM；在全新 Fedora 41
-  与 openSUSE Tumbleweed 容器中验证仅装主包无日语数据、补装数据包、单独卸载
-  数据包保留主包、再卸载主包清理 `/usr/share/imecore` 与包数据库中的目录所有权。
-  测试发现未声明 `%dir` 时卸载会留下空的 `imecore/ja` 目录，数据 spec 已补
-  `%dir` 并重建验证。Fedora 容器默认启用 `nodocs`，因此 NOTICE 通过
-  `rpm -ql sora-ime-ja`（包文件清单）验证；普通桌面安装会将其安装到
-  `/usr/share/doc/sora-ime-ja/NOTICE`。
-- 在全新 `ubuntu:24.04` 基础容器中安装测试运行时和真实 `.deb` 主包/数据包后，
-  已安装包 Fcitx5 日语轨迹与 IBus 中文+日语完整轨迹均通过；IBus 冷激活 15 ms，
-  转换、切源与偏好均来自安装后的引擎和 `/usr/share/imecore/ja` 真实数据。
-- 在全新 Ubuntu 24.04 容器中完成 Debian 1.5.0 → 1.5.1 → 1.5.0 升级/回滚：
-  拒绝把 1.5.1 数据包装到 1.5.0 主包（`Depends: sora-ime (= 1.5.1-1)` 不满足），
-  双包升级成功，使用 `--allow-downgrades` 回滚成功；三个稳定状态均运行已安装包
+- Fcitx5/IBus 构建树夹具回归（`make test-fcitx5` 中文/日语正常/缺数据，
+  `make test-ibus` 中文/日语正常/缺数据）在改为优先解析 `ja/current` 后全部通过。
+- Debian 版本化包在全新 `ubuntu:24.04` 容器中验证：
+  - 仅装主包无 `imecore/ja`；补装数据包后 `ja/current -> versions/1.5.0-1`，
+    版本目录、许可证与 `SHA256SUMS` 校验通过，postinst 完成原子切换；
+  - 单独卸载数据包清理 `imecore/ja` 并保留主包与中文数据；再卸载主包清理
+    `/usr/share/imecore`；`NOTICE` 在容器 `dpkg` 文档策略下通过包内容清单验证，
+    copyright 正常安装；
+  - 已安装包 Fcitx5 日语轨迹与 IBus 中文+日语完整轨迹通过（IBus 冷激活 15–19 ms）。
+- Debian `1.5.0 → 1.5.1 → 1.5.0` 升级/回滚：拒绝把 1.5.1 数据包装到 1.5.0 主包
+  （`Depends: sora-ime (= 1.5.1-1)` 不满足）；双包升级成功，使用
+  `--allow-downgrades` 回滚成功；`ja/current` 依次指向 `versions/1.5.1-1` /
+  `versions/1.5.0-1`，旧版本目录被包管理器删除；三个稳定状态均运行已安装包
   Fcitx5 日语与 IBus 中文+日语 E2E 并通过。测试脚本为
   [`packaging/tests/run-deb-upgrade-e2e.sh`](../packaging/tests/run-deb-upgrade-e2e.sh)，
   其中 1.5.1 包仅用于生命周期验证、未提交到源码仓库。
+- `SORA_WITH_JA=0` 只生成 `sora-ime` 主包；提供非固定公开快照的
+  `SORA_JA_PACK_DIR` 时打包脚本拒绝继续。
+- 源码安装布局：`make test-install` 通过；暂存安装/卸载验证主包卸载保留
+  `imecore/ja`，`make install-ja`/`make uninstall-ja` 验证通过（源码路径保持平铺，
+  包装器继续兼容）。
+- 版本化 RPM 1.5.0 主包与 `sora-ime-ja` noarch 包在 Fedora 41 容器中构建成功；
+  全新 Fedora 41 与 openSUSE Tumbleweed 容器安装生命周期验证 `ja/current` 指向
+  `versions/1.5.0-1`、`sha256sum -c SHA256SUMS` 通过、单独卸载数据包清空
+  `imecore/ja`、再卸载主包清理 `/usr/share/imecore` 与库文件；两者均通过。Fedora
+  容器 `nodocs` 下 NOTICE 通过 `rpm -ql sora-ime-ja` 验证，普通桌面安装会将其
+  安装到 `/usr/share/doc/sora-ime-ja/NOTICE`。
+- RPM `1.5.0 → 1.5.1 → 1.5.0` 升级/回滚在全新 Fedora 41 容器中通过：拒绝
+  1.5.1 数据包配 1.5.0 主包，`dnf` 升级与降级均成功，`ja/current` 与版本目录
+  同步切换，旧版本目录被清理，`SHA256SUMS` 校验通过。测试脚本为
+  [`packaging/tests/run-rpm-upgrade-e2e.sh`](../packaging/tests/run-rpm-upgrade-e2e.sh)；
+  1.5.1 包仅用于验证、未提交。
 
 上述验证均在本会话的本地等价环境执行；GitHub Actions 工作流已完成 YAML 与
 命令语法校验，但未在远端触发。
@@ -189,9 +228,10 @@ sudo make uninstall-ja   # 只移除日语数据
 - 已安装包桌面 E2E 目前只自动化了 Debian/Ubuntu amd64（全新 Ubuntu 24.04 容器，
   Fcitx5 日语 + IBus 中文/日语）；RPM 包的桌面 E2E 与 arm64 的桌面 E2E 尚未
   自动化，RPM 目前验证文件、依赖与安装/卸载生命周期。
-- Debian 的升级/回滚/错误版本拒绝已验证，但已有桌面会话在数据包升级期间继续使用
-  旧快照的行为尚未自动化；当前数据文件由包管理器原地替换，运行时会在下次加载时
-  校验全部哈希，尚未实现版本目录的原子切换。RPM 包升级/回滚与错误版本拒绝尚未
-  验证。
+- 版本目录的创建/校验/原子切换以及 Debian、RPM（Fedora）的升级/回滚/错误版本
+  拒绝已验证；但已有桌面引擎进程在数据包升级期间继续使用旧内存快照的行为尚未
+  单独自动化验证。源码夹具 missing 测试覆盖 wrapper 的重试状态机；安装包触发的
+  “主包先装、数据包后补”同进程桌面重试仍待补测试（默认解析保留
+  `/usr/share/imecore/ja/current` 回退路径）。
 - 上游 azooKey 数据组成/实际引入子表的权利复核、Sora 根许可文本确认与发布签署。
 - 真实公开大包在各桌面入口的内存、就绪延迟与长时间运行资源报告。

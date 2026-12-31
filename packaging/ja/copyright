@@ -6,11 +6,11 @@ Comment: The Japanese dictionary under usr/share/imecore/ja is compiled from
  this pinned public snapshot by Sora's cmd/ja-dict-compile. See NOTICE for
  modification details.
 
-Files: usr/share/imecore/ja/*
+Files: usr/share/imecore/ja/versions/*/*
 Copyright: 2024 Miwa / ensan
 License: Apache-2.0
  The complete Apache License 2.0 text is installed at
- /usr/share/imecore/ja/LICENSE.azookey.txt and is also available at
+ /usr/share/imecore/ja/current/LICENSE.azookey.txt and is also available at
  /usr/share/common-licenses/Apache-2.0 on Debian systems.
 
 Files: usr/share/doc/sora-ime-ja/NOTICE

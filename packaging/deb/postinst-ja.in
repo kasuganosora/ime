@@ -1,0 +1,29 @@
+#!/bin/sh
+set -e
+
+case "$1" in
+    configure|abort-upgrade|abort-deconfigure|abort-remove)
+        ja_root="/usr/share/imecore/ja"
+        ja_version="@JA_VERSION@"
+        ja_dir="$ja_root/versions/$ja_version"
+        if [ ! -f "$ja_dir/manifest.json" ]; then
+            echo "sora-ime-ja: missing $ja_dir/manifest.json" >&2
+            exit 1
+        fi
+        if ! (cd "$ja_dir" && sha256sum -c SHA256SUMS >/dev/null); then
+            echo "sora-ime-ja: pack checksum verification failed in $ja_dir" >&2
+            exit 1
+        fi
+        ja_tmp="$ja_root/.current.$$"
+        rm -f "$ja_tmp"
+        if ! ln -s "versions/$ja_version" "$ja_tmp"; then
+            exit 1
+        fi
+        if ! mv -Tf "$ja_tmp" "$ja_root/current"; then
+            rm -f "$ja_tmp"
+            exit 1
+        fi
+        ;;
+esac
+
+exit 0

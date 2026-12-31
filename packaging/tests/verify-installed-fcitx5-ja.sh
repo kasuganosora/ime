@@ -11,7 +11,9 @@ test -f /usr/share/fcitx5/addon/imecore.conf
 test -f /usr/share/fcitx5/inputmethod/sora.conf
 test -f /usr/share/fcitx5/inputmethod/sora-ja.conf
 test -f /usr/share/imecore/imecore_dict.bin
-test -f /usr/share/imecore/ja/manifest.json
+test -L /usr/share/imecore/ja/current
+test -f /usr/share/imecore/ja/current/manifest.json
+(cd /usr/share/imecore/ja/current && sha256sum -c SHA256SUMS >/dev/null)
 
 runtime=$(mktemp -d)
 trap 'rm -rf -- "$runtime"' EXIT

@@ -10,5 +10,6 @@ Depends: sora-ime (= @DEB_VERSION@)
 Description: Sora Japanese dictionary data
  Japanese input dictionary data for the Sora 日本語 Fcitx5 and IBus input
  sources. It contains the compiled public azooKey snapshot (Apache-2.0) and
- its license notice. Install the sora-ime package for the input engines and
- the preferences application.
+ its license notice. Versions are kept under /usr/share/imecore/ja/versions
+ and activated atomically through /usr/share/imecore/ja/current. Install the
+ sora-ime package for the input engines and the preferences application.

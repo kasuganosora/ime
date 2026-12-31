@@ -175,6 +175,21 @@ static gboolean ja_data_dir_ready(const gchar *dir) {
     return ready;
 }
 
+static gchar *ja_data_dir_pick(const gchar *dir) {
+    if (dir == NULL || dir[0] == '\0') {
+        return NULL;
+    }
+    gchar *active = g_build_filename(dir, "current", NULL);
+    if (ja_data_dir_ready(active)) {
+        return active;
+    }
+    g_free(active);
+    if (ja_data_dir_ready(dir)) {
+        return g_strdup(dir);
+    }
+    return NULL;
+}
+
 static gchar *resolve_ja_data_dir(void) {
     const gchar *override = g_getenv("SORA_JA_DATA_DIR");
     if (override != NULL && override[0] != '\0') {
@@ -184,8 +199,9 @@ static gchar *resolve_ja_data_dir(void) {
                                   "/usr/local/share/imecore/ja",
                                   NULL};
     for (int i = 0; system_dirs[i] != NULL; i++) {
-        if (ja_data_dir_ready(system_dirs[i])) {
-            return g_strdup(system_dirs[i]);
+        gchar *found = ja_data_dir_pick(system_dirs[i]);
+        if (found != NULL) {
+            return found;
         }
     }
     const gchar *xdg = g_getenv("XDG_DATA_HOME");
@@ -198,11 +214,15 @@ static gchar *resolve_ja_data_dir(void) {
             user_dir = g_build_filename(home, ".local", "share", "imecore", "ja", NULL);
         }
     }
-    if (user_dir != NULL && ja_data_dir_ready(user_dir)) {
-        return user_dir;
+    if (user_dir != NULL) {
+        gchar *found = ja_data_dir_pick(user_dir);
+        if (found != NULL) {
+            g_free(user_dir);
+            return found;
+        }
     }
     g_free(user_dir);
-    return g_strdup("/usr/share/imecore/ja");
+    return g_strdup("/usr/share/imecore/ja/current");
 }
 
 static gchar *default_user_dict_path(void) {

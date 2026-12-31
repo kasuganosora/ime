@@ -14,10 +14,13 @@ Fcitx5 侧已完成的行为、真实 D-Bus 验证与剩余缺口。
   和 RPM 文件清单同步包含它。
 - 日语数据目录在引擎构造时解析一次：
   1. 启动环境 `SORA_JA_DATA_DIR`（显式指定；失败不拼用其他目录）；
-  2. 默认查找 `/usr/share/imecore/ja`、`/usr/local/share/imecore/ja`、
-     `$XDG_DATA_HOME/imecore/ja`（或 `$HOME/.local/share/imecore/ja`）中
-     存在 `manifest.json` 的第一个；
-  3. 都没有时保留 `/usr/share/imecore/ja`，加载失败并在有效焦点给出提示。
+  2. 依次检查 `/usr/share/imecore/ja`、`/usr/local/share/imecore/ja`、
+     `$XDG_DATA_HOME/imecore/ja`（或 `$HOME/.local/share/imecore/ja`）：优先使用
+     其中 `current/manifest.json` 存在的 `<dir>/current`，否则使用该目录本身的
+     `manifest.json`（兼容旧的平铺安装）；
+  3. 都没有时保留 `/usr/share/imecore/ja/current`，加载失败并在有效焦点给出提示。
+     数据包安装到版本目录并原子切换 `ja/current` 后，下次激活/重试会使用新包；
+     已加载的会话继续持有旧快照。
 - 测试使用现有的
   [`capi/tests/fixtures/ja-synthetic`](../capi/tests/fixtures/ja-synthetic/)
   小夹具，不依赖真实公开大包或私有数据。

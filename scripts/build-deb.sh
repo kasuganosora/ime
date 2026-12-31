@@ -207,17 +207,26 @@ echo "Built $OUT_DEB"
 
 if [[ -n "$JA_PACK_DIR" ]]; then
   JA_STAGE="$WORK/debian/sora-ime-ja"
+  JA_VERSION_DIR="$JA_STAGE/usr/share/imecore/ja/versions/${DEB_VERSION}"
   mkdir -p "$JA_STAGE/DEBIAN" \
-           "$JA_STAGE/usr/share/imecore/ja" \
+           "$JA_VERSION_DIR" \
            "$JA_STAGE/usr/share/doc/sora-ime-ja"
   install -m 0644 \
     "$JA_PACK_DIR/manifest.json" \
     "$JA_PACK_DIR/system.jadict" \
     "$JA_PACK_DIR/conn.bin" \
     "$JA_PACK_DIR/LICENSE.azookey.txt" \
-    "$JA_STAGE/usr/share/imecore/ja/"
+    "$JA_VERSION_DIR/"
+  (
+    cd "$JA_VERSION_DIR"
+    sha256sum manifest.json system.jadict conn.bin LICENSE.azookey.txt > SHA256SUMS
+  )
+  chmod 0644 "$JA_VERSION_DIR/SHA256SUMS"
   install -m 0644 "$ROOT/packaging/ja/NOTICE" "$JA_STAGE/usr/share/doc/sora-ime-ja/NOTICE"
   install -m 0644 "$ROOT/packaging/ja/copyright" "$JA_STAGE/usr/share/doc/sora-ime-ja/copyright"
+  sed "s|@JA_VERSION@|${DEB_VERSION}|g" "$ROOT/packaging/deb/postinst-ja.in" > "$JA_STAGE/DEBIAN/postinst"
+  sed "s|@JA_VERSION@|${DEB_VERSION}|g" "$ROOT/packaging/deb/postrm-ja.in" > "$JA_STAGE/DEBIAN/postrm"
+  chmod 0755 "$JA_STAGE/DEBIAN/postinst" "$JA_STAGE/DEBIAN/postrm"
 
   JA_INSTALLED_SIZE="$(du -sk --exclude="$JA_STAGE/DEBIAN" "$JA_STAGE" | awk '{print $1}')"
   sed \

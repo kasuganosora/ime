@@ -90,10 +90,14 @@ jobs:
             (! readelf -d "$LIBDIR/fcitx5/libimecore-fcitx5.so" | grep -E "RPATH|RUNPATH")
             (! readelf -d /usr/libexec/ibus-engine-imecore | grep -E "RPATH|RUNPATH")
             apt-get install -y --no-install-recommends /pkg/sora-ime-ja_*_all.deb
-            test -f /usr/share/imecore/ja/manifest.json
-            test -f /usr/share/imecore/ja/system.jadict
-            test -f /usr/share/imecore/ja/conn.bin
-            test -f /usr/share/imecore/ja/LICENSE.azookey.txt
+            test -L /usr/share/imecore/ja/current
+            ja_target="$(readlink /usr/share/imecore/ja/current)"
+            case "$ja_target" in versions/*) ;; *) echo "unexpected ja current target: $ja_target" >&2; exit 1 ;; esac
+            test -f "/usr/share/imecore/ja/$ja_target/manifest.json"
+            test -f "/usr/share/imecore/ja/$ja_target/system.jadict"
+            test -f "/usr/share/imecore/ja/$ja_target/conn.bin"
+            test -f "/usr/share/imecore/ja/$ja_target/LICENSE.azookey.txt"
+            (cd "/usr/share/imecore/ja/$ja_target" && sha256sum -c SHA256SUMS >/dev/null)
             test -f /usr/share/doc/sora-ime-ja/copyright
             dpkg -L sora-ime-ja | grep -q "/usr/share/doc/sora-ime-ja/NOTICE"
             apt-cache depends sora-ime-ja | grep -F "sora-ime (= "
@@ -203,10 +207,14 @@ jobs:
             (! readelf -d /usr/lib64/fcitx5/libimecore-fcitx5.so | grep -E "RPATH|RUNPATH")
             (! readelf -d /usr/libexec/ibus-engine-imecore | grep -E "RPATH|RUNPATH")
             dnf install -y --setopt=install_weak_deps=False /pkg/sora-ime-ja-*.noarch.rpm
-            test -f /usr/share/imecore/ja/manifest.json
-            test -f /usr/share/imecore/ja/system.jadict
-            test -f /usr/share/imecore/ja/conn.bin
-            test -f /usr/share/imecore/ja/LICENSE.azookey.txt
+            test -L /usr/share/imecore/ja/current
+            ja_target="$(readlink /usr/share/imecore/ja/current)"
+            case "$ja_target" in versions/*) ;; *) echo "unexpected ja current target: $ja_target" >&2; exit 1 ;; esac
+            test -f "/usr/share/imecore/ja/$ja_target/manifest.json"
+            test -f "/usr/share/imecore/ja/$ja_target/system.jadict"
+            test -f "/usr/share/imecore/ja/$ja_target/conn.bin"
+            test -f "/usr/share/imecore/ja/$ja_target/LICENSE.azookey.txt"
+            (cd "/usr/share/imecore/ja/$ja_target" && sha256sum -c SHA256SUMS >/dev/null)
             rpm -ql sora-ime-ja | grep -q "/usr/share/doc/sora-ime-ja/NOTICE"
             rpm -q --requires sora-ime-ja | grep -F "sora-ime = "
             dnf remove -y sora-ime-ja
@@ -241,10 +249,14 @@ jobs:
             test -f /usr/share/icons/hicolor/scalable/apps/ibus-sora.svg
             test -f /usr/share/icons/hicolor/scalable/apps/fcitx-sora.svg
             zypper --non-interactive --no-gpg-checks install --no-recommends /pkg/sora-ime-ja-*.noarch.rpm
-            test -f /usr/share/imecore/ja/manifest.json
-            test -f /usr/share/imecore/ja/system.jadict
-            test -f /usr/share/imecore/ja/conn.bin
-            test -f /usr/share/imecore/ja/LICENSE.azookey.txt
+            test -L /usr/share/imecore/ja/current
+            ja_target="$(readlink /usr/share/imecore/ja/current)"
+            case "$ja_target" in versions/*) ;; *) echo "unexpected ja current target: $ja_target" >&2; exit 1 ;; esac
+            test -f "/usr/share/imecore/ja/$ja_target/manifest.json"
+            test -f "/usr/share/imecore/ja/$ja_target/system.jadict"
+            test -f "/usr/share/imecore/ja/$ja_target/conn.bin"
+            test -f "/usr/share/imecore/ja/$ja_target/LICENSE.azookey.txt"
+            (cd "/usr/share/imecore/ja/$ja_target" && sha256sum -c SHA256SUMS >/dev/null)
             rpm -ql sora-ime-ja | grep -q "/usr/share/doc/sora-ime-ja/NOTICE"
             rpm -q --requires sora-ime-ja | grep -F "sora-ime = "
             zypper --non-interactive remove sora-ime-ja

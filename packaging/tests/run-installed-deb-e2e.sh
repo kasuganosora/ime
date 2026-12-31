@@ -17,7 +17,9 @@ test -f /usr/share/ibus/component/sora.xml
 test -x /usr/bin/sora-preferences
 test -f /usr/share/fcitx5/addon/imecore.conf
 test -f /usr/share/fcitx5/inputmethod/sora-ja.conf
-test -f /usr/share/imecore/ja/manifest.json
+test -L /usr/share/imecore/ja/current
+test -f /usr/share/imecore/ja/current/manifest.json
+test -f /usr/share/imecore/ja/current/SHA256SUMS
 
 cd /src
 ./packaging/tests/verify-installed-fcitx5-ja.sh

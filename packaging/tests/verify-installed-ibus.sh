@@ -9,7 +9,9 @@ cd "$ROOT"
 test -x /usr/libexec/ibus-engine-imecore
 test -f /usr/share/ibus/component/sora.xml
 test -f /usr/share/imecore/imecore_dict.bin
-test -f /usr/share/imecore/ja/manifest.json
+test -L /usr/share/imecore/ja/current
+test -f /usr/share/imecore/ja/current/manifest.json
+(cd /usr/share/imecore/ja/current && sha256sum -c SHA256SUMS >/dev/null)
 
 runtime=$(mktemp -d)
 trap 'rm -rf -- "$runtime"' EXIT

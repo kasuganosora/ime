@@ -236,12 +236,16 @@ std::string resolve_ja_data_dir() {
     }
     for (const auto &dir : candidates) {
         std::error_code ec;
-        if (std::filesystem::is_regular_file(
-                std::filesystem::path(dir) / "manifest.json", ec)) {
+        const auto base = std::filesystem::path(dir);
+        if (std::filesystem::is_regular_file(base / "current" / "manifest.json", ec)) {
+            return (base / "current").string();
+        }
+        ec.clear();
+        if (std::filesystem::is_regular_file(base / "manifest.json", ec)) {
             return dir;
         }
     }
-    return "/usr/share/imecore/ja";
+    return "/usr/share/imecore/ja/current";
 }
 
 std::string default_user_dict_path() {

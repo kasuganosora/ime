@@ -12,7 +12,8 @@ Upstream license: Apache License 2.0
 Upstream copyright: Copyright 2024 Miwa / ensan
 
 A copy of the upstream license is installed with the data at
-/usr/share/imecore/ja/LICENSE.azookey.txt.
+/usr/share/imecore/ja/current/LICENSE.azookey.txt (and in the versioned pack
+directory selected by that link).
 
 Modifications by Sora:
   Sora's cmd/ja-dict-compile validated the upstream LOUDS trie, word entries

@@ -106,13 +106,20 @@ if [[ "${SORA_WITH_JA:-1}" != "0" ]]; then
   }
 
   JA_SRC="$WORK/ja-src/sora-ime-ja-${RAW_VERSION}"
-  mkdir -p "$JA_SRC/imecore/ja" "$JA_SRC/docs"
+  JA_VERSION="${RPM_VERSION}-${RPM_RELEASE}"
+  JA_VERSION_DIR="$JA_SRC/imecore/ja/versions/$JA_VERSION"
+  mkdir -p "$JA_VERSION_DIR" "$JA_SRC/docs"
   install -m 0644 \
     "$JA_PACK_DIR/manifest.json" \
     "$JA_PACK_DIR/system.jadict" \
     "$JA_PACK_DIR/conn.bin" \
     "$JA_PACK_DIR/LICENSE.azookey.txt" \
-    "$JA_SRC/imecore/ja/"
+    "$JA_VERSION_DIR/"
+  (
+    cd "$JA_VERSION_DIR"
+    sha256sum manifest.json system.jadict conn.bin LICENSE.azookey.txt > SHA256SUMS
+  )
+  chmod 0644 "$JA_VERSION_DIR/SHA256SUMS"
   install -m 0644 "$ROOT/packaging/ja/NOTICE" "$JA_SRC/docs/NOTICE"
   tar -C "$WORK/ja-src" -czf "$WORK/SOURCES/sora-ime-ja-${RAW_VERSION}.tar.gz" \
     "sora-ime-ja-${RAW_VERSION}"

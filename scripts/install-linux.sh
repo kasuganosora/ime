@@ -345,9 +345,10 @@ Enable IBus (GNOME / Ubuntu / Fedora / XFCE):
 
 Preferences: ${PREFIX}/bin/sora-preferences
 Dictionaries: ${PREFIX}/share/imecore
-Japanese data: ${PREFIX}/share/imecore/ja (manifest.json, system.jadict, conn.bin)
-  Without a Japanese data pack, Sora 日本語 stays registered, shows a loading error at
-  a text field, and passes typed keys through unchanged.
+Japanese data: ${PREFIX}/share/imecore/ja/current (package-managed active link) or
+  ${PREFIX}/share/imecore/ja (source make install-ja layout). Without a Japanese data
+  pack, Sora 日本語 stays registered, shows a loading error at a text field, and
+  passes typed keys through unchanged.
 User dictionary: \$XDG_DATA_HOME/imecore/user.dict or ~/.local/share/imecore/user.dict
 EOF
 }

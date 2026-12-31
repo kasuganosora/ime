@@ -5,7 +5,7 @@
     <exec>@ENGINE_EXEC@ --ibus</exec>
     <version>@IMECORE_VERSION@</version>
     <author>Sora</author>
-    <license>GPL-3.0</license>
+    <license>MITNC-1.0</license>
     <homepage>https://github.com/kasuganosora/ime</homepage>
     <textdomain>imecore</textdomain>
     <engines>
@@ -13,7 +13,7 @@
             <name>sora</name>
             <setup>@PREFERENCES_EXEC@</setup>
             <language>zh_CN</language>
-            <license>GPL-3.0</license>
+            <license>MITNC-1.0</license>
             <author>Sora</author>
             <icon>@ICON_PATH@</icon>
             <layout>default</layout>
@@ -27,7 +27,7 @@
             <name>sora-ja</name>
             <setup>@PREFERENCES_EXEC@</setup>
             <language>ja</language>
-            <license>GPL-3.0</license>
+            <license>MITNC-1.0</license>
             <author>Sora</author>
             <icon>@ICON_PATH@</icon>
             <layout>default</layout>

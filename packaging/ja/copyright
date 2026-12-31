@@ -14,13 +14,13 @@ License: Apache-2.0
  /usr/share/common-licenses/Apache-2.0 on Debian systems.
 
 Files: usr/share/doc/sora-ime-ja/NOTICE
-Copyright: Sora Contributors
-License: GPL-3.0-or-later
- On Debian systems, the complete text of the GNU General Public License
- version 3 can be found in /usr/share/common-licenses/GPL-3.
+Copyright: 2026 KasuganoSora
+License: LicenseRef-MITNC-1.0
+ This file is licensed under the MIT + NO CLAUDE License (MITNC-1.0).
+ See the repository LICENSE file for full terms.
 
 Files: usr/share/doc/sora-ime-ja/copyright
-Copyright: Sora Contributors
-License: GPL-3.0-or-later
- On Debian systems, the complete text of the GNU General Public License
- version 3 can be found in /usr/share/common-licenses/GPL-3.
+Copyright: 2026 KasuganoSora
+License: LicenseRef-MITNC-1.0
+ This file is licensed under the MIT + NO CLAUDE License (MITNC-1.0).
+ See the repository LICENSE file for full terms.

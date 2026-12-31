@@ -407,3 +407,12 @@ sudo zypper remove sora-ime   # openSUSE
 
 卸载会移除输入法程序、图标、桌面入口和系统词典，个人用户词库（`user.dict`、`ja_user.dict`）、自定义词典与首选项文件会保留。
 
+## 许可证
+
+本项目源代码与文档采用 **[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)**（`SPDX-License-Identifier: LicenseRef-MITNC-1.0`，源自 [the-shop/mitnc](https://github.com/the-shop/mitnc)）：除条款中明确排除的 Anthropic, PBC 及其关联方、爬虫与训练/评测管线外，任何个人与组织均可按 MIT 风格免费使用、复制、修改、分发、再许可或商用。
+
+随仓库或安装包分发的第三方词典数据仍遵循其各自上游开源许可证：
+- 中文词典数据（[dicts/README.md](dicts/README.md)）：编译自 `rime-ice`（GPL-3.0）、`rime-frost`（GPL-3.0）、`rime-wanxiang`（CC-BY-4.0）、`rime-radical-pinyin`（GPL-3.0）、`stroke-seq_MB`（GPL-3.0+）、`rime-stroke`（LGPL-3.0）、`ids`（MIT）与 `pinyin-data`（MIT）。
+- 可选日语词典数据包（[packaging/ja/copyright](packaging/ja/copyright)）：编译自 `azooKey/azooKey_dictionary_storage`（Apache-2.0）。
+
+

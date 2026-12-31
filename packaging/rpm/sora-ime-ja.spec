@@ -7,7 +7,7 @@ Name:           sora-ime-ja
 Version:        %{rpm_version}
 Release:        %{rpm_release}
 Summary:        Sora Japanese dictionary data (public azooKey snapshot)
-License:        Apache-2.0 AND GPL-3.0-or-later
+License:        Apache-2.0 AND LicenseRef-MITNC-1.0
 URL:            https://github.com/kasuganosora/ime
 Source0:        %{name}-%{raw_version}.tar.gz
 BuildArch:      noarch

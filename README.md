@@ -1,10 +1,11 @@
 # Sora
 
-Sora 是一套可以直接安装使用的中文拼音输入法。Linux 上支持 Fcitx5 和 IBus，并提供独立的 **Sora 日本語** 日语输入源（日语数据由公开词典快照编译的可选包提供）。仓库已经带好预索引完成的开源词典与语言模型（227 万词条、320 万搭配边与下一词联想表），通过只读零拷贝 `mmap` 直接映射文件页，核心词库加载不到 1 毫秒，进程私有常驻内存（`RssAnon`）低于 10 MB，安装后就能打字，不必再下载词库或重新训练。
+Sora 是一套开箱即用的跨平台中文拼音与日语输入法，Linux 桌面原生支持 **Fcitx5** 与 **IBus**，同时提供可嵌入游戏引擎、PCVR 与桌面应用的 `libimecore` C/C++ 动态库 SDK：
 
-在输入法列表中切换到 **Sora**，输入 `nihao`，按空格上屏「你好」。也可以按 `1`–`9`（或小键盘数字键）直接选中当前页的候选词。Fcitx5 与 IBus 引擎均可在 30 毫秒内完成冷启动并就绪输入（无词库加载盲窗），同时在系统顶栏、托盘状态区（StatusArea / Kimpanel）或语言栏提供实时状态菜单与矢量图标（切换中英文、简繁体、中英文标点、全半角，以及一键打开首选项）。
+- **中文拼音（Sora）**：仓库内置预索引完成的开源词典与语言模型（227 万词条、320 万搭配边、下一词联想表与 4 万余汉字 `v` 模式拆字/笔画词典），通过只读零拷贝 `mmap` 直接映射文件页，核心词库加载不到 `1 ms`，进程私有常驻内存（`RssAnon`）低于 `10 MB`，安装后即可直接打字。
+- **日语输入（Sora 日本語）**：独立日语转换引擎（可选数据包 `sora-ime-ja`，基于公开 Apache-2.0 azooKey 快照与开源补充词表编译的 56.2 万词条、29.8 万读音键与 `1319×1319` 连接矩阵），同样采用只读 `mmap` 零拷贝加载（约 `1.3 ms`，常驻匿名内存增量约 `1.1 MB`），支持前向 Viterbi + 反向 A* 整句解码（逐键响应 `p50 ≈ 0.2 ms`，64 假名长段落约 `3.1 ms`）、文节边界伸缩、无空格长句联想、实时前缀预测与跨分句同音词搭配消歧。
 
-输入法列表中还会出现 **Sora 日本語**。安装可选日语数据包后，输入 `nihongo`、按空格、再按回车即可上屏「日本語」；未安装数据时该输入源仍然可见，在输入框中会显示数据缺失提示并让按键直通，中文输入不受影响。
+在输入法列表中切换到 **Sora**，输入 `nihao`，按空格上屏「你好」；也可以按 `1`–`9`（或小键盘数字键）直接选中当前页的候选词。切换到 **Sora 日本語**（安装 `sora-ime-ja` 数据包后），输入 `nihongo`，按空格转换、回车上屏「日本語」；未安装日语数据包时该输入源仍安全可见，聚焦输入框会提示数据缺失并让按键直通，中文输入不受任何影响。Fcitx5 与 IBus 引擎均在 `30 ms` 内完成异步冷启动（无词库加载盲窗），并在系统顶栏、状态区（StatusArea / Kimpanel）或语言栏提供实时状态菜单与矢量图标。
 
 [![在 IBus 中输入 nihao，第一页显示 9 个候选词，首选为「你好」](https://cdn.jsdelivr.net/gh/kasuganosora/ime@a34c8a9a02fe97b86ef7c94c725a01c64ac33cde/docs/images/input.png)](docs/images/input.png)
 
@@ -82,17 +83,17 @@ sudo zypper --no-gpg-checks install "https://github.com/kasuganosora/ime/release
 sha256sum --ignore-missing -c SHA256SUMS
 ```
 
-### 下载嵌入式动态库 SDK（含全套预索引词典，开箱即用）
+### 下载嵌入式动态库 SDK（含中/日全套预索引词典，开箱即用）
 
 若只需在游戏引擎、PCVR 客户端或桌面应用中直接调用 `libimecore`（无需安装桌面输入法框架或本地 Go 环境），可直接从 [GitHub Releases](https://github.com/kasuganosora/ime/releases/latest)（或 [GitHub Actions → Prebuilt libimecore SDK](https://github.com/kasuganosora/ime/actions/workflows/libimecore-sdk.yml) 最新构建的 `libimecore-*` 产物）下载预编译包并解压使用：
 
 | 平台 | 架构 | 预编译压缩包 | 内含核心产物 |
 |---|---|---|---|
-| Windows | `x86_64` (`amd64`) | `libimecore-<version>-windows-amd64.zip` | `bin/libimecore.dll`、`lib/imecore.lib`（MSVC）、`lib/libimecore.dll.a`（MinGW）、`lib/libimecore.def`、`bin/imecore-cli.exe`、`include/`、`cmake/`、`dicts/*.bin` |
-| Linux | `x86_64` (`amd64`) | `libimecore-<version>-linux-amd64.tar.gz` | `lib/libimecore.so.0.<version>`（含 `.so.0` / `.so` 软链）、`lib/pkgconfig/imecore.pc`、`bin/imecore-cli`、`include/`、`cmake/`、`dicts/*.bin` |
-| Linux | `ARM64` (`arm64`) | `libimecore-<version>-linux-arm64.tar.gz` | 同上（`aarch64` 动态库与 CLI） |
+| Windows | `x86_64` (`amd64`) | `libimecore-<version>-windows-amd64.zip` | `bin/libimecore.dll`、`lib/imecore.lib`（MSVC）、`lib/libimecore.dll.a`（MinGW）、`lib/libimecore.def`、`bin/imecore-cli.exe`、`include/`、`cmake/`、`dicts/*.bin`（中文）、`dicts/ja/*`（日语） |
+| Linux | `x86_64` (`amd64`) | `libimecore-<version>-linux-amd64.tar.gz` | `lib/libimecore.so.0.<version>`（含 `.so.0` / `.so` 软链）、`lib/pkgconfig/imecore.pc`、`bin/imecore-cli`、`include/`、`cmake/`、`dicts/*.bin`（中文）、`dicts/ja/*`（日语） |
+| Linux | `ARM64` (`arm64`) | `libimecore-<version>-linux-arm64.tar.gz` | 同上（`aarch64` 动态库与 CLI，含中/日双语词库） |
 
-解压后即可通过内置的 `cmake/imecoreConfig.cmake`（`cmake -Dimecore_DIR=<解压目录>/cmake` + `find_package(imecore REQUIRED)` → `target_link_libraries(app PRIVATE imecore::imecore)`）或 `pkg-config` 直接链接，并将运行时词典目录指向解压包内的 `dicts/`。默认 SDK 只包含中文核心、词库与模型，不包含日语数据包。也可在本地生成同款预编译包：
+解压后即可通过内置的 `cmake/imecoreConfig.cmake`（`cmake -Dimecore_DIR=<解压目录>/cmake` + `find_package(imecore REQUIRED)` → `target_link_libraries(app PRIVATE imecore::imecore)`，自动导出 `${IMECORE_DICTS_DIR}` 与 `${IMECORE_JA_DICTS_DIR}`）或 `pkg-config` 直接链接。完整的 C11 ABI / C++17 RAII 双语调用示例见 [packaging/sdk/README.md](packaging/sdk/README.md) 与 [docs/ja-c-abi.md](docs/ja-c-abi.md)。也可在本地生成同款预编译包：
 
 ```bash
 make sdk                         # Linux / macOS（输出至 dist/libimecore-*.tar.gz）
@@ -253,13 +254,82 @@ make rpm   # 原生 rpmbuild 或通过 Fedora 41 容器生成主包与 dist/sora
 
 密码框、数字/电话/邮箱专用输入框以及没有输入焦点的窗口直接接收按键，离开后自动恢复原来的中文模式。浏览器隐私/无痕窗口（`IBUS_INPUT_HINT_PRIVATE` 与 Fcitx5 `CapabilityFlag::Sensitive`）可以正常中文输入，但不会将输入词记录到个人词库。
 
+## 日语输入（Sora 日本語）
+
+安装可选数据包 `sora-ime-ja`（或源码执行 `./scripts/build-ja-pack.sh --out build/ja-pack && sudo make install-ja`）后，在 Fcitx5 或 IBus 输入法列表中切换到 **Sora 日本語** 即可使用完整的罗马字假名汉字转换功能。状态栏会显示独立的 `日`、`、。`（或 `,.`）、`半`（或 `全`）指示器，所有开关与中文 **Sora** 互不干扰。
+
+### 1. 罗马字整句转换与文节（Bunsetsu）调整
+
+输入罗马字（如 `kyouhaiitenkidesune`，长音直接按 `-`，如 `pa-thi-`→`パーティー`）时，预编辑区实时转换为平假名并同步给出实时候选；按**空格**进入整句转换态（前向精确 Viterbi + 反向 A* K-Best 解码），再按**回车**即可整句上屏：
+
+[![在 Sora 日本語 中输入 kyouhaiitenkidesune 并按空格，整句转换为「今日はいい天気ですね」](https://cdn.jsdelivr.net/gh/kasuganosora/ime@c3289a6b2c92777f701f94b7a65acf742456dcd1/docs/images/ja-input.png)](docs/images/ja-input.png)
+
+如果整句中某一段需要单独改词，可在转换态下按 **`Shift + ←` / `Shift + →`** 自由收缩或扩展当前文节的假名边界，再用空格或 `1`–`9` 为当前文节选词；按**回车**会仅提交当前文节，并自动把剩余假名送入下一轮转换。转换态下按 `Backspace` 或 `Esc` 可退回平假名编辑态而不丢失已输入的读音。
+
+### 2. 上下文实时前缀补全与无空格长句联想
+
+输入 2 个及以上假名时，引擎会基于训练好的 CRF 句首连接代价（`BOS + wordCost`）在全前缀范围内检索高频长词补全（自动过滤非句首粘着词干与孤立促音，如输入 `tou` 即可在首屏看到「東京」「東京都」，输入 `ariga` 即可看到「ありがとうございます」）。
+
+当前方已有刚上屏的日语文本或输入框周围文本（Surrounding Text，支持无空格真实日语长句）时，**仅输入 1–2 个假名**即可触发上下文感知补全，且始终保留第一项字面转换不抢位。例如上屏「ありがとう」后输入 `go`（「ご」），第二、三项即刻给出「ございます」「ございました」，按 `2` 即可一键补全：
+
+[![上屏「ありがとう」后输入 go（「ご」），候选栏第二项即时给出「ございます」](https://cdn.jsdelivr.net/gh/kasuganosora/ime@c3289a6b2c92777f701f94b7a65acf742456dcd1/docs/images/ja-predict.png)](docs/images/ja-predict.png)
+
+同样支持基于周围文本（含无空格长句如 `本日はお忙しい中お待たせ`→`しました`）与个人历史选词的下一词接续学习，覆盖常用商务敬语、日常寒暄、地理交通与技术词汇。
+
+### 3. 同音异义词搭配消歧与日期 / 符号动态候选
+
+针对日语大量同音同词性动词与名词（如 `はかる`：`測る / 図る / 計る / 量る`、`しめる`：`閉める / 締める / 占める`、`とる`：`撮る / 取る`、`きる`：`着る / 切る`、`ひく`：`弾く / 引く`、`こうえん`：`公園 / 公演`），引擎内置句内与跨分句宾动/修饰搭配消歧。例如输入 `taionwohakarimasu` 按空格，首选自动定位为「体温を測ります」；即便前文「写真を」「寒いので服を」「ギターを」已经先行上屏，继续输入 `torimasu`、`kimasu`、`hikimasu` 也会自动优先给出「撮ります」「着ます」「弾きます」：
+
+[![输入 taionwohakarimasu 并按空格，自动根据「体温」消歧首选「体温を測ります」](https://cdn.jsdelivr.net/gh/kasuganosora/ime@c3289a6b2c92777f701f94b7a65acf742456dcd1/docs/images/ja-collocation.png)](docs/images/ja-collocation.png)
+
+此外还内置动态日期与常用符号候选（不挤占首选字面词）：
+- **日期 / 令和元号 / 时间**：输入 `きょう`（今日）、`あした`（明日）、`きのう`（昨日）、`ことし`（今年）、`いま`（今），候选栏自动附带当天西历（`2026年12月31日`、`2026/12/31`）、令和元号（`令和8年12月31日`）或当前时刻。
+- **括号 / 箭头 / 符号读音**：输入 `かっこ`（`（）`、`「」`、`【】`）、`かぎかっこ`（`「」`、`『』`）、`やじるし`（`→`、`←`、`↑`、`↓`）、`まる`（`○`）、`ほし`（`☆`、`★`）、`さんてん`（`…`）等即可直接选出对应符号。
+
+### 4. 日语模式按键速查
+
+| 按键 | 作用 |
+|------|------|
+| `a`–`z`、`-` | 输入罗马字与长音符 `ー`（大写字母开头的英文词如 `GitHub`、`Node_js` 及 `https:` / `mailto:` / `ssh:` 等协议地址自动直通） |
+| 空格 | 组字态下冻结整句并进入假名汉字转换态；转换态下循环高亮下一项候选 |
+| `Shift + ←` / `Shift + →` | 在转换态下收缩 / 扩展当前文节（Bunsetsu）假名长度 |
+| `Enter` / 小键盘回车 | 组字态下直接上屏平假名原文；转换态下上屏当前高亮候选（分段文节模式下自动继续转换剩余假名） |
+| `1`–`9`（含小键盘） | 直接上屏当前页对应序号的候选词 |
+| `F6` / `F7` / `F8` | 将当前读音一键定型上屏为 **平假名** / **全角片假名** / **半角片假名**（如 `gakkou` + `F8` → `ｶﾞｯｺｳ`） |
+| `F9` / `F10` | 将当前原始按键一键上屏为 **全角英数**（`ｎｉｈｏｎｇｏ`） / **半角英数**（`nihongo`） |
+| `↑` / `↓`、`Tab`、`PageUp` / `PageDown` | 移动候选高亮或翻页 |
+| `Backspace` / `Esc` | 转换态下退回平假名组字态；组字态下回删字符或清空当前输入 |
+| 单按 `Shift` 或 `Ctrl+空格` | 在 **Sora 日本語** 内切换日语 / 英文直通模式 |
+| `Ctrl+.` / `Shift+空格` | 切换日文标点（`、。・「」`）与 ASCII 标点、切换半角与全角模式 |
+
+### 5. 独立日语首选项、个人词库与自定义词典
+
+在 `sora-preferences` 的 **「日语」** 标签页中，可以单独配置 **Sora 日本語** 的初始输入语言、字符宽度、标点符号、是否在候选栏旁显示词典假名读音，以及每页候选数（1–9），保存后实时生效且与中文配置完全隔离：
+
+[![Sora 首选项中的独立「日语」设置页，可调节初始状态、显示假名读音与每页候选数](https://cdn.jsdelivr.net/gh/kasuganosora/ime@c3289a6b2c92777f701f94b7a65acf742456dcd1/docs/images/preferences-japanese.png)](docs/images/preferences-japanese.png)
+
+- **个人自学习词库（`ja_user.dict`）**：每次选词上屏都会自动学习词频、最近使用权重与跨词二元搭配，持久化保存在 `${XDG_DATA_HOME:-~/.local/share}/imecore/ja_user.dict`（浏览器无痕/隐私窗口自动隔离，既不写入也不暴露历史学习记录）。
+- **自定义日语词典（`custom_ja.dict.yaml`）**：支持在 `${XDG_CONFIG_HOME:-~/.config}/imecore/custom_ja.dict.yaml` 中用 TSV/YAML 维护专有名词、人名或术语（每行格式为 `读音<TAB>词表记<TAB>词性<TAB>可选代价`，代价越小优先级越高）：
+
+```yaml
+# ~/.config/imecore/custom_ja.dict.yaml
+---
+name: custom_ja
+...
+そら	春日野穹	名詞	1
+いめこあ	libimecore	名詞	1
+```
+
+更多架构设计、桌面集成与质量门禁说明见 [docs/ja-linux-ibus.md](docs/ja-linux-ibus.md)、[docs/ja-linux-fcitx5.md](docs/ja-linux-fcitx5.md)、[docs/ja-preferences.md](docs/ja-preferences.md) 与 [docs/ja-quality-gate.md](docs/ja-quality-gate.md)。
+
 ## 开发验证
 
-- `make test`：运行 Go 静态检查、竞态测试、首选项窗口组件测试、C 和 C++ 接口测试及命令行示例。
+- `make test`：运行 Go 静态检查、全包竞态测试（`-race`）、首选项窗口组件测试、C11 ABI / C++17 封装测试及命令行示例。
 - `make linux`：构建 Fcitx5 插件、IBus 引擎与首选项窗口。
-- `make test-ibus`：在独立 D-Bus 会话中由 `ibus-daemon` 按需拉起引擎（Debian / Ubuntu 上需要 `ibus dbus-daemon python3-gi gir1.2-ibus-1.0`），验证冷启动响应、语言栏属性切换、首选项与自定义词典实时热重载、`v` 模式拆字与笔画输入、周围文本与选区定位、拼写纠错及焦点切换。
-- `make test-fcitx5`：在独立 D-Bus 会话中拉起 `fcitx5` 与模拟 Kimpanel 面板（Debian / Ubuntu 上需要 `fcitx5 fcitx5-modules dbus-daemon python3-gi`），验证冷启动加载、多页候选栏翻页与标签、状态区（StatusArea）开关、`fcitx5-configtool` 配置入口、`inotify` 首选项与自定义词典实时热重载、`v` 模式拆字与笔画输入、周围文本与无痕模式，以及退出时用户词库落盘。
-- `make deb` / `make rpm`：构建 Debian / Ubuntu `.deb` 与 Fedora / RHEL / openSUSE `.rpm` 安装包（输出至 `dist/`）。测试均使用临时目录与独立用户词库，不会修改当前桌面会话。
+- `make test-ibus`：在独立 D-Bus 会话中由 `ibus-daemon` 按需拉起引擎（Debian / Ubuntu 上需要 `ibus dbus-daemon python3-gi gir1.2-ibus-1.0`），验证中文与 `sora-ja` 日语冷启动响应、语言栏属性切换、首选项与自定义词典实时热重载、`v` 模式拆字与笔画输入、周围文本与选区定位、拼写纠错、日语缺失数据回退与同进程恢复。
+- `make test-fcitx5`：在独立 D-Bus 会话中拉起 `fcitx5` 与模拟 Kimpanel 面板（Debian / Ubuntu 上需要 `fcitx5 fcitx5-modules dbus-daemon python3-gi`），验证中文与 `sora-ja` 日语会话、多页候选栏翻页与标签、状态区（StatusArea）开关、`inotify` 首选项与自定义词典实时热重载、`v` 模式、无痕模式、日语缺失数据回退与退出落盘。
+- `./scripts/build-ja-pack.sh --out build/ja-pack --verify-rebuild --quality-gate`：确定性双次重编校验公开日语词典包并执行 364 例冻结转换质量门禁（`cmd/sora-ja-quality`）。
+- `make deb` / `make rpm` / `make sdk`：构建 Debian / Ubuntu `.deb`、Fedora / RHEL / openSUSE `.rpm`（含 `sora-ime-ja` 数据包）及跨平台预编译 `libimecore` SDK（输出至 `dist/`）。所有测试均使用临时目录与独立用户词库，不会修改当前桌面会话。
 
 ## 用户词库与自定义词典
 
@@ -297,12 +367,18 @@ IBus 和 Fcitx5 默认保留 50,000 条词和读音组合。可在启动输入�
 
 ## 更新
 
-通过 `.deb` 或 `.rpm` 安装时，下载新版安装包直接覆盖升级即可（个人词库与首选项设置会完整保留）：
+通过 `.deb` 或 `.rpm` 安装时，下载新版安装包直接覆盖升级即可（个人词库与首选项设置会完整保留；若同时安装了 `sora-ime-ja` 日语数据包，请将主包与同版本数据包一并传入升级，系统会通过 `/usr/share/imecore/ja/current` 原子切换版本目录且不中断活跃会话）：
 
 ```bash
-sudo apt install ./sora-ime_*.deb      # Ubuntu / Debian
-sudo dnf upgrade ./sora-ime-*.rpm      # Fedora / RHEL
-sudo zypper install ./sora-ime-*.rpm   # openSUSE
+# Ubuntu / Debian（仅主包 / 含日语数据包）
+sudo apt install ./sora-ime_*.deb
+sudo apt install ./sora-ime_*.deb ./sora-ime-ja_*_all.deb
+
+# Fedora / RHEL
+sudo dnf upgrade ./sora-ime-*.rpm
+
+# openSUSE
+sudo zypper install ./sora-ime-*.rpm
 ```
 
 从源码安装过的话，在仓库目录执行：
@@ -315,10 +391,10 @@ sudo zypper install ./sora-ime-*.rpm   # openSUSE
 
 ## 卸载
 
-通过包管理器安装时：
+通过包管理器安装时（也可单独卸载 `sora-ime-ja` 以仅移除日语词库数据）：
 
 ```bash
-sudo apt remove sora-ime      # Ubuntu / Debian
+sudo apt remove sora-ime      # Ubuntu / Debian（若装有 sora-ime-ja 会一并移除）
 sudo dnf remove sora-ime      # Fedora / RHEL
 sudo zypper remove sora-ime   # openSUSE
 ```
@@ -329,4 +405,5 @@ sudo zypper remove sora-ime   # openSUSE
 ./scripts/install-linux.sh --uninstall
 ```
 
-卸载会移除输入法程序、图标、桌面入口和系统词典，个人用户词库与首选项文件会保留。
+卸载会移除输入法程序、图标、桌面入口和系统词典，个人用户词库（`user.dict`、`ja_user.dict`）、自定义词典与首选项文件会保留。
+

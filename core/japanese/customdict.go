@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/kasuganosora/ime/core/ja"
@@ -34,7 +35,7 @@ type CustomDict struct {
 	maxLid  int
 	maxRid  int
 	entries map[string][]ja.Entry
-	count   int
+	count   atomic.Int32
 }
 
 // NewCustomDict creates a CustomDict bound to path (which may not exist yet).
@@ -61,9 +62,12 @@ func (c *CustomDict) Count() int {
 	if c == nil {
 		return 0
 	}
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	return c.count
+	return int(c.count.Load())
+}
+
+// IsEmpty implements ja.EmptyLexicon without taking RWMutex.
+func (c *CustomDict) IsEmpty() bool {
+	return c == nil || c.count.Load() == 0
 }
 
 // Reload parses the bound file and atomically replaces the lookup map.
@@ -77,7 +81,7 @@ func (c *CustomDict) Reload() error {
 		if errors.Is(err, os.ErrNotExist) {
 			c.mu.Lock()
 			c.entries = make(map[string][]ja.Entry)
-			c.count = 0
+			c.count.Store(0)
 			c.mu.Unlock()
 			return nil
 		}
@@ -89,7 +93,7 @@ func (c *CustomDict) Reload() error {
 	}
 	c.mu.Lock()
 	c.entries = parsed
-	c.count = count
+	c.count.Store(int32(count))
 	c.mu.Unlock()
 	return nil
 }

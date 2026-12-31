@@ -1,6 +1,6 @@
 %global debug_package %{nil}
-%{!?raw_version:%global raw_version 1.5.0}
-%{!?rpm_version:%global rpm_version 1.5.0}
+%{!?raw_version:%global raw_version 1.5.1}
+%{!?rpm_version:%global rpm_version 1.5.1}
 %{!?rpm_release:%global rpm_release 1}
 
 Name:           sora-ime-ja
@@ -101,6 +101,9 @@ fi
 %doc %{_datadir}/doc/%{name}/NOTICE
 
 %changelog
+* Thu Dec 31 2026 Sora Contributors <https://github.com/kasuganosora/ime> - 1.5.1-1
+- Align versioned Japanese dictionary data package with sora-ime 1.5.1
+
 * Thu Dec 31 2026 Sora Contributors <https://github.com/kasuganosora/ime> - 1.5.0-1
 - Add the optional public azooKey Japanese dictionary data package for the
   Sora Japanese Fcitx5 and IBus input sources, with versioned data directories

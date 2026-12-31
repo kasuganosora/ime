@@ -1,6 +1,6 @@
 %global debug_package %{nil}
-%{!?raw_version:%global raw_version 1.5.0}
-%{!?rpm_version:%global rpm_version 1.5.0}
+%{!?raw_version:%global raw_version 1.5.1}
+%{!?rpm_version:%global rpm_version 1.5.1}
 %{!?rpm_release:%global rpm_release 1}
 
 Name:           sora-ime
@@ -113,6 +113,9 @@ fi
 %{_datadir}/imecore/imecore_*.bin
 
 %changelog
+* Thu Dec 31 2026 Sora Contributors <https://github.com/kasuganosora/ime> - 1.5.1-1
+- Optimize Japanese lattice decoder, prefix cursor lookups, and memory allocations (~2x speedup, >85% lower allocations), and upgrade unspaced surrounding-text association, BOS-weighted prefix prediction, and cross-clause collocation disambiguation
+
 * Thu Dec 31 2026 Sora Contributors <https://github.com/kasuganosora/ime> - 1.5.0-1
 - Add independent Japanese input backend, public azooKey data compiler, v1 Japanese dictionary/connection packs, explicit-language sessions, Japanese page snapshots, C++ wrapper support, Fcitx5 and IBus Sora Japanese sources, and the optional sora-ime-ja data package
 

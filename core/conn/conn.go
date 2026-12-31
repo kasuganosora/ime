@@ -70,6 +70,7 @@ type Matrix struct {
 	sourceChecksum uint32
 	connOffset     int64
 	connScale      int64
+	identity       bool
 }
 
 // Load reads a matrix with the default identity cost transformation
@@ -220,6 +221,7 @@ func LoadWithOptions(path string, opts Options) (*Matrix, error) {
 		sourceChecksum: checksum,
 		connOffset:     opts.ConnOffset,
 		connScale:      opts.ConnScale,
+		identity:       opts.ConnOffset == 0 && opts.ConnScale == 1,
 	}, nil
 }
 
@@ -275,6 +277,15 @@ func (m *Matrix) EncodedCell(prevRid, curLid int) (cell uint16, ok bool) {
 // scale arithmetic. ok=false means the transition is forbidden or the ids are
 // out of range.
 func (m *Matrix) Cost(prevRid, curLid int) (int64, bool) {
+	if m != nil && m.identity && uint(prevRid) < uint(m.rsize) && uint(curLid) < uint(m.lsize) && !m.closed.Load() {
+		if rp := m.rows[prevRid].Load(); rp != nil {
+			cell := (*rp)[curLid]
+			if cell == Invalid {
+				return 0, false
+			}
+			return int64(cell), true
+		}
+	}
 	cell, ok := m.EncodedCell(prevRid, curLid)
 	if !ok {
 		return 0, false

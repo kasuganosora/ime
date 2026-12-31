@@ -6,15 +6,16 @@ package ja
 // optional spelling-correction penalty / unlisted proxy POS class.
 
 import (
-	"container/heap"
+	"bytes"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"unicode"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/kasuganosora/ime/internal/kana"
 	"github.com/kasuganosora/ime/internal/safeint"
@@ -160,6 +161,7 @@ type Candidate struct {
 type Converter struct {
 	lex      Lexicon
 	appendLx AppendLexicon
+	prefixLx PrefixLexicon
 	posRes   POSResolver
 	con      Connection
 	p        ConverterParams
@@ -190,6 +192,9 @@ func NewConverter(lex Lexicon, con Connection, p ConverterParams) (*Converter, e
 	if al, ok := lex.(AppendLexicon); ok {
 		c.appendLx = al
 	}
+	if pl, ok := lex.(PrefixLexicon); ok {
+		c.prefixLx = pl
+	}
 	if pr, ok := lex.(POSResolver); ok {
 		c.posRes = pr
 	}
@@ -202,6 +207,18 @@ func mulCost(a, b int64) (int64, bool) { return safeint.Mul64(a, b) }
 func normalizeReading(s string) (string, bool) {
 	if s == "" || !utf8.ValidString(s) {
 		return "", false
+	}
+	clean := true
+	for _, r := range s {
+		if unicode.IsControl(r) || unicode.IsSpace(r) ||
+			(r >= 0xFF01 && r <= 0xFF5E) ||
+			(r >= 0x30A1 && r <= 0x30F6) {
+			clean = false
+			break
+		}
+	}
+	if clean {
+		return s, true
 	}
 	var b strings.Builder
 	b.Grow(len(s))
@@ -266,17 +283,23 @@ func (c *Converter) eosCost(lastKnown bool, lastRid int) (int64, bool) {
 	return mulCost(v, c.p.ConnScale)
 }
 
+type posLabel struct {
+	pos      string
+	posRight string
+}
+
 // latticeEdge is a single dictionary or unlisted candidate token on span [start, end).
+// Packed to exactly 64 bytes (one cache line); explicit POS labels from synthetic or
+// custom lexicons are stored in converterScratch.edgePOS via posIdx (-1 when empty).
 type latticeEdge struct {
-	start              int
-	end                int
 	baseCost           int64
 	surface            string
 	reading            string
-	pos                string
-	posRight           string
-	lid                int
-	rid                int
+	start              int32
+	end                int32
+	lid                int32
+	rid                int32
+	posIdx             int32
 	known              bool
 	unlisted           bool
 	spellingCorrection bool
@@ -338,8 +361,9 @@ type astarHeap struct {
 func (h *astarHeap) Len() int { return len(h.items) }
 
 func (h *astarHeap) Less(i, j int) bool {
-	a := h.nodes[h.items[i]]
-	b := h.nodes[h.items[j]]
+	ai, bi := h.items[i], h.items[j]
+	a := &h.nodes[ai]
+	b := &h.nodes[bi]
 	if a.f != b.f {
 		return a.f < b.f
 	}
@@ -349,25 +373,51 @@ func (h *astarHeap) Less(i, j int) bool {
 	if a.pos != b.pos {
 		return a.pos > b.pos
 	}
-	if cmp := compareSuffixSurface(h.nodes, h.items[i], h.items[j], h.edges); cmp != 0 {
+	if cmp := compareSuffixSurface(h.nodes, ai, bi, h.edges); cmp != 0 {
 		return cmp < 0
 	}
-	if cmp := compareSuffixSig(h.nodes, h.items[i], h.items[j], h.edges); cmp != 0 {
+	if cmp := compareSuffixSig(h.nodes, ai, bi, h.edges); cmp != 0 {
 		return cmp < 0
 	}
-	return h.items[i] < h.items[j]
+	return ai < bi
 }
 
-func (h *astarHeap) Swap(i, j int) { h.items[i], h.items[j] = h.items[j], h.items[i] }
+func (h *astarHeap) push(x int) {
+	h.items = append(h.items, x)
+	i := len(h.items) - 1
+	for i > 0 {
+		parent := (i - 1) >> 1
+		if !h.Less(i, parent) {
+			break
+		}
+		h.items[i], h.items[parent] = h.items[parent], h.items[i]
+		i = parent
+	}
+}
 
-func (h *astarHeap) Push(x any) { h.items = append(h.items, x.(int)) }
-
-func (h *astarHeap) Pop() any {
-	old := h.items
-	last := len(old) - 1
-	v := old[last]
-	h.items = old[:last]
-	return v
+func (h *astarHeap) pop() int {
+	last := len(h.items) - 1
+	top := h.items[0]
+	h.items[0] = h.items[last]
+	h.items = h.items[:last]
+	n := last
+	i := 0
+	for {
+		left := 2*i + 1
+		if left >= n {
+			break
+		}
+		best := left
+		if right := left + 1; right < n && h.Less(right, left) {
+			best = right
+		}
+		if !h.Less(best, i) {
+			break
+		}
+		h.items[i], h.items[best] = h.items[best], h.items[i]
+		i = best
+	}
+	return top
 }
 
 // compareTwoPart compares (a1 + a2) vs (b1 + b2) without allocating.
@@ -527,45 +577,81 @@ func compareSuffixSig(nodes []astarNode, aIdx, bIdx int, edges []latticeEdge) in
 	}
 }
 
-func edgeLess(a, b latticeEdge) bool {
+func edgeCmp(a, b latticeEdge) int {
 	if a.known != b.known {
-		return a.known
+		if a.known {
+			return -1
+		}
+		return 1
 	}
 	if a.lid != b.lid {
-		return a.lid < b.lid
+		if a.lid < b.lid {
+			return -1
+		}
+		return 1
 	}
 	if a.rid != b.rid {
-		return a.rid < b.rid
+		if a.rid < b.rid {
+			return -1
+		}
+		return 1
 	}
 	if a.baseCost != b.baseCost {
-		return a.baseCost < b.baseCost
+		if a.baseCost < b.baseCost {
+			return -1
+		}
+		return 1
 	}
 	if a.surface != b.surface {
-		return a.surface < b.surface
+		return strings.Compare(a.surface, b.surface)
 	}
 	var ba, bb [128]byte
 	sa := appendEdgeSig(ba[:0], &a)
 	sb := appendEdgeSig(bb[:0], &b)
-	return string(sa) < string(sb)
+	return bytes.Compare(sa, sb)
 }
+
+func sortSpanEdges(spanEdges []latticeEdge) {
+	if len(spanEdges) <= 16 {
+		for i := 1; i < len(spanEdges); i++ {
+			cur := spanEdges[i]
+			j := i - 1
+			for j >= 0 && edgeCmp(cur, spanEdges[j]) < 0 {
+				spanEdges[j+1] = spanEdges[j]
+				j--
+			}
+			spanEdges[j+1] = cur
+		}
+		return
+	}
+	slices.SortFunc(spanEdges, edgeCmp)
+}
+
+const surfSlabSize = 32768
 
 // converterScratch pools reusable slices across Convert calls to keep steady-
 // state heap churn minimal.
 type converterScratch struct {
-	runes       []rune
-	runeByteOff []int
-	entryBuf    []Entry
-	edges       []latticeEdge
-	groups      []edgeGroup
-	layerGroups [][]int // per start pos: indices into groups
-	nodes       []fwdNode
-	layerNodes  [][]int            // per pos: indices into nodes
-	layerMap    []map[stateKey]int // per pos: stateKey -> nodeIdx
-	inLinks     []inGroupLink
-	astar       []astarNode
-	heapItems   []int
-	popCount    []int                 // per fwdNodeIdx: number of distinct suffix surfaces popped
-	seenSurf    []map[string]struct{} // per fwdNodeIdx: distinct suffix surfaces already popped
+	runes        []rune
+	runeByteOff  []int
+	entryBuf     []Entry
+	prefixSpans  []PrefixSpan
+	edges        []latticeEdge
+	edgePOS      []posLabel
+	groups       []edgeGroup
+	layerGroups  [][]int // per start pos: indices into groups
+	nodes        []fwdNode
+	layerNodes   [][]int            // per pos: indices into nodes
+	layerMap     []map[stateKey]int // per pos: stateKey -> nodeIdx
+	inLinks      []inGroupLink
+	astar        []astarNode
+	heapItems    []int
+	popCount     []int                 // per fwdNodeIdx: number of distinct suffix surfaces popped
+	seenSmall    [][4]string           // per fwdNodeIdx: inline fast-path for first 4 suffix surfaces
+	seenSmallLen []uint8               // per fwdNodeIdx: count in seenSmall (0..4)
+	seenSurf     []map[string]struct{} // per fwdNodeIdx: overflow set when > 4 distinct surfaces pop
+	surfSlabs    [][]byte              // pooled byte slabs for internal A* suffix strings
+	surfSlabIdx  int
 }
 
 var converterScratchPool = sync.Pool{
@@ -574,12 +660,18 @@ var converterScratchPool = sync.Pool{
 
 func (sc *converterScratch) reset(n int) {
 	sc.entryBuf = sc.entryBuf[:0]
+	sc.prefixSpans = sc.prefixSpans[:0]
 	sc.edges = sc.edges[:0]
+	sc.edgePOS = sc.edgePOS[:0]
 	sc.groups = sc.groups[:0]
 	sc.nodes = sc.nodes[:0]
 	sc.inLinks = sc.inLinks[:0]
 	sc.astar = sc.astar[:0]
 	sc.heapItems = sc.heapItems[:0]
+	sc.surfSlabIdx = 0
+	if len(sc.surfSlabs) > 0 {
+		sc.surfSlabs[0] = sc.surfSlabs[0][:0]
+	}
 
 	need := n + 1
 	if cap(sc.layerGroups) < need {
@@ -610,6 +702,40 @@ func (sc *converterScratch) reset(n int) {
 	}
 }
 
+func (sc *converterScratch) allocInternalSuffix(head, tail string) string {
+	if tail == "" {
+		return head
+	}
+	need := len(head) + len(tail)
+	if need == 0 {
+		return ""
+	}
+	for sc.surfSlabIdx < len(sc.surfSlabs) {
+		slab := sc.surfSlabs[sc.surfSlabIdx]
+		if cap(slab)-len(slab) >= need {
+			off := len(slab)
+			slab = append(slab, head...)
+			slab = append(slab, tail...)
+			sc.surfSlabs[sc.surfSlabIdx] = slab
+			return unsafe.String(&slab[off], need)
+		}
+		sc.surfSlabIdx++
+		if sc.surfSlabIdx < len(sc.surfSlabs) {
+			sc.surfSlabs[sc.surfSlabIdx] = sc.surfSlabs[sc.surfSlabIdx][:0]
+		}
+	}
+	allocCap := surfSlabSize
+	if need > allocCap {
+		allocCap = need
+	}
+	slab := make([]byte, 0, allocCap)
+	slab = append(slab, head...)
+	slab = append(slab, tail...)
+	sc.surfSlabs = append(sc.surfSlabs, slab)
+	sc.surfSlabIdx = len(sc.surfSlabs) - 1
+	return unsafe.String(&slab[0], need)
+}
+
 func (sc *converterScratch) release() {
 	// Cap retained pooled capacities so an occasional huge input never pins RAM.
 	if cap(sc.edges) > 16384 || cap(sc.astar) > 32768 || cap(sc.nodes) > 8192 {
@@ -618,11 +744,16 @@ func (sc *converterScratch) release() {
 	// Clear string references before returning to pool.
 	clear(sc.entryBuf[:cap(sc.entryBuf)])
 	clear(sc.edges[:cap(sc.edges)])
+	clear(sc.edgePOS[:cap(sc.edgePOS)])
 	clear(sc.astar[:cap(sc.astar)])
+	clear(sc.seenSmall[:len(sc.seenSmall)])
 	for i := range sc.seenSurf {
 		if sc.seenSurf[i] != nil {
 			clear(sc.seenSurf[i])
 		}
+	}
+	if len(sc.surfSlabs) > 4 {
+		sc.surfSlabs = sc.surfSlabs[:4]
 	}
 	converterScratchPool.Put(sc)
 }
@@ -666,6 +797,13 @@ func (c *Converter) Convert(input string) []Candidate {
 	sc.reset(n)
 	defer sc.release()
 
+	var kataNorm string
+	kataSameOffsets := false
+	if c.p.MaxFallbackRunes > 0 {
+		kataNorm = kana.HiraganaToKatakana(norm)
+		kataSameOffsets = len(kataNorm) == len(norm)
+	}
+
 	keep := c.p.MaxCandidates
 	maxSpan := c.p.MaxSegmentRunes
 	if c.p.MaxFallbackRunes > maxSpan {
@@ -684,21 +822,48 @@ func (c *Converter) Convert(input string) []Candidate {
 		if len(sc.layerNodes[i]) == 0 {
 			continue
 		}
+		useBatchPrefix := c.prefixLx != nil && c.p.MaxSegmentRunes > 0
+		spCursor := 0
+		if useBatchPrefix {
+			maxSegHere := c.p.MaxSegmentRunes
+			if rem := n - i; rem < maxSegHere {
+				maxSegHere = rem
+			}
+			sc.entryBuf, sc.prefixSpans = c.prefixLx.AppendPrefixes(
+				sc.entryBuf[:0], sc.prefixSpans[:0], norm[sc.runeByteOff[i]:], maxSegHere,
+			)
+		}
+
 		for L := 1; L <= maxSpan && i+L <= n; L++ {
-			reading := norm[sc.runeByteOff[i]:sc.runeByteOff[i+L]]
+			if useBatchPrefix && L > c.p.MaxFallbackRunes && spCursor >= len(sc.prefixSpans) {
+				break
+			}
+			bStart, bEnd := sc.runeByteOff[i], sc.runeByteOff[i+L]
+			reading := norm[bStart:bEnd]
 			spanStart := len(sc.edges)
 
 			if L <= c.p.MaxSegmentRunes {
-				sc.entryBuf = sc.entryBuf[:0]
-				if c.appendLx != nil {
-					sc.entryBuf = c.appendLx.AppendLookup(sc.entryBuf, reading)
+				var spanEntries []Entry
+				if useBatchPrefix {
+					if spCursor < len(sc.prefixSpans) && sc.prefixSpans[spCursor].RuneLen == L {
+						sp := sc.prefixSpans[spCursor]
+						spanEntries = sc.entryBuf[sp.Start:sp.End]
+						spCursor++
+					}
 				} else {
-					sc.entryBuf = append(sc.entryBuf, c.lex.Lookup(reading)...)
+					sc.entryBuf = sc.entryBuf[:0]
+					if c.appendLx != nil {
+						sc.entryBuf = c.appendLx.AppendLookup(sc.entryBuf, reading)
+					} else {
+						sc.entryBuf = append(sc.entryBuf, c.lex.Lookup(reading)...)
+					}
+					spanEntries = sc.entryBuf
 				}
-				if len(sc.entryBuf) > 0 {
+				if len(spanEntries) > 0 {
 					rl, rlOK := mulCost(c.p.RuneLengthPenalty, int64(L))
 					if rlOK {
-						for _, e := range sc.entryBuf {
+						for idxE := range spanEntries {
+							e := &spanEntries[idxE]
 							if e.Surface == "" {
 								continue
 							}
@@ -716,16 +881,20 @@ func (c *Converter) Convert(input string) []Candidate {
 									continue
 								}
 							}
+							pIdx := int32(-1)
+							if e.POS != "" || e.POSRight != "" {
+								pIdx = int32(len(sc.edgePOS))
+								sc.edgePOS = append(sc.edgePOS, posLabel{pos: e.POS, posRight: e.POSRight})
+							}
 							sc.edges = append(sc.edges, latticeEdge{
-								start:              i,
-								end:                i + L,
 								baseCost:           base,
 								surface:            e.Surface,
 								reading:            reading,
-								pos:                e.POS,
-								posRight:           e.POSRight,
-								lid:                e.Lid,
-								rid:                e.Rid,
+								start:              int32(i),
+								end:                int32(i + L),
+								lid:                int32(e.Lid),
+								rid:                int32(e.Rid),
+								posIdx:             pIdx,
 								known:              true,
 								spellingCorrection: e.SpellingCorrection,
 								kind:               e.Kind,
@@ -739,20 +908,27 @@ func (c *Converter) Convert(input string) []Candidate {
 				if pr, ok := mulCost(c.p.UnlistedPerRune, int64(L)); ok {
 					if fc, ok := addCost(c.p.UnlistedFixed, pr); ok {
 						unkKnown := false
-						unkLid, unkRid := -1, -1
+						unkLid, unkRid := int32(-1), int32(-1)
 						if c.p.UseUnlistedProxyClass {
 							unkKnown = true
-							unkLid = c.p.UnlistedProxyClass
-							unkRid = c.p.UnlistedProxyClass
+							unkLid = int32(c.p.UnlistedProxyClass)
+							unkRid = int32(c.p.UnlistedProxyClass)
+						}
+						var kataSurf string
+						if kataSameOffsets {
+							kataSurf = kataNorm[bStart:bEnd]
+						} else {
+							kataSurf = kana.HiraganaToKatakana(reading)
 						}
 						sc.edges = append(sc.edges, latticeEdge{
-							start:    i,
-							end:      i + L,
 							baseCost: fc,
-							surface:  kana.HiraganaToKatakana(reading),
+							surface:  kataSurf,
 							reading:  reading,
+							start:    int32(i),
+							end:      int32(i + L),
 							lid:      unkLid,
 							rid:      unkRid,
+							posIdx:   -1,
 							known:    unkKnown,
 							unlisted: true,
 						})
@@ -769,28 +945,28 @@ func (c *Converter) Convert(input string) []Candidate {
 			// so homophones with identical (known, lid, rid) form contiguous groups.
 			spanEdges := sc.edges[spanStart:spanEnd]
 			if len(spanEdges) > 1 {
-				sort.Slice(spanEdges, func(a, b int) bool {
-					return edgeLess(spanEdges[a], spanEdges[b])
-				})
+				sortSpanEdges(spanEdges)
 			}
 
 			gStart := len(sc.groups)
 			for idx := spanStart; idx < spanEnd; {
-				first := sc.edges[idx]
+				firstKnown := sc.edges[idx].known
+				firstLid := sc.edges[idx].lid
+				firstRid := sc.edges[idx].rid
 				nextIdx := idx + 1
 				for nextIdx < spanEnd &&
-					sc.edges[nextIdx].known == first.known &&
-					sc.edges[nextIdx].lid == first.lid &&
-					sc.edges[nextIdx].rid == first.rid {
+					sc.edges[nextIdx].known == firstKnown &&
+					sc.edges[nextIdx].lid == firstLid &&
+					sc.edges[nextIdx].rid == firstRid {
 					nextIdx++
 				}
 				gIdx := len(sc.groups)
 				sc.groups = append(sc.groups, edgeGroup{
 					start:     i,
 					end:       i + L,
-					known:     first.known,
-					lid:       first.lid,
-					rid:       first.rid,
+					known:     firstKnown,
+					lid:       int(firstLid),
+					rid:       int(firstRid),
 					edgeStart: idx,
 					edgeEnd:   nextIdx,
 				})
@@ -804,13 +980,13 @@ func (c *Converter) Convert(input string) []Candidate {
 			destMap := sc.ensureLayerMap(destPos)
 			prevNodeIdxs := sc.layerNodes[i]
 			for gIdx := gStart; gIdx < gEnd; gIdx++ {
-				g := sc.groups[gIdx]
+				g := &sc.groups[gIdx]
 				destKey := stateKey{known: g.known, rid: g.rid}
 				bestCost := int64(0)
 				haveBest := false
 
 				for _, uIdx := range prevNodeIdxs {
-					u := sc.nodes[uIdx]
+					u := &sc.nodes[uIdx]
 					connCost, ok := c.boundary(u.key.known, u.key.rid, g.known, g.lid)
 					if !ok {
 						continue
@@ -874,6 +1050,14 @@ func (c *Converter) Convert(input string) []Candidate {
 		sc.popCount = sc.popCount[:numNodes]
 		clear(sc.popCount)
 	}
+	if cap(sc.seenSmall) < numNodes {
+		sc.seenSmall = make([][4]string, numNodes)
+		sc.seenSmallLen = make([]uint8, numNodes)
+	} else {
+		sc.seenSmall = sc.seenSmall[:numNodes]
+		sc.seenSmallLen = sc.seenSmallLen[:numNodes]
+		clear(sc.seenSmallLen)
+	}
 	if cap(sc.seenSurf) < numNodes {
 		sc.seenSurf = make([]map[string]struct{}, numNodes)
 	} else {
@@ -894,12 +1078,12 @@ func (c *Converter) Convert(input string) []Candidate {
 	pushAstar := func(an astarNode) {
 		idx := len(pq.nodes)
 		pq.nodes = append(pq.nodes, an)
-		heap.Push(&pq, idx)
+		pq.push(idx)
 	}
 
 	// Seed A* with every reachable final node at pos == n that has a legal EOS.
 	for _, vIdx := range sc.layerNodes[n] {
-		v := sc.nodes[vIdx]
+		v := &sc.nodes[vIdx]
 		eos, ok := c.eosCost(v.key.known, v.key.rid)
 		if !ok {
 			continue
@@ -920,22 +1104,23 @@ func (c *Converter) Convert(input string) []Candidate {
 	}
 
 	out := make([]Candidate, 0, keep)
+	segBacking := make([]Segment, 0, keep*4)
 
-	materializeSurface := func(cur astarNode) string {
-		if cur.edgeIdx < 0 {
+	materializeSurface := func(edgeIdx, nextIdx int) string {
+		if edgeIdx < 0 {
 			return ""
 		}
-		head := sc.edges[cur.edgeIdx].surface
-		if cur.next < 0 || pq.nodes[cur.next].surf == "" {
+		head := sc.edges[edgeIdx].surface
+		if nextIdx < 0 || pq.nodes[nextIdx].surf == "" {
 			return head
 		}
-		return head + pq.nodes[cur.next].surf
+		return sc.allocInternalSuffix(head, pq.nodes[nextIdx].surf)
 	}
 
 	for pq.Len() > 0 && len(out) < keep {
-		curIdx := heap.Pop(&pq).(int)
-		cur := pq.nodes[curIdx]
-		uIdx := cur.fwdNodeIdx
+		curIdx := pq.pop()
+		cn := &pq.nodes[curIdx]
+		uIdx := cn.fwdNodeIdx
 
 		// Rule 2: If node u already expanded `keep` distinct suffix surfaces,
 		// every subsequent suffix at u is strictly worse in (g, surf, sig) and
@@ -944,18 +1129,27 @@ func (c *Converter) Convert(input string) []Candidate {
 			continue
 		}
 
+		curPos := cn.pos
+		curG := cn.g
+		curEdgeIdx := cn.edgeIdx
+		curNext := cn.next
+		curGroupIdx := cn.groupIdx
+		curEdgeRank := cn.edgeRank
+		curConnCost := cn.connCost
+		curParentG := cn.parentG
+
 		// Lazily push next homophone sibling in the same (u, group, next) family.
-		if cur.groupIdx >= 0 {
-			g := sc.groups[cur.groupIdx]
-			nextRank := cur.edgeRank + 1
+		if curGroupIdx >= 0 {
+			g := &sc.groups[curGroupIdx]
+			nextRank := curEdgeRank + 1
 			for g.edgeStart+nextRank < g.edgeEnd {
 				eIdx := g.edgeStart + nextRank
-				segCost, ok := addCost(sc.edges[eIdx].baseCost, cur.connCost)
+				segCost, ok := addCost(sc.edges[eIdx].baseCost, curConnCost)
 				if !ok {
 					nextRank++
 					continue
 				}
-				newG, ok := addCost(segCost, cur.parentG)
+				newG, ok := addCost(segCost, curParentG)
 				if !ok {
 					nextRank++
 					continue
@@ -968,15 +1162,15 @@ func (c *Converter) Convert(input string) []Candidate {
 				pushAstar(astarNode{
 					f:          newF,
 					g:          newG,
-					pos:        cur.pos,
+					pos:        curPos,
 					fwdNodeIdx: uIdx,
 					edgeIdx:    eIdx,
 					segCost:    segCost,
-					next:       cur.next,
-					groupIdx:   cur.groupIdx,
+					next:       curNext,
+					groupIdx:   curGroupIdx,
 					edgeRank:   nextRank,
-					connCost:   cur.connCost,
-					parentG:    cur.parentG,
+					connCost:   curConnCost,
+					parentG:    curParentG,
 				})
 				break
 			}
@@ -984,24 +1178,42 @@ func (c *Converter) Convert(input string) []Candidate {
 
 		// Rule 1: Deduplicate identical suffix surfaces at the same (pos, stateKey).
 		var surf string
-		if cur.pos < n {
-			surf = materializeSurface(cur)
-			seen := sc.seenSurf[uIdx]
-			if seen == nil {
-				seen = make(map[string]struct{}, 8)
-				sc.seenSurf[uIdx] = seen
+		if curPos < n {
+			surf = materializeSurface(curEdgeIdx, curNext)
+			smallCnt := int(sc.seenSmallLen[uIdx])
+			dup := false
+			for k := 0; k < smallCnt; k++ {
+				if sc.seenSmall[uIdx][k] == surf {
+					dup = true
+					break
+				}
 			}
-			if _, dup := seen[surf]; dup {
+			if dup {
 				continue
 			}
-			seen[surf] = struct{}{}
+			if smallCnt < 4 {
+				sc.seenSmall[uIdx][smallCnt] = surf
+				sc.seenSmallLen[uIdx] = uint8(smallCnt + 1)
+			} else {
+				seen := sc.seenSurf[uIdx]
+				if seen == nil {
+					seen = make(map[string]struct{}, 8)
+					sc.seenSurf[uIdx] = seen
+				}
+				if _, exists := seen[surf]; exists {
+					continue
+				}
+				seen[surf] = struct{}{}
+			}
 			pq.nodes[curIdx].surf = surf
 		}
 		sc.popCount[uIdx]++
 
 		// Complete path reached (0, BOS)!
-		if cur.pos == 0 {
-			cand, ok := c.buildCandidate(norm, surf, cur.g, pq.nodes, curIdx, sc.edges)
+		if curPos == 0 {
+			var cand Candidate
+			var ok bool
+			cand, segBacking, ok = c.buildCandidate(norm, strings.Clone(surf), curG, pq.nodes, curIdx, sc.edges, sc.edgePOS, segBacking)
 			if ok {
 				out = append(out, cand)
 			}
@@ -1011,12 +1223,12 @@ func (c *Converter) Convert(input string) []Candidate {
 		// Expand backward along every incoming edgeGroup ending at uIdx.
 		for link := sc.nodes[uIdx].inGroupHead; link >= 0; link = sc.inLinks[link].next {
 			gIdx := sc.inLinks[link].groupIdx
-			g := sc.groups[gIdx]
+			g := &sc.groups[gIdx]
 			for _, prevIdx := range sc.layerNodes[g.start] {
 				if sc.popCount[prevIdx] >= keep {
 					continue
 				}
-				prevNode := sc.nodes[prevIdx]
+				prevNode := &sc.nodes[prevIdx]
 				connCost, ok := c.boundary(prevNode.key.known, prevNode.key.rid, g.known, g.lid)
 				if !ok {
 					continue
@@ -1029,7 +1241,7 @@ func (c *Converter) Convert(input string) []Candidate {
 					if !ok {
 						continue
 					}
-					newG, ok := addCost(segCost, cur.g)
+					newG, ok := addCost(segCost, curG)
 					if !ok {
 						continue
 					}
@@ -1048,7 +1260,7 @@ func (c *Converter) Convert(input string) []Candidate {
 						groupIdx:   gIdx,
 						edgeRank:   rank,
 						connCost:   connCost,
-						parentG:    cur.g,
+						parentG:    curG,
 					})
 					break
 				}
@@ -1061,45 +1273,42 @@ func (c *Converter) Convert(input string) []Candidate {
 	return out
 }
 
-func (c *Converter) buildCandidate(norm, surface string, totalCost int64, nodes []astarNode, headIdx int, edges []latticeEdge) (Candidate, bool) {
-	// Count segments along the suffix linked list from pos=0 to pos=n.
-	segCount := 0
+func (c *Converter) buildCandidate(norm, surface string, totalCost int64, nodes []astarNode, headIdx int, edges []latticeEdge, edgePOS []posLabel, segBacking []Segment) (Candidate, []Segment, bool) {
 	var eosCost int64
-	for cur := headIdx; cur >= 0; cur = nodes[cur].next {
-		if nodes[cur].edgeIdx >= 0 {
-			segCount++
-		} else {
-			eosCost = nodes[cur].g
-		}
-	}
-	segs := make([]Segment, 0, segCount)
+	segStart := len(segBacking)
 	for cur := headIdx; cur >= 0; cur = nodes[cur].next {
 		eIdx := nodes[cur].edgeIdx
 		if eIdx < 0 {
+			eosCost = nodes[cur].g
 			continue
 		}
-		e := edges[eIdx]
-		pos, posRight := e.pos, e.posRight
-		if !e.unlisted && pos == "" && posRight == "" && c.posRes != nil {
-			pos, posRight = c.posRes.ResolvePOS(e.lid, e.rid)
+		e := &edges[eIdx]
+		var pos, posRight string
+		if e.posIdx >= 0 && int(e.posIdx) < len(edgePOS) {
+			pos = edgePOS[e.posIdx].pos
+			posRight = edgePOS[e.posIdx].posRight
+		} else if !e.unlisted && c.posRes != nil {
+			pos, posRight = c.posRes.ResolvePOS(int(e.lid), int(e.rid))
 		}
-		segs = append(segs, Segment{
+		segBacking = append(segBacking, Segment{
 			Surface:            e.surface,
 			Reading:            e.reading,
 			Cost:               nodes[cur].segCost,
 			POS:                pos,
 			POSRight:           posRight,
 			Unlisted:           e.unlisted,
-			Lid:                e.lid,
-			Rid:                e.rid,
+			Lid:                int(e.lid),
+			Rid:                int(e.rid),
 			SpellingCorrection: e.spellingCorrection,
 			Kind:               e.kind,
 		})
 	}
+	segEnd := len(segBacking)
+	segs := segBacking[segStart:segEnd:segEnd]
 	if len(segs) > 0 && eosCost != 0 {
 		adjusted, ok := addCost(segs[len(segs)-1].Cost, eosCost)
 		if !ok {
-			return Candidate{}, false
+			return Candidate{}, segBacking[:segStart], false
 		}
 		segs[len(segs)-1].Cost = adjusted
 	}
@@ -1108,7 +1317,7 @@ func (c *Converter) buildCandidate(norm, surface string, totalCost int64, nodes 
 		Reading:  norm,
 		Cost:     totalCost,
 		Segments: segs,
-	}, true
+	}, segBacking, true
 }
 
 // CheckInvariants validates the segment-cost accounting of a candidate.

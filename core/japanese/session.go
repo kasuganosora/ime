@@ -54,6 +54,14 @@ type Session struct {
 	prefFullWidth   bool
 	prefASCIIPunct  bool
 	prefShowReading bool
+
+	cacheReading string
+	cachePrev    string
+	cachePredict bool
+	cacheMax     int
+	cacheEpoch   uint64
+	cacheRT      *Runtime
+	cacheCands   []JapaneseCandidate
 }
 
 // NewSession creates an idle session. MaxCandidates is normalized to the
@@ -124,6 +132,8 @@ func (s *Session) clearCompositionLocked() {
 	s.hint = ""
 	s.clauseRunes = 0
 	s.clauseTail = ""
+	s.cacheReading = ""
+	s.cacheCands = nil
 }
 
 func (s *Session) clearAllInputLocked() bool {
@@ -146,16 +156,32 @@ func (s *Session) decodeReadingLocked(reading string, allowPredict bool) []Japan
 	if reading == "" {
 		return nil
 	}
-	decoded := s.rt.conv.Convert(reading)
-	cands := buildCandidates(decoded, reading, ja.HiraganaToKatakana(reading), s.maxCandidates)
 	prev := s.prevSurface
 	if s.private {
 		prev = ""
 	}
+	ep := s.rt.overlayEpoch()
+	if s.cacheReading == reading &&
+		s.cachePrev == prev &&
+		s.cachePredict == allowPredict &&
+		s.cacheMax == s.maxCandidates &&
+		s.cacheEpoch == ep &&
+		s.cacheRT == s.rt {
+		return s.cacheCands
+	}
+	decoded := s.rt.conv.Convert(reading)
+	cands := buildCandidates(decoded, reading, ja.HiraganaToKatakana(reading), s.maxCandidates)
 	cands = s.rt.applyRewritersWithContext(prev, reading, cands, s.maxCandidates, s.private)
 	if allowPredict {
-		cands = s.rt.appendPrefixPredictions(reading, cands, s.maxCandidates, s.private)
+		cands = s.rt.appendPrefixPredictions(prev, reading, cands, s.maxCandidates, s.private)
 	}
+	s.cacheReading = reading
+	s.cachePrev = prev
+	s.cachePredict = allowPredict
+	s.cacheMax = s.maxCandidates
+	s.cacheEpoch = ep
+	s.cacheRT = s.rt
+	s.cacheCands = cands
 	return cands
 }
 
@@ -766,36 +792,6 @@ func (s *Session) SetContext(precedingText string) {
 	s.prevSurface = extractTrailingJapaneseContext(precedingText)
 }
 
-var jaCommonContinuations = map[string][]string{
-	"お疲れ様":  {"です", "でした", "でございます"},
-	"おつかれ":  {"様です", "様でした"},
-	"よろしく":  {"お願いします", "お願いいたします", "どうぞ"},
-	"ありがとう": {"ございます", "ございました"},
-	"おはよう":  {"ございます"},
-	"ご確認":   {"お願いします", "ください", "よろしくお願いいたします"},
-	"お願い":   {"します", "いたします", "申し上げます"},
-	"お世話":   {"になります", "になっております", "になりました"},
-	"申し訳":   {"ございません", "ありません"},
-	"失礼":    {"します", "しました", "いたします"},
-	"お待たせ":  {"しました", "いたしました"},
-	"ご無沙汰":  {"しております"},
-	"承知":    {"しました", "いたしました"},
-	"了解":    {"しました", "です", "いたしました"},
-	"ご対応":   {"ありがとうございます", "お願いします"},
-	"ご返信":   {"ありがとうございます", "お待ちしております"},
-	"東京":    {"都", "駅", "大学", "タワー"},
-	"大阪":    {"府", "市", "駅", "大学"},
-	"京都":    {"府", "市", "駅", "大学"},
-	"日本":    {"語", "人", "国内", "政府"},
-	"人工":    {"知能"},
-	"自然":    {"言語処理", "環境", "現象"},
-	"機械":    {"学習"},
-	"データ":   {"ベース", "セット", "分析"},
-	"プル":    {"リクエスト"},
-	"コード":   {"レビュー"},
-	"テスト":   {"ケース", "コード", "結果"},
-}
-
 // PredictNext returns next-word association candidates based on the previous
 // committed surface or preceding context. Combines learned UserDict bigrams
 // (skipped when Private is active) with common Japanese continuations.
@@ -815,14 +811,9 @@ func (s *Session) PredictNext(max int) []JapaneseCandidate {
 		return nil
 	}
 
-	// Try exact previous surface plus trailing suffixes (for compound preceding
-	// text such as "昨日東京" -> "東京").
-	runes := []rune(prev)
-	keys := []string{prev}
-	for n := len(runes) - 1; n >= 2 && len(keys) < 5; n-- {
-		if len(runes)-n <= 6 {
-			keys = append(keys, string(runes[len(runes)-n:]))
-		}
+	keys := trailingContextKeys(prev)
+	if len(keys) == 0 {
+		return nil
 	}
 
 	seen := make(map[string]struct{}, max)
@@ -830,17 +821,17 @@ func (s *Session) PredictNext(max int) []JapaneseCandidate {
 
 	if !private && rt != nil && rt.userDict != nil {
 		for _, k := range keys {
-			for _, next := range rt.userDict.PredictNext(k, max) {
+			for _, next := range rt.userDict.predictNextItems(k, max) {
 				if len(out) >= max {
 					return out
 				}
-				if _, dup := seen[next]; dup {
+				if _, dup := seen[next.Surface]; dup {
 					continue
 				}
-				seen[next] = struct{}{}
+				seen[next.Surface] = struct{}{}
 				out = append(out, JapaneseCandidate{
-					Surface:  next,
-					Reading:  "",
+					Surface:  next.Surface,
+					Reading:  next.Reading,
 					HasCost:  false,
 					Unlisted: false,
 				})
@@ -849,17 +840,21 @@ func (s *Session) PredictNext(max int) []JapaneseCandidate {
 	}
 
 	for _, k := range keys {
-		for _, next := range jaCommonContinuations[k] {
+		items := jaCommonContinuations[k]
+		if len(items) == 0 {
+			continue
+		}
+		for _, next := range items {
 			if len(out) >= max {
 				return out
 			}
-			if _, dup := seen[next]; dup {
+			if _, dup := seen[next.Surface]; dup {
 				continue
 			}
-			seen[next] = struct{}{}
+			seen[next.Surface] = struct{}{}
 			out = append(out, JapaneseCandidate{
-				Surface:  next,
-				Reading:  "",
+				Surface:  next.Surface,
+				Reading:  next.Reading,
 				HasCost:  false,
 				Unlisted: true,
 			})
@@ -1375,13 +1370,15 @@ func (s *Session) CommitRaw() string {
 	return raw
 }
 
-// Reset cancels composition and temporary English mode without committing.
+// Reset cancels composition, temporary English mode, and preceding context
+// (for example on focus change) without committing.
 func (s *Session) Reset() {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.prevSurface = ""
 	s.clearAllInputLocked()
 }
 

@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"unicode/utf16"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/kasuganosora/ime/internal/kana"
 	"github.com/kasuganosora/ime/internal/mmap"
@@ -38,9 +39,9 @@ const (
 	maxPOSIDs     = 65536
 	maxPOSPairs   = 65536
 
-	hotValueCacheLimit = 4096
-	coldValCacheSize   = 4096
-	coldValCacheMask   = coldValCacheSize - 1
+	hotValueCacheLimit    = 4096
+	maxColdValCacheSize   = 8192
+	maxPrefixCostScanKeys = 12288
 )
 
 // Options select the profile transformation applied to stored token costs.
@@ -73,6 +74,15 @@ type Entry struct {
 type PrefixHit struct {
 	Reading string
 	Entries []Entry
+}
+
+// CommonPrefixSpan marks a slice dst[Start:End] of decoded tokens matching
+// text[:ByteLen] (RuneLen runes) returned by AppendCommonPrefixes.
+type CommonPrefixSpan struct {
+	RuneLen int
+	ByteLen int
+	Start   int
+	End     int
 }
 
 // Stats reports the header counts and section sizes of a loaded dictionary.
@@ -122,7 +132,8 @@ type Dict struct {
 	valRestarts  []uint32
 	restartKeys  []string
 	hotValues    []string
-	coldValCache [coldValCacheSize]atomic.Pointer[cachedValue]
+	coldValCache []atomic.Pointer[cachedValue]
+	coldValMask  uint32
 	posStrings   []string
 	posPairs     []posPair
 	wordOffset   int64
@@ -476,8 +487,20 @@ func parseValueBlockIndex(block []byte, count uint32, fastVerify bool) (offsets 
 
 func decodeRestartKeys(keyRecs []byte, keyRestarts []uint32) ([]string, error) {
 	out := make([]string, len(keyRestarts))
+	if len(keyRestarts) == 0 {
+		return out, nil
+	}
+	var endsStack [5120]uint32
+	var ends []uint32
+	if len(keyRestarts) <= len(endsStack) {
+		ends = endsStack[:len(keyRestarts)]
+	} else {
+		ends = make([]uint32, len(keyRestarts))
+	}
+	arena := make([]byte, 0, len(keyRestarts)*22)
 	var unitsBuf [512]uint16
 	var utf8Buf [1536]byte
+	prevStart := 0
 	for i, off := range keyRestarts {
 		n, shared, _, err := decodeFrontRecord(keyRecs, int(off), unitsBuf[:], 0)
 		if err != nil {
@@ -490,11 +513,19 @@ func decodeRestartKeys(keyRecs []byte, keyRestarts []uint32) ([]string, error) {
 		if err != nil {
 			return nil, fmt.Errorf("key restart %d: %w", i, err)
 		}
-		s := string(decoded)
-		if i > 0 && !(s > out[i-1]) {
+		if i > 0 && bytes.Compare(decoded, arena[prevStart:int(ends[i-1])]) <= 0 {
 			return nil, fmt.Errorf("key restarts not strictly ascending at %d", i)
 		}
-		out[i] = s
+		prevStart = len(arena)
+		arena = append(arena, decoded...)
+		ends[i] = uint32(len(arena))
+	}
+	all := unsafe.String(unsafe.SliceData(arena), len(arena))
+	start := 0
+	for i, end := range ends {
+		e := int(end)
+		out[i] = all[start:e]
+		start = e
 	}
 	return out, nil
 }
@@ -505,6 +536,12 @@ func decodeHotValues(valRecs []byte, valRestarts []uint32, valCount uint32) ([]s
 		limit = hotValueCacheLimit
 	}
 	out := make([]string, limit)
+	if limit == 0 {
+		return out, nil
+	}
+	var endsStack [hotValueCacheLimit]uint32
+	ends := endsStack[:limit]
+	arena := make([]byte, 0, limit*14)
 	var unitsBuf [512]uint16
 	var utf8Buf [1536]byte
 	p := 0
@@ -527,9 +564,17 @@ func decodeHotValues(valRecs []byte, valRestarts []uint32, valCount uint32) ([]s
 		if err != nil {
 			return nil, fmt.Errorf("hot value %d: %w", i, err)
 		}
-		out[i] = string(decoded)
+		arena = append(arena, decoded...)
+		ends[i] = uint32(len(arena))
 		prevLen = newLen
 		p = nextP
+	}
+	all := unsafe.String(unsafe.SliceData(arena), len(arena))
+	start := 0
+	for i, end := range ends {
+		e := int(end)
+		out[i] = all[start:e]
+		start = e
 	}
 	return out, nil
 }
@@ -594,22 +639,23 @@ func parsePOSStrings(block []byte, want uint32) ([]string, error) {
 	if uint64(len(block)-4) < uint64(count) {
 		return nil, fmt.Errorf("POS string block too short (%d bytes) for %d strings", len(block)-4, count)
 	}
-	p := 4
-	out := make([]string, 0, count)
+	payload := block[4:]
+	if !utf8.Valid(payload) {
+		return nil, fmt.Errorf("POS string block contains invalid UTF-8")
+	}
+	all := string(payload)
+	p := 0
+	out := make([]string, count)
 	for i := uint32(0); i < count; i++ {
-		end := bytes.IndexByte(block[p:], 0)
+		end := strings.IndexByte(all[p:], 0)
 		if end < 0 {
 			return nil, fmt.Errorf("POS string %d is not NUL terminated", i)
 		}
-		s := string(block[p : p+end])
-		if !utf8.ValidString(s) {
-			return nil, fmt.Errorf("POS string %d is invalid UTF-8", i)
-		}
-		out = append(out, s)
+		out[i] = all[p : p+end]
 		p += end + 1
 	}
-	if p != len(block) {
-		return nil, fmt.Errorf("POS string block has %d trailing bytes", len(block)-p)
+	if p != len(all) {
+		return nil, fmt.Errorf("POS string block has %d trailing bytes", len(all)-p)
 	}
 	return out, nil
 }
@@ -1025,24 +1071,38 @@ func LoadWithOptions(path string, opts Options) (*Dict, error) {
 		return nil, fmt.Errorf("jadict: %s: %w", path, err)
 	}
 
+	var coldCache []atomic.Pointer[cachedValue]
+	var coldMask uint32
+	if h.valueCount > hotValueCacheLimit {
+		sz := uint32(256)
+		target := (h.valueCount - hotValueCacheLimit) / 4
+		for sz < maxColdValCacheSize && sz < target {
+			sz <<= 1
+		}
+		coldCache = make([]atomic.Pointer[cachedValue], sz)
+		coldMask = sz - 1
+	}
+
 	keep = true
 	return &Dict{
-		raw:         b,
-		mapped:      mapped,
-		keyRecs:     keyRecs,
-		valRecs:     valRecs,
-		tokBlock:    tokenBlock,
-		keyCount:    h.keyCount,
-		valCount:    h.valueCount,
-		keyRestarts: keyRestarts,
-		tokRestarts: tokRestarts,
-		valRestarts: valRestarts,
-		restartKeys: restartKeys,
-		hotValues:   hotValues,
-		posStrings:  posStrings,
-		posPairs:    posPairs,
-		wordOffset:  opts.WordCostOffset,
-		path:        path,
+		raw:          b,
+		mapped:       mapped,
+		keyRecs:      keyRecs,
+		valRecs:      valRecs,
+		tokBlock:     tokenBlock,
+		keyCount:     h.keyCount,
+		valCount:     h.valueCount,
+		keyRestarts:  keyRestarts,
+		tokRestarts:  tokRestarts,
+		valRestarts:  valRestarts,
+		restartKeys:  restartKeys,
+		hotValues:    hotValues,
+		coldValCache: coldCache,
+		coldValMask:  coldMask,
+		posStrings:   posStrings,
+		posPairs:     posPairs,
+		wordOffset:   opts.WordCostOffset,
+		path:         path,
 		stats: Stats{
 			EntryCount:          int(h.entryCount),
 			KeyCount:            int(h.keyCount),
@@ -1068,16 +1128,35 @@ func (d *Dict) lookupValueLocked(ref uint32) (string, error) {
 	if ref < uint32(len(d.hotValues)) {
 		return d.hotValues[ref], nil
 	}
-	slot := ref & coldValCacheMask
-	if cv := d.coldValCache[slot].Load(); cv != nil && cv.ref == ref {
-		return cv.s, nil
+	if len(d.coldValCache) >= 2 {
+		h := (ref ^ (ref >> 13)) * 0x9e3779b1
+		slot0 := (h & d.coldValMask) &^ 1
+		slot1 := slot0 | 1
+		cv0 := d.coldValCache[slot0].Load()
+		if cv0 != nil && cv0.ref == ref {
+			return cv0.s, nil
+		}
+		cv1 := d.coldValCache[slot1].Load()
+		if cv1 != nil && cv1.ref == ref {
+			return cv1.s, nil
+		}
+		s, err := decodeValueAt(d.valRecs, d.valRestarts, ref)
+		if err != nil {
+			return "", err
+		}
+		entry := &cachedValue{ref: ref, s: s}
+		if cv0 == nil {
+			d.coldValCache[slot0].Store(entry)
+		} else if cv1 == nil {
+			d.coldValCache[slot1].Store(entry)
+		} else if (ref & 1) == 0 {
+			d.coldValCache[slot0].Store(entry)
+		} else {
+			d.coldValCache[slot1].Store(entry)
+		}
+		return s, nil
 	}
-	s, err := decodeValueAt(d.valRecs, d.valRestarts, ref)
-	if err != nil {
-		return "", err
-	}
-	d.coldValCache[slot].Store(&cachedValue{ref: ref, s: s})
-	return s, nil
+	return decodeValueAt(d.valRecs, d.valRestarts, ref)
 }
 
 func (d *Dict) appendTokenGroupLocked(dst []Entry, tokOff int, reading string, includePOS bool) ([]Entry, int, bool) {
@@ -1215,6 +1294,188 @@ func (d *Dict) AppendLookup(dst []Entry, reading string, includePOS bool) []Entr
 	return out
 }
 
+// AppendCommonPrefixes finds every prefix of text (up to maxRunes runes) that
+// exists in d, appending all matching tokens to dst and recording each matched
+// prefix's slice range in spans. Because prefixes text[:1], text[:2], ... are
+// strictly ascending and extend one another, it holds RLock once, advances a
+// monotonic front-coded cursor forward, and stops immediately once no key in d
+// starts with the current prefix.
+func (d *Dict) AppendCommonPrefixes(dst []Entry, spans []CommonPrefixSpan, text string, maxRunes int, includePOS bool) ([]Entry, []CommonPrefixSpan) {
+	if d == nil || text == "" || maxRunes <= 0 {
+		return dst, spans
+	}
+	if maxRunes > 256 {
+		maxRunes = 256
+	}
+	var targetU16 [256]uint16
+	var endBytes [257]int
+	limitRunes := 0
+	bmpOK := true
+	for off, r := range text {
+		if limitRunes >= maxRunes {
+			endBytes[limitRunes] = off
+			break
+		}
+		if limitRunes > 0 {
+			endBytes[limitRunes] = off
+		}
+		if r >= 0xD800 {
+			bmpOK = false
+		} else {
+			targetU16[limitRunes] = uint16(r)
+		}
+		limitRunes++
+		endBytes[limitRunes] = off + utf8.RuneLen(r)
+	}
+	if limitRunes == 0 {
+		return dst, spans
+	}
+	if !bmpOK {
+		for L := 1; L <= limitRunes; L++ {
+			start := len(dst)
+			bLen := endBytes[L]
+			dst = d.AppendLookup(dst, text[:bLen], includePOS)
+			if len(dst) > start {
+				spans = append(spans, CommonPrefixSpan{
+					RuneLen: L,
+					ByteLen: bLen,
+					Start:   start,
+					End:     len(dst),
+				})
+			}
+		}
+		return dst, spans
+	}
+
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if d.closed || d.keyCount == 0 || len(d.restartKeys) == 0 {
+		return dst, spans
+	}
+
+	nBlocks := len(d.restartKeys)
+	var unitsBuf [512]uint16
+	curBlock := -1
+	var keyIdx uint32
+	kp, tp, curLen := 0, 0, 0
+	haveCur := false
+
+	seekBlock := func(b int) bool {
+		curBlock = b
+		keyIdx = uint32(b) * KeyRestartStride
+		if keyIdx >= d.keyCount {
+			haveCur = false
+			return false
+		}
+		kp = int(d.keyRestarts[b])
+		tp = int(d.tokRestarts[b])
+		var err error
+		curLen, _, kp, err = decodeFrontRecord(d.keyRecs, kp, unitsBuf[:], 0)
+		haveCur = err == nil
+		return haveCur
+	}
+
+	advanceAfterToken := func(nextTP int) bool {
+		tp = nextTP
+		keyIdx++
+		if keyIdx >= d.keyCount {
+			haveCur = false
+			return false
+		}
+		prev := curLen
+		if keyIdx%KeyRestartStride == 0 {
+			curBlock++
+			if curBlock >= nBlocks {
+				haveCur = false
+				return false
+			}
+			kp = int(d.keyRestarts[curBlock])
+			tp = int(d.tokRestarts[curBlock])
+			prev = 0
+		}
+		var err error
+		curLen, _, kp, err = decodeFrontRecord(d.keyRecs, kp, unitsBuf[:], prev)
+		haveCur = err == nil
+		return haveCur
+	}
+
+	advanceSkip := func() bool {
+		nextTP, ok := skipTokenGroup(d.tokBlock, tp)
+		if !ok {
+			haveCur = false
+			return false
+		}
+		return advanceAfterToken(nextTP)
+	}
+
+	for L := 1; L <= limitRunes; L++ {
+		bLen := endBytes[L]
+		pStr := text[:bLen]
+		t := targetU16[:L]
+
+		if !haveCur {
+			if curBlock >= 0 {
+				break
+			}
+			b := sort.Search(nBlocks, func(i int) bool {
+				return d.restartKeys[i] > pStr
+			}) - 1
+			if b < 0 {
+				if !strings.HasPrefix(d.restartKeys[0], pStr) {
+					break
+				}
+				b = 0
+			}
+			if !seekBlock(b) {
+				break
+			}
+		} else if curBlock+1 < nBlocks && d.restartKeys[curBlock+1] <= pStr {
+			// Jump forward across intervening restart blocks via binary search.
+			rem := nBlocks - (curBlock + 1)
+			rel := sort.Search(rem, func(i int) bool {
+				return d.restartKeys[curBlock+1+i] > pStr
+			}) - 1
+			if !seekBlock(curBlock + 1 + rel) {
+				break
+			}
+		}
+
+		for haveCur && compareUTF16Slices(unitsBuf[:curLen], t) < 0 {
+			if !advanceSkip() {
+				break
+			}
+		}
+		if !haveCur {
+			break
+		}
+
+		u := unitsBuf[:curLen]
+		if !hasUTF16Prefix(u, t) {
+			// Smallest dictionary key >= pStr does not start with pStr, so no
+			// extension text[:endBytes[L']] (L' >= L) can exist either.
+			break
+		}
+		if len(u) == L {
+			start := len(dst)
+			nextDst, nextTP, ok := d.appendTokenGroupLocked(dst, tp, pStr, includePOS)
+			if !ok {
+				return dst, spans
+			}
+			dst = nextDst
+			if len(dst) > start {
+				spans = append(spans, CommonPrefixSpan{
+					RuneLen: L,
+					ByteLen: bLen,
+					Start:   start,
+					End:     len(dst),
+				})
+			}
+			_ = advanceAfterToken(nextTP)
+		}
+	}
+	return dst, spans
+}
+
 // appendTokenGroupLimitLocked decodes up to maxEntries tokens from a token
 // group (or all tokens when maxEntries <= 0) and always advances past the end
 // of the group so the caller can continue scanning subsequent keys.
@@ -1315,7 +1576,17 @@ func (d *Dict) searchPrefix(prefix string, limit, maxEntriesPerKey int, includeP
 	tLen, useFastU16 := encodeUTF16Fast(prefix, targetU16[:])
 	var utf8Buf [1536]byte
 
-	var hits []PrefixHit
+	initCap := limit
+	if initCap > 64 {
+		initCap = 64
+	}
+	perKey := maxEntriesPerKey
+	if perKey <= 0 {
+		perKey = 2
+	}
+	hits := make([]PrefixHit, 0, initCap)
+	entryPool := make([]Entry, 0, initCap*perKey)
+
 	for b := block; b < nBlocks && len(hits) < limit; b++ {
 		keyIdxStart := uint32(b) * KeyRestartStride
 		keyIdxEnd := keyIdxStart + KeyRestartStride
@@ -1368,15 +1639,303 @@ func (d *Dict) searchPrefix(prefix string, limit, maxEntriesPerKey int, includeP
 					return hits
 				}
 			}
-			entries, nextTP, ok := d.appendTokenGroupLimitLocked(nil, tp, ks, maxEntriesPerKey, includePOS)
+			eStart := len(entryPool)
+			var ok bool
+			entryPool, tp, ok = d.appendTokenGroupLimitLocked(entryPool, tp, ks, maxEntriesPerKey, includePOS)
 			if !ok {
 				return hits
 			}
-			tp = nextTP
-			hits = append(hits, PrefixHit{Reading: ks, Entries: entries})
+			eEnd := len(entryPool)
+			hits = append(hits, PrefixHit{Reading: ks, Entries: entryPool[eStart:eEnd:eEnd]})
 		}
 	}
+	if len(hits) == 0 {
+		return nil
+	}
 	return hits
+}
+
+// ForbiddenBOSCost marks a left POS class that cannot legally start an
+// utterance when passed in bosCosts to SearchPrefixLowestCostWithBOS.
+const ForbiddenBOSCost int64 = 1<<62 - 1
+
+// SearchPrefixLowestCost scans up to maxPrefixCostScanKeys readings strictly
+// extending prefix and returns up to limit lowest-cost non-spelling-correction
+// entries deduplicated by surface.
+func (d *Dict) SearchPrefixLowestCost(prefix string, limit int) []Entry {
+	return d.SearchPrefixLowestCostWithBOS(prefix, limit, nil, 0)
+}
+
+// SearchPrefixLowestCostWithBOS ranks prefix completions by utterance-initial
+// standalone cost (bosCosts[lid] + wordCost) when bosCosts is provided, so
+// bound suffixes or non-initial inflectional forms with artificially tiny
+// emission wordCost and huge BOS transition penalty never outrank standalone
+// content words.
+func (d *Dict) SearchPrefixLowestCostWithBOS(prefix string, limit int, bosCosts []int64, minBOS int64) []Entry {
+	if d == nil || prefix == "" || limit <= 0 {
+		return nil
+	}
+	if limit > 32 {
+		limit = 32
+	}
+	var targetU16 [256]uint16
+	tLen, useFastU16 := encodeUTF16Fast(prefix, targetU16[:])
+	if !useFastU16 {
+		// Fallback for non-BMP prefixes.
+		hits := d.SearchPrefixTop(prefix, 256, 2)
+		var out []Entry
+		seen := make(map[string]struct{}, limit)
+		for _, h := range hits {
+			if len(h.Reading) <= len(prefix) {
+				continue
+			}
+			for _, e := range h.Entries {
+				if e.Surface == "" || e.SpellingCorrection {
+					continue
+				}
+				if len(bosCosts) > 0 {
+					if e.Lid < 0 || e.Lid >= len(bosCosts) || bosCosts[e.Lid] >= ForbiddenBOSCost {
+						continue
+					}
+					e.Cost += bosCosts[e.Lid]
+				}
+				if _, dup := seen[e.Surface]; dup {
+					continue
+				}
+				seen[e.Surface] = struct{}{}
+				out = append(out, e)
+				break
+			}
+		}
+		sort.SliceStable(out, func(i, j int) bool {
+			if out[i].Cost != out[j].Cost {
+				return out[i].Cost < out[j].Cost
+			}
+			return len(out[i].Reading) < len(out[j].Reading)
+		})
+		if len(out) > limit {
+			out = out[:limit]
+		}
+		return out
+	}
+
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if d.closed || d.keyCount == 0 || len(d.restartKeys) == 0 {
+		return nil
+	}
+
+	nBlocks := len(d.restartKeys)
+	block := sort.Search(nBlocks, func(i int) bool {
+		return d.restartKeys[i] >= prefix
+	})
+	if block > 0 {
+		block--
+	}
+
+	type candSlot struct {
+		effCost int64
+		unitLen int
+		entry   Entry
+	}
+	var bestBuf [32]candSlot
+	best := bestBuf[:0]
+	var unitsBuf [512]uint16
+	var utf8Buf [1536]byte
+	useBOS := len(bosCosts) > 0
+
+	candBetter := func(aCost int64, aUnits int, b candSlot) bool {
+		if aCost != b.effCost {
+			return aCost < b.effCost
+		}
+		return aUnits < b.unitLen
+	}
+
+	scanned := 0
+	for b := block; b < nBlocks && scanned < maxPrefixCostScanKeys; b++ {
+		keyIdxStart := uint32(b) * KeyRestartStride
+		keyIdxEnd := keyIdxStart + KeyRestartStride
+		if keyIdxEnd > d.keyCount {
+			keyIdxEnd = d.keyCount
+		}
+		kp := int(d.keyRestarts[b])
+		tp := int(d.tokRestarts[b])
+		prevLen := 0
+		for idx := keyIdxStart; idx < keyIdxEnd && scanned < maxPrefixCostScanKeys; idx++ {
+			var err error
+			prevLen, _, kp, err = decodeFrontRecord(d.keyRecs, kp, unitsBuf[:], prevLen)
+			if err != nil {
+				goto done
+			}
+			u := unitsBuf[:prevLen]
+			if !hasUTF16Prefix(u, targetU16[:tLen]) {
+				if compareUTF16Slices(u, targetU16[:tLen]) < 0 {
+					var ok bool
+					tp, ok = skipTokenGroup(d.tokBlock, tp)
+					if !ok {
+						goto done
+					}
+					continue
+				}
+				goto done
+			}
+			scanned++
+			// Strictly longer readings only, and skip dangling sokuon stems
+			// (e.g. "ござっ", "いっ") that only appear before た/て.
+			if prevLen <= tLen || (prevLen >= 3 && (u[prevLen-1] == 0x3063 || u[prevLen-1] == 0x30C3)) {
+				var ok bool
+				tp, ok = skipTokenGroup(d.tokBlock, tp)
+				if !ok {
+					goto done
+				}
+				continue
+			}
+
+			// Walk up to 2 non-spelling-correction tokens in this group, pruning
+			// immediately once (storedCost + minBOS) cannot beat top-K tail.
+			var ks string
+			haveKS := false
+			checked := 0
+			p := tp
+			for p < len(d.tokBlock) {
+				info, nextP, err := decodeRawToken(d.tokBlock, p, d.posPairs, d.valCount)
+				if err != nil {
+					goto done
+				}
+				p = nextP
+				if !info.spell {
+					minPossible := int64(info.storedCost)
+					if useBOS {
+						minPossible += minBOS
+					}
+					if len(best) >= limit && !candBetter(minPossible, prevLen, best[len(best)-1]) {
+						// Remaining tokens in this group have >= info.storedCost.
+						if !info.isLast {
+							var ok bool
+							p, ok = skipTokenGroup(d.tokBlock, p)
+							if !ok {
+								goto done
+							}
+						}
+						break
+					}
+					effCost := int64(info.storedCost)
+					var bosAdd int64
+					if useBOS {
+						if info.lid < 0 || info.lid >= len(bosCosts) || bosCosts[info.lid] >= ForbiddenBOSCost {
+							if info.isLast {
+								break
+							}
+							continue
+						}
+						bosAdd = bosCosts[info.lid]
+						effCost += bosAdd
+						if len(best) >= limit && !candBetter(effCost, prevLen, best[len(best)-1]) {
+							checked++
+							if info.isLast {
+								break
+							}
+							if checked >= 2 {
+								var ok bool
+								p, ok = skipTokenGroup(d.tokBlock, p)
+								if !ok {
+									goto done
+								}
+								break
+							}
+							continue
+						}
+					}
+					if !haveKS {
+						decoded, err := decodeUTF16Into(utf8Buf[:0], u)
+						if err != nil {
+							goto done
+						}
+						ks = string(decoded)
+						haveKS = true
+					}
+					var surface string
+					switch info.kind {
+					case kindValueRef:
+						s, err := d.lookupValueLocked(info.valueRef)
+						if err != nil {
+							goto done
+						}
+						surface = s
+					case kindHiragana:
+						surface = ks
+					case kindKatakana:
+						surface = kana.HiraganaToKatakana(ks)
+					}
+					if surface != "" {
+						costDecoded, ok := safeint.Sub64(int64(info.storedCost), d.wordOffset)
+						if ok {
+							cand := candSlot{
+								effCost: effCost,
+								unitLen: prevLen,
+								entry: Entry{
+									Surface:            surface,
+									Cost:               costDecoded + bosAdd,
+									Lid:                info.lid,
+									Rid:                info.rid,
+									Reading:            ks,
+									SpellingCorrection: false,
+									Kind:               info.kind,
+								},
+							}
+							dupIdx := -1
+							for bi := range best {
+								if best[bi].entry.Surface == surface {
+									dupIdx = bi
+									break
+								}
+							}
+							if dupIdx >= 0 {
+								if candBetter(cand.effCost, cand.unitLen, best[dupIdx]) {
+									best[dupIdx] = cand
+									for k := dupIdx; k > 0 && candBetter(best[k].effCost, best[k].unitLen, best[k-1]); k-- {
+										best[k], best[k-1] = best[k-1], best[k]
+									}
+								}
+							} else {
+								if len(best) < limit {
+									best = append(best, cand)
+								} else {
+									best[len(best)-1] = cand
+								}
+								for k := len(best) - 1; k > 0 && candBetter(best[k].effCost, best[k].unitLen, best[k-1]); k-- {
+									best[k], best[k-1] = best[k-1], best[k]
+								}
+							}
+						}
+					}
+					checked++
+				}
+				if info.isLast {
+					break
+				}
+				if checked >= 2 {
+					var ok bool
+					p, ok = skipTokenGroup(d.tokBlock, p)
+					if !ok {
+						goto done
+					}
+					break
+				}
+			}
+			tp = p
+		}
+	}
+
+done:
+	if len(best) == 0 {
+		return nil
+	}
+	out := make([]Entry, len(best))
+	for i := range best {
+		out[i] = best[i].entry
+	}
+	return out
 }
 
 // Path returns the path the dictionary was loaded from.
@@ -1442,6 +2001,7 @@ func (d *Dict) Close() error {
 	for i := range d.coldValCache {
 		d.coldValCache[i].Store(nil)
 	}
+	d.coldValCache = nil
 	d.posStrings = nil
 	d.posPairs = nil
 	return err

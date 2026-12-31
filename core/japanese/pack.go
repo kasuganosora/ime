@@ -143,12 +143,33 @@ func LoadRuntimeWithOptions(dir string, opts RuntimeOptions) (*Runtime, error) {
 		rewriters = append(rewriters, opts.Rewriters...)
 	}
 
+	var bosCosts []int64
+	var minBOS int64
+	if opts.EnablePredict && p.BOSRid >= 0 && p.BOSRid < rows {
+		bosCosts = make([]int64, cols)
+		haveMin := false
+		for lid := 0; lid < cols; lid++ {
+			c, ok := matrix.Cost(p.BOSRid, lid)
+			if !ok {
+				bosCosts[lid] = jadict.ForbiddenBOSCost
+				continue
+			}
+			bosCosts[lid] = c
+			if !haveMin || c < minBOS {
+				minBOS = c
+				haveMin = true
+			}
+		}
+	}
+
 	rt := &Runtime{
 		conv:          conv,
 		packID:        m.PackID,
 		manifest:      m,
 		dict:          d,
 		matrix:        matrix,
+		bosCosts:      bosCosts,
+		minBOS:        minBOS,
 		userDict:      userDict,
 		customDict:    customDict,
 		enablePredict: opts.EnablePredict,

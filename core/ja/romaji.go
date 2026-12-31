@@ -155,8 +155,15 @@ func Compose(raw string, caret int) ComposeResult {
 		caret = len(raw)
 	}
 	var out strings.Builder
-	var spans []Span
-	mapping := make([]int, len(raw)+1)
+	out.Grow(len(raw) * 2)
+	spans := make([]Span, 0, len(raw)/2+2)
+	var stackMapping [129]int
+	var mapping []int
+	if len(raw)+1 <= len(stackMapping) {
+		mapping = stackMapping[:len(raw)+1]
+	} else {
+		mapping = make([]int, len(raw)+1)
+	}
 	var pending string
 	literal := false
 
@@ -176,11 +183,16 @@ func Compose(raw string, caret int) ComposeResult {
 		mapping[rawEnd] = outEnd
 	}
 
-	lowerBytes := make([]byte, len(raw))
-	for k := 0; k < len(raw); k++ {
-		lowerBytes[k] = asciiLower(raw[k])
+	var stackLower [128]byte
+	var lower []byte
+	if len(raw) <= len(stackLower) {
+		lower = stackLower[:len(raw)]
+	} else {
+		lower = make([]byte, len(raw))
 	}
-	lower := string(lowerBytes)
+	for k := 0; k < len(raw); k++ {
+		lower[k] = asciiLower(raw[k])
+	}
 
 	i := 0
 	for i < len(raw) {
@@ -193,7 +205,7 @@ func Compose(raw string, caret int) ComposeResult {
 				i += 2
 				continue
 			}
-			if strings.HasPrefix(rest, "nn") {
+			if len(rest) >= 2 && rest[0] == 'n' && rest[1] == 'n' {
 				// nna/nnya: the second n starts the following syllable.
 				// At the end or before a non-vowel/non-y consonant, nn is
 				// an explicit two-key ん.
@@ -214,7 +226,7 @@ func Compose(raw string, caret int) ComposeResult {
 		}
 
 		// Hepburn "tch" -> sokuon "っ" followed by "ch..." (e.g. matcha -> まっちゃ).
-		if strings.HasPrefix(rest, "tch") {
+		if len(rest) >= 3 && rest[0] == 't' && rest[1] == 'c' && rest[2] == 'h' {
 			emit(i, i+1, "っ", SpanKana)
 			i++
 			continue
@@ -225,8 +237,7 @@ func Compose(raw string, caret int) ComposeResult {
 			if n > len(rest) {
 				continue
 			}
-			key := rest[:n]
-			if k, ok := romajiKana[key]; ok {
+			if k, ok := romajiKana[string(rest[:n])]; ok {
 				emit(i, i+n, k, SpanKana)
 				i += n
 				matched = true
@@ -244,7 +255,7 @@ func Compose(raw string, caret int) ComposeResult {
 			continue
 		}
 
-		if romajiPrefixes[rest] {
+		if len(rest) <= romajiMaxKeyLen && romajiPrefixes[string(rest)] {
 			pending = raw[i:]
 			emit(i, len(raw), raw[i:], SpanPending)
 			i = len(raw)

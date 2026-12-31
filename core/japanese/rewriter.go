@@ -14,6 +14,14 @@ type CandidateRewriter interface {
 	Rewrite(reading string, candidates []JapaneseCandidate, max int) []JapaneseCandidate
 }
 
+// ContextualCandidateRewriter is an optional extension of CandidateRewriter
+// that also receives preceding committed text (prevSurface) to resolve
+// cross-clause homophones and continuations.
+type ContextualCandidateRewriter interface {
+	CandidateRewriter
+	RewriteWithContext(prevSurface, reading string, candidates []JapaneseCandidate, max int) []JapaneseCandidate
+}
+
 // SymbolRewriter appends standard Japanese symbols, brackets, arrows, and
 // mathematical marks when the user types common symbol readings (for example
 // かっこ, まる, やじるし, ほし). Symbols already present are not duplicated.

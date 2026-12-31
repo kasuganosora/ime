@@ -132,7 +132,7 @@ func cloneCandidatesToHeap(out []Candidate) []Candidate {
 	return out
 }
 
-var Version = "1.5.0"
+var Version = "1.5.1"
 
 // Config 控制引擎运行参数。
 type Config struct {

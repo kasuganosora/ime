@@ -100,7 +100,7 @@ jobs:
             (cd "/usr/share/imecore/ja/$ja_target" && sha256sum -c SHA256SUMS >/dev/null)
             test -f /usr/share/doc/sora-ime-ja/copyright
             dpkg -L sora-ime-ja | grep -q "/usr/share/doc/sora-ime-ja/NOTICE"
-            apt-cache depends sora-ime-ja | grep -F "sora-ime (= "
+            dpkg-query -W -f='\''${Depends}\n'\'' sora-ime-ja | grep -F "sora-ime (= "
             apt-get remove -y sora-ime-ja
             (! test -e /usr/share/imecore/ja)
             test -f /usr/share/imecore/imecore_dict.bin

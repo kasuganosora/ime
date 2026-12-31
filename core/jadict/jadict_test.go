@@ -590,3 +590,141 @@ func TestFastVerifyHotColdCacheAndHighUnicodeKeys(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestAppendCommonPrefixesAndLowestCostWithBOS(t *testing.T) {
+	pos := []string{"名詞", "助詞", "動詞語幹", "接尾辞"}
+	var tokens []Token
+
+	// Populate >220 keys under prefix "とう" so target "とうきょう" sits past the old 160-key cutoff.
+	for i := 0; i < 210; i++ {
+		reading := fmt.Sprintf("とうあ%03d", i)
+		tokens = append(tokens, Token{
+			Reading: reading,
+			Surface: fmt.Sprintf("東亜%03d", i),
+			Cost:    4500 + uint32(i),
+			Lid:     0,
+			Rid:     0,
+		})
+	}
+	tokens = append(tokens,
+		// Core prefix chain for AppendCommonPrefixes equivalence testing.
+		Token{Reading: "と", Surface: "と", Cost: 800, Lid: 1, Rid: 1},
+		Token{Reading: "とう", Surface: "塔", Cost: 2200, Lid: 0, Rid: 0},
+		Token{Reading: "とうき", Surface: "陶器", Cost: 2600, Lid: 0, Rid: 0},
+		Token{Reading: "とうきょう", Surface: "東京", Cost: 500, Lid: 0, Rid: 0},
+		Token{Reading: "とうきょうえき", Surface: "東京駅", Cost: 700, Lid: 0, Rid: 0},
+		Token{Reading: "とうきょうと", Surface: "東京都", Cost: 750, Lid: 0, Rid: 0},
+		// Dangling sokuon stem and spelling-correction entry must be skipped by prefix predictors.
+		Token{Reading: "とうっ", Surface: "問うっ", Cost: 50, Lid: 0, Rid: 0},
+		Token{Reading: "とうきょうざ", Surface: "東京座", Cost: 40, Lid: 0, Rid: 0, SpellingCorrection: true},
+		// Bound verb stem: tiny raw emission Cost (30), but high BOS transition penalty on Lid=2.
+		Token{Reading: "とうずれ", Surface: "問うずれ", Cost: 30, Lid: 2, Rid: 2},
+		// Suffix with forbidden BOS transition on Lid=3.
+		Token{Reading: "とうめい", Surface: "透明", Cost: 20, Lid: 3, Rid: 3},
+		// High-Unicode (>= U+E000) and supplementary plane emoji keys for UTF-16 ordering safety.
+		Token{Reading: "！", Surface: "！", Cost: 100, Lid: 0, Rid: 0},
+		Token{Reading: "！てすと", Surface: "！テスト", Cost: 120, Lid: 0, Rid: 0},
+		Token{Reading: "😀", Surface: "😀", Cost: 100, Lid: 0, Rid: 0},
+		Token{Reading: "😀えもじ", Surface: "😀絵文字", Cost: 110, Lid: 0, Rid: 0},
+	)
+
+	path := filepath.Join(t.TempDir(), "prefix_bos.jadict")
+	if err := WriteFile(path, tokens, pos); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	d, err := LoadWithOptions(path, Options{WordCostOffset: 100, FastVerify: true})
+	if err != nil {
+		t.Fatalf("LoadWithOptions: %v", err)
+	}
+	defer d.Close()
+
+	// 1. Verify AppendCommonPrefixes matches individual AppendLookup bit-for-bit.
+	testTexts := []string{
+		"とうきょうえきまえでまちあわせ",
+		"！てすとちゅう",
+		"😀えもじにゅうりょく",
+		"そんざいしないよみ",
+		"",
+	}
+	var gotEntries []Entry
+	var gotSpans []CommonPrefixSpan
+	for _, text := range testTexts {
+		for _, includePOS := range []bool{false, true} {
+			gotEntries, gotSpans = d.AppendCommonPrefixes(gotEntries[:0], gotSpans[:0], text, 16, includePOS)
+
+			runes := []rune(text)
+			maxR := len(runes)
+			if maxR > 16 {
+				maxR = 16
+			}
+			var wantSpans []CommonPrefixSpan
+			var wantEntries []Entry
+			for rl := 1; rl <= maxR; rl++ {
+				sub := string(runes[:rl])
+				start := len(wantEntries)
+				wantEntries = d.AppendLookup(wantEntries, sub, includePOS)
+				if len(wantEntries) > start {
+					wantSpans = append(wantSpans, CommonPrefixSpan{
+						RuneLen: rl,
+						ByteLen: len(sub),
+						Start:   start,
+						End:     len(wantEntries),
+					})
+				}
+			}
+			if len(gotSpans) != len(wantSpans) {
+				t.Fatalf("AppendCommonPrefixes(%q, pos=%v) spans=%d want %d", text, includePOS, len(gotSpans), len(wantSpans))
+			}
+			for i := range wantSpans {
+				if gotSpans[i] != wantSpans[i] {
+					t.Fatalf("AppendCommonPrefixes(%q) span[%d]=%+v want %+v", text, i, gotSpans[i], wantSpans[i])
+				}
+			}
+			if len(gotEntries) != len(wantEntries) {
+				t.Fatalf("AppendCommonPrefixes(%q) entries=%d want %d", text, len(gotEntries), len(wantEntries))
+			}
+			for i := range wantEntries {
+				if gotEntries[i] != wantEntries[i] {
+					t.Fatalf("AppendCommonPrefixes(%q) entry[%d]=%+v want %+v", text, i, gotEntries[i], wantEntries[i])
+				}
+			}
+		}
+	}
+
+	// 2. Verify SearchPrefixLowestCostWithBOS scans past 160 keys, filters sokuon/spelling/forbidden BOS,
+	// and demotes bound stems with high BOS transition cost.
+	// Lid=0 (名詞): BOS=50; Lid=1 (助詞): BOS=5000; Lid=2 (動詞語幹): BOS=9500; Lid=3 (接尾辞): BOS=32767 (forbidden).
+	bosCosts := []int64{50, 5000, 9500, 32767}
+	minBOS := int64(50)
+	best := d.SearchPrefixLowestCostWithBOS("とう", 5, bosCosts, minBOS)
+	if len(best) == 0 {
+		t.Fatal("SearchPrefixLowestCostWithBOS returned empty")
+	}
+	// Exact match "とう" must be excluded (longer continuations only), sokuon "とうっ",
+	// SpellingCorrection "とうきょうざ", and forbidden BOS "とうめい" must be excluded,
+	// and "東京" (500-100 + 50 = 450) must rank #0 ahead of bound stem "問うずれ" (30-100 + 9500 = 9430)!
+	if best[0].Surface != "東京" {
+		t.Fatalf("SearchPrefixLowestCostWithBOS[0] = %+v, want 東京", best[0])
+	}
+	for _, e := range best {
+		if e.Reading == "とう" || e.Reading == "とうっ" || e.SpellingCorrection || e.Surface == "透明" {
+			t.Fatalf("unexpected filtered token in SearchPrefixLowestCostWithBOS: %+v", e)
+		}
+	}
+
+	// Without BOS array, raw lowest cost still finds entries past key #160 and filters sokuon/spelling.
+	rawBest := d.SearchPrefixLowestCost("とう", 5)
+	foundTokyo := false
+	for _, e := range rawBest {
+		if e.Reading == "とう" || e.Reading == "とうっ" || e.SpellingCorrection {
+			t.Fatalf("unexpected filtered token in SearchPrefixLowestCost: %+v", e)
+		}
+		if e.Surface == "東京" {
+			foundTokyo = true
+		}
+	}
+	if !foundTokyo {
+		t.Fatalf("SearchPrefixLowestCost missed 東京 past 160-key cutoff: %+v", rawBest)
+	}
+}
+

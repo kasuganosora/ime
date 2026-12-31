@@ -40,7 +40,13 @@ func buildCandidates(decoded []ja.Candidate, reading, katakana string, max int) 
 	if max > MaxCandidateLimit {
 		max = MaxCandidateLimit
 	}
-	base := make([]JapaneseCandidate, 0, len(decoded))
+	var baseBuf [MaxCandidateLimit]JapaneseCandidate
+	var base []JapaneseCandidate
+	if len(decoded) <= len(baseBuf) {
+		base = baseBuf[:0]
+	} else {
+		base = make([]JapaneseCandidate, 0, len(decoded))
+	}
 	for _, c := range decoded {
 		if c.Surface == "" {
 			continue
@@ -50,7 +56,7 @@ func buildCandidates(decoded []ja.Candidate, reading, katakana string, max int) 
 			Reading:  c.Reading,
 			Cost:     c.Cost,
 			HasCost:  true,
-			Segments: append([]ja.Segment(nil), c.Segments...),
+			Segments: c.Segments,
 		}
 		for _, seg := range c.Segments {
 			if seg.Unlisted {
@@ -62,13 +68,20 @@ func buildCandidates(decoded []ja.Candidate, reading, katakana string, max int) 
 		}
 		base = append(base, item)
 	}
-	chosen := make([]bool, len(base))
+	var chosenBuf [64]bool
+	var chosen []bool
+	if len(base) <= len(chosenBuf) {
+		chosen = chosenBuf[:len(base)]
+	} else {
+		chosen = make([]bool, len(base))
+	}
 	used := 0
 	if len(base) > 0 {
 		chosen[0] = true
 		used = 1
 	}
-	var inserted []JapaneseCandidate
+	var insertedBuf [2]JapaneseCandidate
+	inserted := insertedBuf[:0]
 	surfaceSelected := func(surface string) bool {
 		for i, c := range base {
 			if chosen[i] && c.Surface == surface {
@@ -82,7 +95,8 @@ func buildCandidates(decoded []ja.Candidate, reading, katakana string, max int) 
 		}
 		return false
 	}
-	for _, required := range []string{reading, katakana} {
+	requiredKana := [2]string{reading, katakana}
+	for _, required := range requiredKana {
 		if required == "" || used >= max {
 			continue
 		}

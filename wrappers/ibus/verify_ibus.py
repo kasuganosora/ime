@@ -109,7 +109,9 @@ def run_ja_missing(bus, ic, props, committed, preedit, lookup, aux):
 
     def switch_engine(name):
         props.clear()
+        bus.set_global_engine(name)
         ic.set_engine(name)
+        ic.focus_in()
         deadline = time.monotonic() + 8.0
         while time.monotonic() < deadline:
             pump(0.05)
@@ -243,7 +245,9 @@ def run_ja_session_upgrade(bus, ic, props, committed, preedit, lookup, aux):
 
     def switch_engine(name):
         props.clear()
+        bus.set_global_engine(name)
         ic.set_engine(name)
+        ic.focus_in()
         deadline = time.monotonic() + 8.0
         while time.monotonic() < deadline:
             pump(0.05)
@@ -1161,13 +1165,15 @@ def main():
     # --- Japanese engine (sora-ja) ---
     def switch_engine(name):
         props.clear()
+        bus.set_global_engine(name)
         ic.set_engine(name)
-        deadline = time.time() + 8.0
-        while time.time() < deadline:
+        ic.focus_in()
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            pump(0.05)
             current = ic.get_engine()
             if current is not None and current.get_name() == name:
                 return True
-            pump(0.05)
         return False
 
     def engine_props_ready(name):

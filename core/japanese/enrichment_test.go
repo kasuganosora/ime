@@ -502,3 +502,136 @@ func TestPrefixPredictionAndContextualBigramAssociation(t *testing.T) {
 		t.Fatalf("private session retained context: %v", got)
 	}
 }
+
+func TestUnspacedContextAssociationLivePrefixAndCrossClauseCollocation(t *testing.T) {
+	dir := t.TempDir()
+	pos := []string{"名詞", "助詞", "動詞", "助動詞"}
+	tokens := []jadict.Token{
+		{Reading: "ご", Surface: "語", Cost: 40, Lid: 0, Rid: 0},
+		{Reading: "ございます", Surface: "ございます", Cost: 25, Lid: 3, Rid: 3},
+		{Reading: "とうきょう", Surface: "東京", Cost: 10, Lid: 0, Rid: 0},
+		{Reading: "えき", Surface: "液", Cost: 10, Lid: 0, Rid: 0},
+		{Reading: "えき", Surface: "駅", Cost: 18, Lid: 0, Rid: 0},
+		// Cross-clause homophone verbs: base costs favor generic kanji so CollocationRewriter must disambiguate.
+		{Reading: "とり", Surface: "取り", Cost: 10, Lid: 2, Rid: 2},
+		{Reading: "とり", Surface: "撮り", Cost: 35, Lid: 2, Rid: 2},
+		{Reading: "き", Surface: "来", Cost: 10, Lid: 2, Rid: 2},
+		{Reading: "き", Surface: "着", Cost: 40, Lid: 2, Rid: 2},
+		{Reading: "ひき", Surface: "引き", Cost: 10, Lid: 2, Rid: 2},
+		{Reading: "ひき", Surface: "弾き", Cost: 45, Lid: 2, Rid: 2},
+		{Reading: "ます", Surface: "ます", Cost: 8, Lid: 3, Rid: 3},
+		{Reading: "そら", Surface: "空", Cost: 20, Lid: 0, Rid: 0},
+	}
+	writeSyntheticPack(t, dir, tokens, pos, 4, 4, []uint16{
+		1, 1, 1, 1,
+		1, 1, 1, 1,
+		1, 1, 1, 1,
+		1, 1, 1, 1,
+	}, 4, 4)
+
+	userPath := filepath.Join(dir, "ja_user.dict")
+	customPath := filepath.Join(dir, "custom_ja.dict.yaml")
+	if err := os.WriteFile(customPath, []byte("そら\t蒼空\t名詞\t1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rt, err := LoadRuntimeWithOptions(dir, RuntimeOptions{
+		UserDictPath:       userPath,
+		CustomDictPath:     customPath,
+		EnableCollocations: true,
+		EnablePredict:      true,
+	})
+	if err != nil {
+		t.Fatalf("LoadRuntimeWithOptions: %v", err)
+	}
+	defer rt.Close()
+
+	s, err := NewSession(rt, SessionOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Unspaced Japanese surrounding sentence matches trailing trigger ("お待たせ" -> "しました")
+	// and populates candidate Reading.
+	s.SetContext("本日はお忙しい中お待たせ")
+	assoc := s.PredictNext(5)
+	if len(assoc) == 0 || assoc[0].Surface != "しました" || assoc[0].Reading != "しました" {
+		t.Fatalf("PredictNext(本日はお忙しい中お待たせ) = %+v, want しました(しました) at #0", assoc)
+	}
+
+	// 2. Learned bigram ("東京" -> "駅") matches trailing suffix of unspaced surrounding text
+	// and carries non-empty Reading ("えき").
+	rt.UserDict().Record("とうきょう", "東京", 0, 0)
+	rt.UserDict().Record("えき", "駅", 0, 0)
+	rt.UserDict().RecordBigram("東京", "駅")
+	s.SetContext("明日の午前中に東京")
+	assocLearned := s.PredictNext(5)
+	if len(assocLearned) == 0 || assocLearned[0].Surface != "駅" || assocLearned[0].Reading != "えき" {
+		t.Fatalf("PredictNext(明日の午前中に東京) = %+v, want 駅(えき) at #0", assocLearned)
+	}
+
+	// 3. Context-aware 1-kana live prefix prediction:
+	// With preceding context "ありがとう", typing 1-kana "go" ("ご") preserves #0 ("語")
+	// while surfacing contextual continuation "ございます" at #1!
+	s.SetContext("本日は誠にありがとう")
+	if err := s.SetInput("go"); err != nil {
+		t.Fatal(err)
+	}
+	candsCtx1 := s.Snapshot().Candidates
+	if len(candsCtx1) < 2 || candsCtx1[0].Surface != "語" || candsCtx1[1].Surface != "ございます" {
+		t.Fatalf("context-aware 1-kana 'go' = %v, want [語, ございます, ...]", candidateSurfacesJ(candsCtx1))
+	}
+	// Reset clears context and invalidates per-utterance session cache -> 1-kana "go" no longer injects "ございます".
+	s.Reset()
+	if err := s.SetInput("go"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := findCandidateJ(s.Snapshot().Candidates, "ございます"); ok {
+		t.Fatalf("context-free 1-kana 'go' unexpectedly injected ございます: %v", candidateSurfacesJ(s.Snapshot().Candidates))
+	}
+
+	// 4. Cross-clause CollocationRewriter disambiguates homophone verbs from preceding committed context.
+	collocCases := []struct {
+		ctx   string
+		input string
+		want  string
+	}{
+		{"旅行で写真を", "torimasu", "撮ります"},
+		{"寒いので服を", "kimasu", "着ます"},
+		{"ステージでギターを", "hikimasu", "弾きます"},
+	}
+	for _, tc := range collocCases {
+		s.Reset()
+		s.SetContext(tc.ctx)
+		if err := s.SetInput(tc.input); err != nil {
+			t.Fatal(err)
+		}
+		got := s.Snapshot().Candidates
+		if len(got) == 0 || got[0].Surface != tc.want {
+			t.Fatalf("ctx=%q + %q -> top=%v, want %q", tc.ctx, tc.input, candidateSurfacesJ(got), tc.want)
+		}
+	}
+
+	// 5. Session memoization cache invalidates immediately on CustomDict reload and UserDict updates.
+	s.Reset()
+	if err := s.SetInput("sora"); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Snapshot().Candidates[0].Surface; got != "蒼空" {
+		t.Fatalf("initial custom sora = %q, want 蒼空", got)
+	}
+	if err := os.WriteFile(customPath, []byte("そら\t昊\t名詞\t1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.ReloadCustomDict(); err != nil {
+		t.Fatal(err)
+	}
+	// Re-decode same reading in same session after ReloadCustomDict.
+	if err := s.SetInput("sora"); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Snapshot().Candidates[0].Surface; got != "昊" {
+		t.Fatalf("after ReloadCustomDict sora = %q, want 昊 (stale session cache?)", got)
+	}
+}
+

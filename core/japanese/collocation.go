@@ -3,24 +3,27 @@ package japanese
 import (
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/kasuganosora/ime/core/ja"
 )
 
 const (
 	// collocationMaxMargin limits reranking to candidates whose Viterbi cost is
-	// close to top-1 (in the azooKey scale=500 domain, 3000 ≈ 6 log-prob units),
+	// close to top-1 (in the azooKey scale=500 domain, 3400 ≈ 6.8 log-prob units),
 	// so lexical collocations only resolve genuinely close same-POS homophones
 	// and never promote implausible segmentations.
-	collocationMaxMargin  int64 = 3000
-	collocationMatchBonus int64 = 2200
-	collocationMaxBonus   int64 = 4400
+	collocationMaxMargin  int64 = 3400
+	collocationMatchBonus int64 = 2900
+	collocationMaxBonus   int64 = 5800
 )
 
 // CollocationRewriter resolves close-cost same-POS homophones (such as
 // 測る/図る/計る, 閉める/占める/締める, 読む/呼ぶ, 着く/付く, 撮る/取る,
-// 書く/描く, 治る/直る, 聞く/効く, 公園/公演) using general Japanese
-// object-verb and modifier-head lexical collocations.
+// 書く/描く, 治る/直る, 聞く/効く, 着る/切る, 弾く/引く, 公園/公演) using general
+// Japanese object-verb and modifier-head lexical collocations, both within a
+// single utterance and across sequential clause commits.
 type CollocationRewriter struct{}
 
 var collocationParticles = map[string]struct{}{
@@ -120,7 +123,8 @@ var forwardCollocations = map[string][]string{
 	"説明書":   {"読"},
 	"マニュアル": {"読"},
 	"教科書":   {"読", "載"},
-	"辞書":    {"読", "載"},
+	"辞書":    {"読", "載", "引"},
+	"辞典":    {"読", "載", "引"},
 	"漢字":    {"読", "書"},
 	"文字":    {"読", "書"},
 	"文章":    {"読", "書"},
@@ -153,8 +157,8 @@ var forwardCollocations = map[string][]string{
 	"現地":  {"着"},
 	"港":   {"着"},
 	"火":   {"付"},
-	"電気":  {"付"},
-	"明かり": {"付"},
+	"電気":  {"付", "消"},
+	"明かり": {"付", "消"},
 	"汚れ":  {"付"},
 	"しみ":  {"付"},
 	"跡":   {"付"},
@@ -206,7 +210,7 @@ var forwardCollocations = map[string][]string{
 
 	// 治る・治す / 直る・直す (なおる・なおす)
 	"病気":   {"治"},
-	"風邪":   {"治"},
+	"風邪":   {"治", "引"},
 	"けが":   {"治"},
 	"怪我":   {"治"},
 	"傷":    {"治", "付"},
@@ -245,12 +249,56 @@ var forwardCollocations = map[string][]string{
 	"機転":   {"効"},
 	"融通":   {"効"},
 	"音楽":   {"聴"},
-	"曲":    {"聴"},
+	"曲":    {"聴", "弾"},
 	"歌":    {"聴"},
 	"演奏":   {"聴"},
 	"質問":   {"聞", "答"},
 	"意見":   {"聞"},
 	"噂":    {"聞"},
+
+	// 着る / 切る (きる)
+	"服":     {"着", "脱", "洗濯"},
+	"洋服":    {"着", "脱"},
+	"着物":    {"着", "脱"},
+	"スーツ":   {"着", "脱"},
+	"コート":   {"着", "脱"},
+	"シャツ":   {"着", "脱", "洗濯"},
+	"Tシャツ":  {"着", "脱", "洗濯"},
+	"ジャケット": {"着", "脱"},
+	"セーター":  {"着", "脱"},
+	"パジャマ":  {"着", "脱"},
+	"制服":    {"着", "脱"},
+	"ドレス":   {"着"},
+	"野菜":    {"切"},
+	"肉":     {"切", "焼", "挽"},
+	"髪":     {"切"},
+	"前髪":    {"切"},
+	"爪":     {"切"},
+	"紙":     {"切"},
+	"テープ":   {"切"},
+	"電源":    {"切", "入"},
+	"スイッチ":  {"切", "入"},
+
+	// 弾く / 引く / 挽く (ひく)
+	"ピアノ":    {"弾"},
+	"ギター":    {"弾"},
+	"バイオリン":  {"弾"},
+	"ヴァイオリン": {"弾"},
+	"チェロ":    {"弾"},
+	"ウクレレ":   {"弾"},
+	"ハープ":    {"弾"},
+	"琴":      {"弾"},
+	"三味線":    {"弾"},
+	"弦":      {"弾"},
+	"楽器":     {"弾"},
+	"線":      {"引"},
+	"下線":     {"引"},
+	"くじ":     {"引"},
+	"おみくじ":   {"引"},
+	"幕":      {"引"},
+	"注意":     {"引"},
+	"コーヒー豆":  {"挽"},
+	"豆":      {"挽"},
 
 	// 履く / 掃く / 吐く (はく)
 	"靴":     {"履"},
@@ -306,6 +354,7 @@ var forwardCollocations = map[string][]string{
 
 // reverseCollocations resolves left-segment noun homophones from an
 // unambiguous right-segment predicate (for example 公園 vs 公演 + 散歩).
+// Merged into collocationsByLeft at init() so hot-path lookup is O(1).
 var reverseCollocations = map[string][]string{
 	"散歩":    {"公園", "川沿い", "海辺", "道", "犬"},
 	"ジョギング": {"公園", "川沿い", "道"},
@@ -314,6 +363,33 @@ var reverseCollocations = map[string][]string{
 	"鳴":     {"鐘", "ベル", "電話", "鳥", "雷", "虫"},
 	"降":     {"雨", "雪", "雹", "霧"},
 	"吹":     {"風", "笛", "口笛"},
+	"出席":    {"会議", "式", "授業"},
+}
+
+var collocationsByLeft map[string][]string
+
+func init() {
+	collocationsByLeft = make(map[string][]string, len(forwardCollocations)+32)
+	for left, rights := range forwardCollocations {
+		cp := make([]string, len(rights))
+		copy(cp, rights)
+		collocationsByLeft[left] = cp
+	}
+	for rightPfx, lefts := range reverseCollocations {
+		for _, left := range lefts {
+			existing := collocationsByLeft[left]
+			dup := false
+			for _, e := range existing {
+				if e == rightPfx {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				collocationsByLeft[left] = append(existing, rightPfx)
+			}
+		}
+	}
 }
 
 var stripParticles = []string{"から", "まで", "を", "が", "に", "へ", "で", "は", "も", "の", "と"}
@@ -336,6 +412,55 @@ func trimLeadingParticle(s string) string {
 	return s
 }
 
+func extractPrevCollocationPrefixes(prevSurface string) []string {
+	if prevSurface == "" {
+		return nil
+	}
+	trimmed := trimTrailingParticle(prevSurface)
+	if trimmed == "" {
+		return nil
+	}
+	if p := collocationsByLeft[trimmed]; len(p) > 0 {
+		return p
+	}
+	for _, k := range trailingContextKeys(trimmed) {
+		if p := collocationsByLeft[k]; len(p) > 0 {
+			return p
+		}
+	}
+	if r, sz := utf8.DecodeLastRuneInString(trimmed); sz > 0 && unicode.Is(unicode.Han, r) {
+		if p := collocationsByLeft[trimmed[len(trimmed)-sz:]]; len(p) > 0 {
+			return p
+		}
+	}
+	return nil
+}
+
+func crossContextBonus(prevPrefixes []string, c JapaneseCandidate) int64 {
+	if len(prevPrefixes) == 0 {
+		return 0
+	}
+	var right string
+	if len(c.Segments) > 0 {
+		idx := 0
+		if _, isParticle := collocationParticles[c.Segments[0].Surface]; isParticle && len(c.Segments) > 1 {
+			idx = 1
+		}
+		right = trimLeadingParticle(c.Segments[idx].Surface)
+	} else {
+		right = trimLeadingParticle(c.Surface)
+	}
+	if right == "" {
+		return 0
+	}
+	for _, pfx := range prevPrefixes {
+		if strings.HasPrefix(right, pfx) {
+			return collocationMatchBonus
+		}
+	}
+	return 0
+}
+
 func collocationBonus(segs []ja.Segment) int64 {
 	if len(segs) < 2 {
 		return 0
@@ -346,6 +471,10 @@ func collocationBonus(segs []ja.Segment) int64 {
 		if left == "" {
 			continue
 		}
+		prefixes := collocationsByLeft[left]
+		if len(prefixes) == 0 {
+			continue
+		}
 		j := i + 1
 		if _, isParticle := collocationParticles[segs[j].Surface]; isParticle && j+1 < len(segs) {
 			j++
@@ -354,27 +483,10 @@ func collocationBonus(segs []ja.Segment) int64 {
 		if right == "" {
 			continue
 		}
-		matched := false
-		if prefixes := forwardCollocations[left]; len(prefixes) > 0 {
-			for _, pfx := range prefixes {
-				if strings.HasPrefix(right, pfx) {
-					bonus += collocationMatchBonus
-					matched = true
-					break
-				}
-			}
-		}
-		if !matched {
-			for rPfx, lefts := range reverseCollocations {
-				if strings.HasPrefix(right, rPfx) {
-					for _, wantLeft := range lefts {
-						if left == wantLeft {
-							bonus += collocationMatchBonus
-							break
-						}
-					}
-					break
-				}
+		for _, pfx := range prefixes {
+			if strings.HasPrefix(right, pfx) {
+				bonus += collocationMatchBonus
+				break
 			}
 		}
 		if bonus >= collocationMaxBonus {
@@ -384,7 +496,11 @@ func collocationBonus(segs []ja.Segment) int64 {
 	return bonus
 }
 
-func (CollocationRewriter) Rewrite(_ string, candidates []JapaneseCandidate, max int) []JapaneseCandidate {
+func (rw CollocationRewriter) Rewrite(reading string, candidates []JapaneseCandidate, max int) []JapaneseCandidate {
+	return rw.RewriteWithContext("", reading, candidates, max)
+}
+
+func (CollocationRewriter) RewriteWithContext(prevSurface, _ string, candidates []JapaneseCandidate, max int) []JapaneseCandidate {
 	if len(candidates) < 2 || max <= 0 {
 		return candidates
 	}
@@ -392,6 +508,7 @@ func (CollocationRewriter) Rewrite(_ string, candidates []JapaneseCandidate, max
 		return candidates
 	}
 	baseCost := candidates[0].Cost
+	prevPrefixes := extractPrevCollocationPrefixes(prevSurface)
 
 	type scored struct {
 		idx       int
@@ -400,13 +517,24 @@ func (CollocationRewriter) Rewrite(_ string, candidates []JapaneseCandidate, max
 		eligible  bool
 		candidate JapaneseCandidate
 	}
+	var stackItems [MaxCandidateLimit]scored
+	var items []scored
+	if len(candidates) <= len(stackItems) {
+		items = stackItems[:len(candidates)]
+	} else {
+		items = make([]scored, len(candidates))
+	}
+
 	anyBonus := false
-	items := make([]scored, len(candidates))
 	for i, c := range candidates {
 		sc := scored{idx: i, effCost: c.Cost, candidate: c}
-		if c.HasCost && len(c.Segments) >= 2 && c.Cost-baseCost <= collocationMaxMargin {
+		if c.HasCost && (len(c.Segments) >= 2 || len(prevPrefixes) > 0) && c.Cost-baseCost <= collocationMaxMargin {
 			sc.eligible = true
-			if b := collocationBonus(c.Segments); b > 0 {
+			b := collocationBonus(c.Segments) + crossContextBonus(prevPrefixes, c)
+			if b > collocationMaxBonus {
+				b = collocationMaxBonus
+			}
+			if b > 0 {
 				sc.effCost = c.Cost - b
 				sc.hasBonus = true
 				anyBonus = true
@@ -421,8 +549,17 @@ func (CollocationRewriter) Rewrite(_ string, candidates []JapaneseCandidate, max
 	// Stable-reorder only the eligible near-top-1 candidates by effective cost,
 	// leaving non-eligible (distant or synthesized kana) candidates at their
 	// original positions.
-	eligiblePos := make([]int, 0, len(items))
-	eligibleItems := make([]scored, 0, len(items))
+	var stackPos [MaxCandidateLimit]int
+	var stackElig [MaxCandidateLimit]scored
+	var eligiblePos []int
+	var eligibleItems []scored
+	if len(items) <= len(stackPos) {
+		eligiblePos = stackPos[:0]
+		eligibleItems = stackElig[:0]
+	} else {
+		eligiblePos = make([]int, 0, len(items))
+		eligibleItems = make([]scored, 0, len(items))
+	}
 	for i, it := range items {
 		if it.eligible {
 			eligiblePos = append(eligiblePos, i)
@@ -433,15 +570,19 @@ func (CollocationRewriter) Rewrite(_ string, candidates []JapaneseCandidate, max
 		return eligibleItems[i].effCost < eligibleItems[j].effCost
 	})
 
+	limit := len(candidates)
+	if limit > max {
+		limit = max
+	}
 	out := make([]JapaneseCandidate, len(candidates))
 	copy(out, candidates)
 	for k, pos := range eligiblePos {
 		out[pos] = eligibleItems[k].candidate
 	}
-	if len(out) > max {
-		out = out[:max]
-	}
-	return out
+	return out[:limit]
 }
 
-var _ CandidateRewriter = CollocationRewriter{}
+var (
+	_ CandidateRewriter           = CollocationRewriter{}
+	_ ContextualCandidateRewriter = CollocationRewriter{}
+)

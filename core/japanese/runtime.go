@@ -6,7 +6,7 @@ package japanese
 
 import (
 	"errors"
-	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"unicode/utf8"
@@ -53,12 +53,15 @@ type Runtime struct {
 	manifest      *ja.PackManifest
 	dict          *jadict.Dict
 	matrix        *conn.Matrix
+	bosCosts      []int64
+	minBOS        int64
 	userDict      *UserDict
 	customDict    *CustomDict
 	enablePredict bool
 
 	rewMu     sync.RWMutex
 	rewriters []CandidateRewriter
+	epoch     atomic.Uint64
 
 	refs      atomic.Int32
 	closeOnce sync.Once
@@ -80,6 +83,17 @@ func NewRuntimeWithPackID(conv *ja.Converter, packID string) (*Runtime, error) {
 	}
 	rt.packID = packID
 	return rt, nil
+}
+
+func (r *Runtime) overlayEpoch() uint64 {
+	if r == nil {
+		return 0
+	}
+	ep := r.epoch.Load()
+	if r.userDict != nil {
+		ep += r.userDict.Epoch()
+	}
+	return ep
 }
 
 // Retain increments the reference count if the runtime has not already been
@@ -191,7 +205,9 @@ func (r *Runtime) ReloadCustomDict() error {
 	if r == nil || r.customDict == nil {
 		return nil
 	}
-	return r.customDict.Reload()
+	err := r.customDict.Reload()
+	r.epoch.Add(1)
+	return err
 }
 
 // SetRewriters replaces the runtime's post-lattice candidate rewriter pipeline.
@@ -203,6 +219,7 @@ func (r *Runtime) SetRewriters(rewriters ...CandidateRewriter) {
 	r.rewMu.Lock()
 	r.rewriters = cp
 	r.rewMu.Unlock()
+	r.epoch.Add(1)
 }
 
 func (r *Runtime) applyRewriters(reading string, candidates []JapaneseCandidate, max int, private bool) []JapaneseCandidate {
@@ -232,6 +249,10 @@ func (r *Runtime) applyRewritersWithContext(prevSurface, reading string, candida
 			out = ud.RewriteWithContext(prevSurface, reading, out, max)
 			continue
 		}
+		if crw, ok := rw.(ContextualCandidateRewriter); ok {
+			out = crw.RewriteWithContext(prevSurface, reading, out, max)
+			continue
+		}
 		out = rw.Rewrite(reading, out, max)
 	}
 	return out
@@ -244,127 +265,233 @@ const (
 	prefixSearchLimit   = 160
 )
 
-// appendPrefixPredictions inserts up to maxPrefixCandidates high-frequency
-// longer-reading completions from UserDict and system jadict when composing
-// raw kana (>= 2 runes). It preserves candidate #0, the top exact candidates,
-// and the whole-reading hiragana/katakana fallbacks within max.
-func (r *Runtime) appendPrefixPredictions(reading string, candidates []JapaneseCandidate, max int, private bool) []JapaneseCandidate {
-	if r == nil || !r.enablePredict || max <= 0 {
+// appendPrefixPredictions inserts contextual next-word prefix completions
+// (matching prevSurface even on 1-kana prefixes) and high-frequency longer-
+// reading completions from UserDict, common multi-morpheme phrases, and system
+// jadict (>= 2 kana). It always preserves candidate #0 and whole-reading
+// hiragana/katakana fallbacks within max.
+func (r *Runtime) appendPrefixPredictions(prevSurface, reading string, candidates []JapaneseCandidate, max int, private bool) []JapaneseCandidate {
+	if r == nil || !r.enablePredict || max <= 0 || reading == "" {
 		return candidates
 	}
-	if utf8.RuneCountInString(reading) < minPredictRunes {
+	if private {
+		prevSurface = ""
+	}
+	runeCount := utf8.RuneCountInString(reading)
+	if runeCount < minPredictRunes && prevSurface == "" {
 		return candidates
 	}
-	seen := make(map[string]struct{}, len(candidates)+maxPrefixCandidates)
-	for _, c := range candidates {
-		seen[c.Surface] = struct{}{}
-	}
-	fresh := make([]JapaneseCandidate, 0, maxPrefixCandidates)
 
-	// 1. User-learned longer readings first (skipped in private mode).
-	if !private && r.userDict != nil {
-		for _, ue := range r.userDict.SearchPrefix(reading, maxPrefixCandidates) {
-			if len(fresh) >= maxPrefixCandidates {
-				break
+	top0 := ""
+	if len(candidates) > 0 {
+		top0 = candidates[0].Surface
+	}
+
+	// 1. Contextual prefix completions from learned UserDict bigrams and
+	// built-in continuations (active even for 1-kana prefixes when prevSurface
+	// is present, e.g. "ありがとう" + "ご" -> "ございます").
+	var ctxFreshBuf [maxPrefixCandidates]JapaneseCandidate
+	ctxFresh := ctxFreshBuf[:0]
+	hasSurfaceIn := func(list []JapaneseCandidate, surf string) bool {
+		for i := range list {
+			if list[i].Surface == surf {
+				return true
 			}
-			if _, dup := seen[ue.Surface]; dup {
-				continue
+		}
+		return false
+	}
+
+	if prevSurface != "" {
+		keys := trailingContextKeys(prevSurface)
+		if !private && r.userDict != nil {
+			for _, k := range keys {
+				for _, it := range r.userDict.predictNextMatchingPrefix(k, reading, maxPrefixCandidates) {
+					if len(ctxFresh) >= maxPrefixCandidates {
+						break
+					}
+					if it.Surface == "" || it.Surface == top0 || hasSurfaceIn(ctxFresh, it.Surface) {
+						continue
+					}
+					ctxFresh = append(ctxFresh, JapaneseCandidate{
+						Surface:  it.Surface,
+						Reading:  it.Reading,
+						HasCost:  false,
+						Unlisted: false,
+					})
+				}
+				if len(ctxFresh) >= maxPrefixCandidates {
+					break
+				}
 			}
-			seen[ue.Surface] = struct{}{}
-			fresh = append(fresh, JapaneseCandidate{
-				Surface:  ue.Surface,
-				Reading:  ue.Reading,
-				HasCost:  true,
-				Unlisted: false,
-			})
+		}
+		if len(ctxFresh) < maxPrefixCandidates {
+			for _, k := range keys {
+				items := jaCommonContinuations[k]
+				if len(items) == 0 {
+					continue
+				}
+				for _, it := range items {
+					if len(ctxFresh) >= maxPrefixCandidates {
+						break
+					}
+					if !strings.HasPrefix(it.Reading, reading) {
+						continue
+					}
+					if it.Surface == "" || it.Surface == top0 || hasSurfaceIn(ctxFresh, it.Surface) {
+						continue
+					}
+					// If an existing candidate already has this surface (e.g. buried on page 2),
+					// reuse its decoded metadata when promoting onto page 1.
+					promoted := JapaneseCandidate{
+						Surface:  it.Surface,
+						Reading:  it.Reading,
+						HasCost:  false,
+						Unlisted: false,
+					}
+					for _, existing := range candidates {
+						if existing.Surface == it.Surface {
+							promoted = existing
+							break
+						}
+					}
+					ctxFresh = append(ctxFresh, promoted)
+				}
+				// Stop at the longest matching context suffix that yielded continuations.
+				if len(ctxFresh) > 0 {
+					break
+				}
+			}
 		}
 	}
 
-	// 2. System dictionary prefix completions ranked by lowest word cost.
-	if r.dict != nil && len(fresh) < maxPrefixCandidates {
-		hits := r.dict.SearchPrefixTop(reading, prefixSearchLimit, 2)
-		type predItem struct {
-			surface string
-			reading string
-			cost    int64
+	// 2. General prefix completions for >= 2-kana prefixes.
+	var genFreshBuf [maxPrefixCandidates]JapaneseCandidate
+	genFresh := genFreshBuf[:0]
+	if runeCount >= minPredictRunes {
+		isDup := func(surf string) bool {
+			return surf == "" || hasSurfaceIn(candidates, surf) || hasSurfaceIn(ctxFresh, surf) || hasSurfaceIn(genFresh, surf)
 		}
-		var preds []predItem
-		for _, h := range hits {
-			if len(h.Reading) <= len(reading) || len(h.Entries) == 0 {
-				continue
-			}
-			// Pick best non-spelling-corrected entry (entries are sorted by cost).
-			var best *jadict.Entry
-			for i := range h.Entries {
-				e := &h.Entries[i]
-				if e.Surface == "" || e.SpellingCorrection {
+
+		// 2a. User-learned longer readings first (skipped in private mode).
+		if !private && r.userDict != nil {
+			for _, ue := range r.userDict.SearchPrefix(reading, maxPrefixCandidates) {
+				if len(genFresh) >= maxPrefixCandidates {
+					break
+				}
+				if isDup(ue.Surface) {
 					continue
 				}
-				if _, dup := seen[e.Surface]; dup {
-					continue
-				}
-				best = e
-				break
-			}
-			if best != nil {
-				preds = append(preds, predItem{
-					surface: best.Surface,
-					reading: h.Reading,
-					cost:    best.Cost,
+				genFresh = append(genFresh, JapaneseCandidate{
+					Surface:  ue.Surface,
+					Reading:  ue.Reading,
+					HasCost:  true,
+					Unlisted: false,
 				})
 			}
 		}
-		sort.SliceStable(preds, func(i, j int) bool {
-			if preds[i].cost != preds[j].cost {
-				return preds[i].cost < preds[j].cost
+
+		// 2b. High-frequency multi-morpheme polite phrases (for >= 3-kana prefixes,
+		// plus "ござ" -> "ございます").
+		if (runeCount >= 3 || reading == "ござ") && len(ctxFresh)+len(genFresh) < maxPrefixCandidates {
+			for _, ph := range jaHighFreqPhraseCompletions {
+				if len(ctxFresh)+len(genFresh) >= maxPrefixCandidates {
+					break
+				}
+				if len(ph.Reading) <= len(reading) || !strings.HasPrefix(ph.Reading, reading) {
+					continue
+				}
+				if isDup(ph.Surface) {
+					continue
+				}
+				genFresh = append(genFresh, JapaneseCandidate{
+					Surface:  ph.Surface,
+					Reading:  ph.Reading,
+					HasCost:  false,
+					Unlisted: false,
+				})
 			}
-			return len(preds[i].reading) < len(preds[j].reading)
-		})
-		for _, p := range preds {
-			if len(fresh) >= maxPrefixCandidates {
-				break
+		}
+
+		// 2c. System dictionary global lowest-cost prefix completions ranked by
+		// utterance-initial CRF cost (BOS -> lid + wordCost).
+		if r.dict != nil && len(ctxFresh)+len(genFresh) < maxPrefixCandidates {
+			rem := maxPrefixCandidates - len(ctxFresh) - len(genFresh)
+			for _, e := range r.dict.SearchPrefixLowestCostWithBOS(reading, rem+len(candidates)/2+4, r.bosCosts, r.minBOS) {
+				if len(ctxFresh)+len(genFresh) >= maxPrefixCandidates {
+					break
+				}
+				if isDup(e.Surface) {
+					continue
+				}
+				genFresh = append(genFresh, JapaneseCandidate{
+					Surface:  e.Surface,
+					Reading:  e.Reading,
+					Cost:     e.Cost,
+					HasCost:  true,
+					Unlisted: false,
+				})
 			}
-			if _, dup := seen[p.surface]; dup {
-				continue
-			}
-			seen[p.surface] = struct{}{}
-			fresh = append(fresh, JapaneseCandidate{
-				Surface:  p.surface,
-				Reading:  p.reading,
-				Cost:     p.cost,
-				HasCost:  true,
-				Unlisted: false,
-			})
 		}
 	}
-	if len(fresh) == 0 {
+
+	if len(ctxFresh) == 0 && len(genFresh) == 0 {
 		return candidates
 	}
 
+	// Preserve #0; contextual predictions sit right after #0 (rank #1..), while
+	// general prefix predictions sit after the top prefixKeepExact exact items.
 	keep := prefixKeepExact
+	if len(ctxFresh) > 0 {
+		keep = 1
+	}
 	if keep > len(candidates) {
 		keep = len(candidates)
 	}
+
 	kata := ja.HiraganaToKatakana(reading)
-	var tailKana []JapaneseCandidate
-	var tailOther []JapaneseCandidate
+	var tailKanaBuf [2]JapaneseCandidate
+	var tailOtherBuf [MaxCandidateLimit]JapaneseCandidate
+	tailKana := tailKanaBuf[:0]
+	tailOther := tailOtherBuf[:0]
+
 	for _, c := range candidates[keep:] {
-		if c.Surface == reading || c.Surface == kata {
+		if hasSurfaceIn(ctxFresh, c.Surface) || hasSurfaceIn(genFresh, c.Surface) {
+			continue
+		}
+		if (c.Surface == reading || c.Surface == kata) && len(tailKana) < len(tailKanaBuf) {
 			tailKana = append(tailKana, c)
 		} else {
 			tailOther = append(tailOther, c)
 		}
 	}
+
 	out := make([]JapaneseCandidate, 0, max)
-	out = append(out, candidates[:keep]...)
+	for i := 0; i < keep; i++ {
+		out = append(out, candidates[i])
+	}
+
 	avail := max - len(out) - len(tailKana)
 	if avail < 0 {
 		avail = 0
 	}
-	if len(fresh) > avail {
-		fresh = fresh[:avail]
+	for i := 0; i < len(ctxFresh) && avail > 0; i++ {
+		out = append(out, ctxFresh[i])
+		avail--
 	}
-	out = append(out, fresh...)
+	// If contextual predictions used keep=1, preserve exact #1 and #2 before general predictions.
+	if keep == 1 && len(genFresh) > 0 {
+		placed := 0
+		for len(tailOther) > 0 && placed < 2 && avail > len(genFresh) {
+			out = append(out, tailOther[0])
+			tailOther = tailOther[1:]
+			avail--
+			placed++
+		}
+	}
+	for i := 0; i < len(genFresh) && avail > 0; i++ {
+		out = append(out, genFresh[i])
+		avail--
+	}
 	for _, c := range tailOther {
 		if len(out)+len(tailKana) >= max {
 			break

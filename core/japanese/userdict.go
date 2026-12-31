@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -56,9 +57,11 @@ type UserDict struct {
 	mu          sync.RWMutex
 	path        string
 	byKey       map[string]map[string]*UserEntry  // reading -> surface -> entry
+	surfReading map[string]string                 // surface -> most recent reading
 	bigrams     map[string]map[string]*UserBigram // prevSurface -> nextSurface -> bigram
-	total       int
-	bigramTotal int
+	total       atomic.Int32
+	bigramTotal atomic.Int32
+	epoch       atomic.Uint64
 	dirty       bool
 	nowFunc     func() time.Time
 }
@@ -67,11 +70,20 @@ type UserDict struct {
 // may be empty for ephemeral/test usage). Call Load() to read an existing file.
 func NewUserDict(path string) *UserDict {
 	return &UserDict{
-		path:    path,
-		byKey:   make(map[string]map[string]*UserEntry),
-		bigrams: make(map[string]map[string]*UserBigram),
-		nowFunc: time.Now,
+		path:        path,
+		byKey:       make(map[string]map[string]*UserEntry),
+		surfReading: make(map[string]string),
+		bigrams:     make(map[string]map[string]*UserBigram),
+		nowFunc:     time.Now,
 	}
+}
+
+// Epoch returns a monotonic counter incremented on every UserDict mutation.
+func (u *UserDict) Epoch() uint64 {
+	if u == nil {
+		return 0
+	}
+	return u.epoch.Load()
 }
 
 // Path returns the configured persistence path.
@@ -87,9 +99,12 @@ func (u *UserDict) Entries() int {
 	if u == nil {
 		return 0
 	}
-	u.mu.RLock()
-	defer u.mu.RUnlock()
-	return u.total
+	return int(u.total.Load())
+}
+
+// IsEmpty implements ja.EmptyLexicon without acquiring RWMutex.
+func (u *UserDict) IsEmpty() bool {
+	return u == nil || u.total.Load() == 0
 }
 
 // Bigrams returns the total number of stored sequential surface bigrams.
@@ -97,9 +112,7 @@ func (u *UserDict) Bigrams() int {
 	if u == nil {
 		return 0
 	}
-	u.mu.RLock()
-	defer u.mu.RUnlock()
-	return u.bigramTotal
+	return int(u.bigramTotal.Load())
 }
 
 // RecordBigram records a sequential transition prevSurface -> nextSurface.
@@ -123,7 +136,7 @@ func (u *UserDict) RecordBigram(prevSurface, nextSurface string) {
 	}
 	bucket := u.bigrams[prevSurface]
 	if bucket == nil {
-		if u.bigramTotal >= maxUserBigrams {
+		if u.bigramTotal.Load() >= maxUserBigrams {
 			return
 		}
 		bucket = make(map[string]*UserBigram, 4)
@@ -135,9 +148,10 @@ func (u *UserDict) RecordBigram(prevSurface, nextSurface string) {
 		}
 		b.LastUsed = now
 		u.dirty = true
+		u.epoch.Add(1)
 		return
 	}
-	if u.bigramTotal >= maxUserBigrams {
+	if u.bigramTotal.Load() >= maxUserBigrams {
 		return
 	}
 	bucket[nextSurface] = &UserBigram{
@@ -146,8 +160,9 @@ func (u *UserDict) RecordBigram(prevSurface, nextSurface string) {
 		Count:    1,
 		LastUsed: now,
 	}
-	u.bigramTotal++
+	u.bigramTotal.Add(1)
 	u.dirty = true
+	u.epoch.Add(1)
 }
 
 func (u *UserDict) bigramScore(b *UserBigram, now int64) float64 {
@@ -161,7 +176,19 @@ func (u *UserDict) bigramScore(b *UserBigram, now int64) float64 {
 // PredictNext returns up to limit learned next surfaces following prevSurface,
 // ordered by frequency and recency.
 func (u *UserDict) PredictNext(prevSurface string, limit int) []string {
-	if u == nil || prevSurface == "" || limit <= 0 {
+	items := u.predictNextItems(prevSurface, limit)
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]string, len(items))
+	for i, it := range items {
+		out[i] = it.Surface
+	}
+	return out
+}
+
+func (u *UserDict) predictNextItems(prevSurface string, limit int) []continuationItem {
+	if u == nil || prevSurface == "" || limit <= 0 || u.bigramTotal.Load() == 0 {
 		return nil
 	}
 	u.mu.RLock()
@@ -170,30 +197,54 @@ func (u *UserDict) PredictNext(prevSurface string, limit int) []string {
 		u.mu.RUnlock()
 		return nil
 	}
-	list := make([]UserBigram, 0, len(bucket))
+	type bgWithRead struct {
+		bg      UserBigram
+		reading string
+	}
+	list := make([]bgWithRead, 0, len(bucket))
 	for _, b := range bucket {
-		list = append(list, *b)
+		list = append(list, bgWithRead{bg: *b, reading: u.surfReading[b.Next]})
 	}
 	u.mu.RUnlock()
 
 	now := u.nowFunc().Unix()
 	sort.Slice(list, func(i, j int) bool {
-		si := u.bigramScore(&list[i], now)
-		sj := u.bigramScore(&list[j], now)
+		si := u.bigramScore(&list[i].bg, now)
+		sj := u.bigramScore(&list[j].bg, now)
 		if si != sj {
 			return si > sj
 		}
-		if list[i].LastUsed != list[j].LastUsed {
-			return list[i].LastUsed > list[j].LastUsed
+		if list[i].bg.LastUsed != list[j].bg.LastUsed {
+			return list[i].bg.LastUsed > list[j].bg.LastUsed
 		}
-		return list[i].Next < list[j].Next
+		return list[i].bg.Next < list[j].bg.Next
 	})
 	if len(list) > limit {
 		list = list[:limit]
 	}
-	out := make([]string, len(list))
+	out := make([]continuationItem, len(list))
 	for i, b := range list {
-		out[i] = b.Next
+		out[i] = continuationItem{Surface: b.bg.Next, Reading: b.reading}
+	}
+	return out
+}
+
+func (u *UserDict) predictNextMatchingPrefix(prevSurface, readingPrefix string, limit int) []continuationItem {
+	if u == nil || prevSurface == "" || readingPrefix == "" || limit <= 0 || u.bigramTotal.Load() == 0 {
+		return nil
+	}
+	all := u.predictNextItems(prevSurface, limit*4)
+	if len(all) == 0 {
+		return nil
+	}
+	var out []continuationItem
+	for _, it := range all {
+		if it.Reading != "" && strings.HasPrefix(it.Reading, readingPrefix) {
+			out = append(out, it)
+			if len(out) >= limit {
+				break
+			}
+		}
 	}
 	return out
 }
@@ -269,9 +320,12 @@ func (u *UserDict) Record(reading, surface string, lid, rid int) {
 
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	if u.surfReading == nil {
+		u.surfReading = make(map[string]string)
+	}
 	bucket := u.byKey[norm]
 	if bucket == nil {
-		if u.total >= maxUserDictEntries {
+		if u.total.Load() >= maxUserDictEntries {
 			return
 		}
 		bucket = make(map[string]*UserEntry, 4)
@@ -288,10 +342,12 @@ func (u *UserDict) Record(reading, surface string, lid, rid int) {
 		if rid > 0 || e.Rid == 0 {
 			e.Rid = rid
 		}
+		u.surfReading[surface] = norm
 		u.dirty = true
+		u.epoch.Add(1)
 		return
 	}
-	if u.total >= maxUserDictEntries {
+	if u.total.Load() >= maxUserDictEntries {
 		return
 	}
 	bucket[surface] = &UserEntry{
@@ -302,8 +358,10 @@ func (u *UserDict) Record(reading, surface string, lid, rid int) {
 		Lid:      lid,
 		Rid:      rid,
 	}
-	u.total++
+	u.surfReading[surface] = norm
+	u.total.Add(1)
 	u.dirty = true
+	u.epoch.Add(1)
 }
 
 // Pin marks (reading, surface) as pinned at top priority.
@@ -322,6 +380,7 @@ func (u *UserDict) Pin(reading, surface string, lid, rid int) {
 		if e := bucket[surface]; e != nil {
 			e.Pinned = true
 			u.dirty = true
+			u.epoch.Add(1)
 		}
 	}
 }
@@ -348,8 +407,12 @@ func (u *UserDict) Forget(reading, surface string) bool {
 	if len(bucket) == 0 {
 		delete(u.byKey, norm)
 	}
-	u.total--
+	if u.surfReading[surface] == norm {
+		delete(u.surfReading, surface)
+	}
+	u.total.Add(-1)
 	u.dirty = true
+	u.epoch.Add(1)
 	return true
 }
 
@@ -378,7 +441,7 @@ func (u *UserDict) Lookup(reading string) []ja.Entry {
 
 // AppendLookup implements ja.AppendLexicon.
 func (u *UserDict) AppendLookup(dst []ja.Entry, reading string) []ja.Entry {
-	if u == nil || reading == "" {
+	if u == nil || reading == "" || u.total.Load() == 0 {
 		return dst
 	}
 	u.mu.RLock()
@@ -413,6 +476,9 @@ func (u *UserDict) RewriteWithContext(prevSurface, reading string, candidates []
 	if u == nil || reading == "" || max <= 0 {
 		return candidates
 	}
+	if u.total.Load() == 0 && (prevSurface == "" || u.bigramTotal.Load() == 0) {
+		return candidates
+	}
 	u.mu.RLock()
 	bucket := u.byKey[reading]
 	var learned []*UserEntry
@@ -424,11 +490,21 @@ func (u *UserDict) RewriteWithContext(prevSurface, reading string, candidates []
 		}
 	}
 	var bigramHits map[string]UserBigram
-	if prevSurface != "" {
+	if prevSurface != "" && len(u.bigrams) > 0 {
 		if bb := u.bigrams[prevSurface]; len(bb) > 0 {
 			bigramHits = make(map[string]UserBigram, len(bb))
 			for k, v := range bb {
 				bigramHits[k] = *v
+			}
+		} else {
+			for _, k := range trailingContextKeys(prevSurface) {
+				if bb := u.bigrams[k]; len(bb) > 0 {
+					bigramHits = make(map[string]UserBigram, len(bb))
+					for nk, v := range bb {
+						bigramHits[nk] = *v
+					}
+					break
+				}
 			}
 		}
 	}
@@ -568,6 +644,7 @@ func (u *UserDict) Load() error {
 		return fmt.Errorf("japanese: load user dict %s: %w", u.path, err)
 	}
 	byKey := make(map[string]map[string]*UserEntry)
+	surfReading := make(map[string]string)
 	bigrams := make(map[string]map[string]*UserBigram)
 	total := 0
 	bigramTotal := 0
@@ -672,16 +749,19 @@ func (u *UserDict) Load() error {
 			Lid:      lid,
 			Rid:      rid,
 		}
+		surfReading[surface] = norm
 	}
 	if err := sc.Err(); err != nil {
 		return fmt.Errorf("japanese: scan user dict %s: %w", u.path, err)
 	}
 	u.mu.Lock()
 	u.byKey = byKey
+	u.surfReading = surfReading
 	u.bigrams = bigrams
-	u.total = total
-	u.bigramTotal = bigramTotal
+	u.total.Store(int32(total))
+	u.bigramTotal.Store(int32(bigramTotal))
 	u.dirty = false
+	u.epoch.Add(1)
 	u.mu.Unlock()
 	return nil
 }
@@ -696,13 +776,13 @@ func (u *UserDict) Save() error {
 		u.mu.RUnlock()
 		return nil
 	}
-	entries := make([]UserEntry, 0, u.total)
+	entries := make([]UserEntry, 0, int(u.total.Load()))
 	for _, bucket := range u.byKey {
 		for _, e := range bucket {
 			entries = append(entries, *e)
 		}
 	}
-	bigrams := make([]UserBigram, 0, u.bigramTotal)
+	bigrams := make([]UserBigram, 0, int(u.bigramTotal.Load()))
 	for _, bucket := range u.bigrams {
 		for _, b := range bucket {
 			bigrams = append(bigrams, *b)

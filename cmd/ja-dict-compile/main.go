@@ -27,6 +27,10 @@ const (
 	aCommit        = "4d418525b090cf49c219819d05a7e3cc2a4346eb"
 	aArchiveSHA256 = "9a4f66c3f4b6a80d59471eb7890209faf49a6c856e7a72c1a6f9b862266aa026"
 	aLicense       = "Apache-2.0"
+	// First-pass dev-only calibration (docs/ja-quality-gate.md). The other
+	// decoder parameters stay at the M1 defaults because the dev sweep showed
+	// no improvement or a regression; B keeps its uncalibrated initial profile.
+	aUnlistedFixed = 16000
 	bVersion       = "0.6.3.b-20111013"
 	bArchiveSHA256 = "cb37700dc9a77b953f2bf3b15b49cfecd67848530a2cf8abcb09b594ca5628cc"
 	bPackID        = "sora-ja-open-naist-0.6.3b"
@@ -580,7 +584,7 @@ func compileAzooKey(cfg config, stdout ioWriter) error {
 		Decoder: ja.PackDecoder{
 			BaseEdgePenalty:   0,
 			RuneLengthPenalty: 0,
-			UnlistedFixed:     15000,
+			UnlistedFixed:     aUnlistedFixed,
 			UnlistedPerRune:   500,
 			ConnUnlistedCost:  5000,
 			MaxSegmentRunes:   24,
@@ -589,7 +593,7 @@ func compileAzooKey(cfg config, stdout ioWriter) error {
 			BOSRid:            0,
 			UseEOS:            false,
 			EOSLid:            1316,
-			Calibrated:        false,
+			Calibrated:        true,
 		},
 		Sources: []ja.PackSource{{
 			ID:            "azookey_dictionary_storage",
@@ -643,7 +647,7 @@ func compileAzooKey(cfg config, stdout ioWriter) error {
 		},
 		Notes: []string{
 			"Built from a pinned public azooKey data snapshot. Review upstream composition notices before release.",
-			"Decoder penalties are M1 initial values and are not calibrated for production quality.",
+			"First-pass decoder calibration used the frozen v1 dev split (unlisted_fixed=16000, other parameters at their initial values); the holdout gate passed. See docs/ja-quality-gate.md.",
 		},
 	}
 	if err := ja.WriteManifest(filepath.Join(cfg.out, "manifest.json"), manifest); err != nil {

@@ -100,7 +100,8 @@ make test-cpp
 - Fcitx5/IBus 的 `sora-ja` 入口、后台加载提示、候选窗口代次保护和偏好热重载。
 - 独立日语偏好核心字段与设置页已实现；Fcitx5/IBus 尚未消费这些字段做热重载。
   NOTICE/许可清单、主包与可选数据包打包仍未完成。
-- 未知词/边界/EOS 校准与参数冻结；冻结质量集与 A/B 基线已建立（A 通过初始门，
-  B 未通过），见 [ja-quality-gate.md](ja-quality-gate.md)。
+- A 的首轮 dev-only 参数校准已写回 manifest（`unlisted_fixed=16000`，其余参数保持
+  初值）；B 仍未校准且未过门。质量集与 A/B 基线见
+  [ja-quality-gate.md](ja-quality-gate.md)。
 - C ABI 的异步后台装载接口与正式 C ABI 二进制基线归档（本次通过旧客户端源码
   重编译对比，尚未归档旧二进制文件本身）。

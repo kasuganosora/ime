@@ -35,7 +35,7 @@ go run ./cmd/ja-dict-compile -source azookey \
 |---|---:|---|
 | `system.jadict` | 8,366,957 | `40ad195882fc2d8fd2bb07b4ba273c45aea57da34349561e8f35ccec9d7b954a` |
 | `conn.bin` | 1,980,117 | `bd4fa7f7fa5da3d245a0a05ca0d16594a0e414317519d7706248a9f6eb79cd30` |
-| `manifest.json` | 3,434 | `83beebdad7c019cd84c83558a265641f6f11956b0bb70cafb7f7e43bfaecb77f` |
+| `manifest.json` | 3,526 | `d00276399b4de49613cfca8d32639ee438fe9b732734fce9d057f8d729d1837c` |
 | `LICENSE.azookey.txt` | 11,342 | `ab6edbdffd2a465a9641f953d7e7a0968a5df6bafcad6792f3f8457cdbe2f395` |
 
 产物未提交到源码仓库；正式的数据包发布与 Notice 清单仍需按计划 M4 处理。
@@ -64,7 +64,7 @@ go run ./cmd/ja-dict-compile -source azookey \
 | 词成本量化范围 | 782 .. 24375 |
 | 连接成本量化范围 | 0 .. 14971 |
 
-量化为 `q = roundToEven(-500 × float32 score)`，词成本与连接分数都用同一尺度；结果保留 15 位词成本/30000 禁转编码域。解码器固定边缘惩罚与未知词参数是 M1 初始值，**尚未按计划 §11.4 校准**。
+量化为 `q = roundToEven(-500 × float32 score)`，词成本与连接分数都用同一尺度；结果保留 15 位词成本/30000 禁转编码域。A 已完成首轮 dev-only 解码参数校准：`unlisted_fixed=16000`，其余参数保持初值，manifest 写入 `calibrated=true`；完整扫描与 holdout 验证见 [ja-quality-gate.md](ja-quality-gate.md)。
 
 `manifest.json` 新增 `trie_*` 构建统计（字符表大小、trie 分片、loudstxt3 分片、
 节点数、槽位数、非空组、记录数、空槽数）。词典与矩阵二进制哈希与加入 trie 校验前
@@ -126,9 +126,10 @@ go test ./core/japanese -run TestRealPackSessionProbe -count=1
 
 ## 当前缺口
 
-- 计划的 200 条核心词 + 100 条常用整句冻结质量集已建立，A 的初始 holdout 门通过；
-  见 [ja-quality-gate.md](ja-quality-gate.md)。未知词、边界与 EOS 参数仍未按计划
-  §11.4 做 dev-only 校准并写回 manifest；边界 F1 与符号/混合未知词组仍弱。
+- 计划的 200 条核心词 + 100 条常用整句冻结质量集已建立，A 的初始 holdout 门通过，
+  并完成首轮 dev-only 校准（`unlisted_fixed=16000`，其余参数未改）；见
+  [ja-quality-gate.md](ja-quality-gate.md)。校准只用 183 条 dev 样本，边界 F1 与
+  符号/多解等附加组仍弱，尚不能视为生产质量认证。
 - NAIST-jdic 的整数对照编译已实现，见 [ja-naist-build.md](ja-naist-build.md)；Mozc OSS 后备以及 `suggest` 仍未实现。
 - 日语 C ABI 与旧接口分派已接入，见 [ja-c-abi.md](ja-c-abi.md)；Fcitx5/IBus 日语入口与发布打包依赖尚未接入。
 - 该包尚未做发布级 Notice、性能/内存报告和安装升级/回滚验证。

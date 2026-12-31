@@ -313,6 +313,14 @@ func TestCompileAzooKeyRequiresValidTrie(t *testing.T) {
 	if err := m.VerifyFiles(out); err != nil {
 		t.Fatalf("verify pack files: %v", err)
 	}
+	d := m.Decoder
+	if d.BaseEdgePenalty != 0 || d.RuneLengthPenalty != 0 ||
+		d.UnlistedFixed != aUnlistedFixed || d.UnlistedPerRune != 500 ||
+		d.ConnUnlistedCost != 5000 || d.MaxSegmentRunes != 24 ||
+		d.MaxFallbackRunes != 32 || d.MaxCandidates != 32 ||
+		d.BOSRid != 0 || d.UseEOS || d.EOSLid != 1316 || !d.Calibrated {
+		t.Errorf("A decoder profile changed unexpectedly: %+v", d)
+	}
 	for _, key := range []string{
 		"trie_char_ids", "trie_shards", "trie_loudstxt3_shards", "trie_nodes",
 		"trie_shard_slots", "trie_non_empty_groups", "trie_records", "trie_empty_slots",

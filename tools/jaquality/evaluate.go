@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"text/tabwriter"
 	"unicode/utf8"
 
@@ -267,48 +269,75 @@ func Evaluate(ds *Dataset, rt *japanese.Runtime, visibleMax int) []CaseResult {
 	if visibleMax <= 0 {
 		visibleMax = japanese.MaxCandidateLimit
 	}
-	out := make([]CaseResult, 0, len(ds.Cases))
-	for _, c := range ds.Cases {
-		decoded := rt.Convert(c.Reading)
-		visible := rt.VisibleCandidates(c.Reading, visibleMax)
-		r := CaseResult{
-			Case:         c,
-			DecoderTop1:  firstCandidateSurface(decoded),
-			DecoderTop5:  topCandidateSurfaces(decoded, 5),
-			VisibleTop1:  firstVisibleSurface(visible),
-			VisibleTop5:  topVisibleSurfaces(visible, 5),
-			NoCandidates: len(decoded) == 0,
-		}
-		r.DecoderTop1Hit = containsSurface(c.Accept, r.DecoderTop1)
-		r.DecoderTop5Hit = anySurfaceIn(c.Accept, r.DecoderTop5)
-		r.VisibleTop1Hit = containsSurface(c.Accept, r.VisibleTop1)
-		r.VisibleTop5Hit = anySurfaceIn(c.Accept, r.VisibleTop5)
-		if len(decoded) > 0 {
-			r.DecoderTop1Segments = make([]string, 0, len(decoded[0].Segments))
-			for _, seg := range decoded[0].Segments {
-				r.DecoderTop1Segments = append(r.DecoderTop1Segments, seg.Surface)
-				if seg.Unlisted {
-					r.Top1Unlisted = true
-				}
-			}
-		}
-		for _, candidate := range visible {
-			if !candidate.HasCost {
-				r.VisibleHasSynthesized = true
-			}
-		}
-		if len(c.Boundaries) > 0 {
-			r.BoundaryAnnotated = true
-			predicted := []int(nil)
-			if len(decoded) > 0 {
-				predicted = boundaryOffsets(decoded[0].Segments)
-			}
-			r.BoundaryTP, r.BoundaryFP, r.BoundaryFN = boundaryCounts(c.Boundaries, predicted)
-			r.BoundaryF1 = f1(r.BoundaryTP, r.BoundaryFP, r.BoundaryFN)
-		}
-		out = append(out, r)
+	out := make([]CaseResult, len(ds.Cases))
+	workers := runtime.GOMAXPROCS(0)
+	if workers > len(ds.Cases) {
+		workers = len(ds.Cases)
 	}
+	if workers <= 0 {
+		workers = 1
+	}
+	jobs := make(chan int)
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		go func() {
+			defer wg.Done()
+			for idx := range jobs {
+				out[idx] = evaluateCase(ds.Cases[idx], rt, visibleMax)
+			}
+		}()
+	}
+	for i := range ds.Cases {
+		jobs <- i
+	}
+	close(jobs)
+	wg.Wait()
 	return out
+}
+
+// evaluateCase is independent and safe to run concurrently: Converter.Convert
+// and Runtime.VisibleCandidates are read-only, and results are written by
+// index so report order remains the fixed dataset order.
+func evaluateCase(c Case, rt *japanese.Runtime, visibleMax int) CaseResult {
+	decoded := rt.Convert(c.Reading)
+	visible := rt.VisibleCandidates(c.Reading, visibleMax)
+	r := CaseResult{
+		Case:         c,
+		DecoderTop1:  firstCandidateSurface(decoded),
+		DecoderTop5:  topCandidateSurfaces(decoded, 5),
+		VisibleTop1:  firstVisibleSurface(visible),
+		VisibleTop5:  topVisibleSurfaces(visible, 5),
+		NoCandidates: len(decoded) == 0,
+	}
+	r.DecoderTop1Hit = containsSurface(c.Accept, r.DecoderTop1)
+	r.DecoderTop5Hit = anySurfaceIn(c.Accept, r.DecoderTop5)
+	r.VisibleTop1Hit = containsSurface(c.Accept, r.VisibleTop1)
+	r.VisibleTop5Hit = anySurfaceIn(c.Accept, r.VisibleTop5)
+	if len(decoded) > 0 {
+		r.DecoderTop1Segments = make([]string, 0, len(decoded[0].Segments))
+		for _, seg := range decoded[0].Segments {
+			r.DecoderTop1Segments = append(r.DecoderTop1Segments, seg.Surface)
+			if seg.Unlisted {
+				r.Top1Unlisted = true
+			}
+		}
+	}
+	for _, candidate := range visible {
+		if !candidate.HasCost {
+			r.VisibleHasSynthesized = true
+		}
+	}
+	if len(c.Boundaries) > 0 {
+		r.BoundaryAnnotated = true
+		predicted := []int(nil)
+		if len(decoded) > 0 {
+			predicted = boundaryOffsets(decoded[0].Segments)
+		}
+		r.BoundaryTP, r.BoundaryFP, r.BoundaryFN = boundaryCounts(c.Boundaries, predicted)
+		r.BoundaryF1 = f1(r.BoundaryTP, r.BoundaryFP, r.BoundaryFN)
+	}
+	return r
 }
 
 func firstCandidateSurface(cands []ja.Candidate) string {

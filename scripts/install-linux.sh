@@ -183,37 +183,64 @@ Layout=
 [Groups/0/Items/1]
 Name=sora
 Layout=
-EOF
-    elif ! grep -q '^Name=sora$' "$profile"; then
-      local next
-      next="$(grep -c '^\[Groups/0/Items/' "$profile" || true)"
-      as_desktop_user tee -a "$profile" >/dev/null <<EOF
 
-[Groups/0/Items/${next}]
-Name=sora
+[Groups/0/Items/2]
+Name=sora-ja
 Layout=
 EOF
+    else
+      local engine next
+      for engine in sora sora-ja; do
+        if grep -q "^Name=${engine}$" "$profile"; then
+          continue
+        fi
+        next="$(grep -c '^\[Groups/0/Items/' "$profile" || true)"
+        as_desktop_user tee -a "$profile" >/dev/null <<EOF
+
+[Groups/0/Items/${next}]
+Name=${engine}
+Layout=
+EOF
+      done
     fi
   fi
 
   if need_cmd gsettings; then
-    local current
+    local changed engine current
     current="$(as_desktop_user gsettings get org.freedesktop.ibus.general preload-engines 2>/dev/null || true)"
-    if [[ -n "$current" && "$current" != *"'sora'"* ]]; then
-      if [[ "$current" == "@as []" || "$current" == "[]" ]]; then
-        as_desktop_user gsettings set org.freedesktop.ibus.general preload-engines "['sora']" >/dev/null 2>&1 || true
-      else
-        as_desktop_user gsettings set org.freedesktop.ibus.general preload-engines "${current%]}, 'sora']" >/dev/null 2>&1 || true
+    if [[ -n "$current" ]]; then
+      changed=0
+      for engine in sora sora-ja; do
+        if [[ "$current" != *"'${engine}'"* ]]; then
+          if [[ "$current" == "@as []" || "$current" == "[]" ]]; then
+            current="['${engine}']"
+          else
+            current="${current%]}, '${engine}']"
+          fi
+          changed=1
+        fi
+      done
+      if [[ "$changed" -eq 1 ]]; then
+        as_desktop_user gsettings set org.freedesktop.ibus.general preload-engines "$current" >/dev/null 2>&1 || true
       fi
     fi
 
     local sources
     sources="$(as_desktop_user gsettings get org.gnome.desktop.input-sources sources 2>/dev/null || true)"
-    if [[ -n "$sources" && "$sources" != *"'sora'"* ]]; then
-      if [[ "$sources" == "@a(ss) []" || "$sources" == "[]" ]]; then
-        as_desktop_user gsettings set org.gnome.desktop.input-sources sources "[('xkb', 'us'), ('ibus', 'sora')]" >/dev/null 2>&1 || true
-      else
-        as_desktop_user gsettings set org.gnome.desktop.input-sources sources "${sources%]}, ('ibus', 'sora')]" >/dev/null 2>&1 || true
+    if [[ -n "$sources" ]]; then
+      changed=0
+      for engine in sora sora-ja; do
+        if [[ "$sources" != *"('ibus', '${engine}')"* ]]; then
+          if [[ "$sources" == "@a(ss) []" || "$sources" == "[]" ]]; then
+            sources="[('xkb', 'us'), ('ibus', '${engine}')]"
+          else
+            sources="${sources%]}, ('ibus', '${engine}')]"
+          fi
+          changed=1
+        fi
+      done
+      if [[ "$changed" -eq 1 ]]; then
+        as_desktop_user gsettings set org.gnome.desktop.input-sources sources "$sources" >/dev/null 2>&1 || true
       fi
     fi
   fi
@@ -237,14 +264,14 @@ if "sora" in text or "imecore" in text:
     for blk in blocks:
         m = re.match(r"^\[(Groups/\d+)/Items/\d+\]\r?\n", blk)
         if m:
-            if re.search(r"(?m)^Name=(sora|imecore)\s*$", blk):
+            if re.search(r"(?m)^Name=(sora-ja|sora|imecore)\s*$", blk):
                 continue
             grp = m.group(1)
             idx = item_idx.get(grp, 0)
             item_idx[grp] = idx + 1
             blk = re.sub(r"^\[Groups/\d+/Items/\d+\]", f"[{grp}/Items/{idx}]", blk, count=1)
         else:
-            blk = re.sub(r"(?m)^DefaultIM=(sora|imecore)\s*$", "DefaultIM=", blk)
+            blk = re.sub(r"(?m)^DefaultIM=(sora-ja|sora|imecore)\s*$", "DefaultIM=", blk)
         kept.append(blk)
     path.write_text("".join(kept).lstrip("\r\n"), encoding="utf-8", errors="surrogateescape")
 PY
@@ -253,13 +280,13 @@ PY
   if need_cmd gsettings && need_cmd python3; then
     local current cleaned
     current="$(as_desktop_user gsettings get org.freedesktop.ibus.general preload-engines 2>/dev/null || true)"
-    if [[ -n "$current" && "$current" == *"'sora'"* ]]; then
+    if [[ -n "$current" && ( "$current" == *"'sora'"* || "$current" == *"'sora-ja'"* ) ]]; then
       cleaned="$(python3 - "$current" <<'PY'
 import ast, sys
 raw = sys.argv[1].strip()
 if raw.startswith("@as "):
     raw = raw[4:]
-items = [x for x in ast.literal_eval(raw) if x != "sora"]
+items = [x for x in ast.literal_eval(raw) if x not in ("sora", "sora-ja")]
 print("@as []" if not items else repr(items))
 PY
 )" || cleaned=""
@@ -270,13 +297,13 @@ PY
 
     local sources cleaned_sources
     sources="$(as_desktop_user gsettings get org.gnome.desktop.input-sources sources 2>/dev/null || true)"
-    if [[ -n "$sources" && "$sources" == *"'sora'"* ]]; then
+    if [[ -n "$sources" && ( "$sources" == *"'sora'"* || "$sources" == *"'sora-ja'"* ) ]]; then
       cleaned_sources="$(python3 - "$sources" <<'PY'
 import ast, sys
 raw = sys.argv[1].strip()
 if raw.startswith("@a(ss) "):
     raw = raw[7:]
-items = [x for x in ast.literal_eval(raw) if x != ("ibus", "sora")]
+items = [x for x in ast.literal_eval(raw) if x not in (("ibus", "sora"), ("ibus", "sora-ja"))]
 print("@a(ss) []" if not items else repr(items))
 PY
 )" || cleaned_sources=""
@@ -306,17 +333,21 @@ Installed Sora for Fcitx5 and IBus.
 
 Enable Fcitx5:
   1. Restart Fcitx5, or log out and back in.
-  2. Open fcitx5-configtool and add Sora.
-  3. Switch to Sora, then type pinyin such as nihao.
+  2. Open fcitx5-configtool and add Sora (Chinese) or Sora 日本語 (Japanese).
+  3. Switch to Sora, then type pinyin such as nihao; Sora 日本語 accepts romaji such as nihongo.
 
 Enable IBus (GNOME / Ubuntu / Fedora / XFCE):
-  1. On GNOME: open Settings -> Keyboard -> Input Sources -> Add -> Chinese -> Sora
+  1. On GNOME: open Settings -> Keyboard -> Input Sources -> Add -> Chinese -> Sora,
+     or Japanese -> Sora 日本語
      (if not already added automatically; on Wayland, log out and back in if needed).
   2. On non-GNOME desktops: run 'ibus restart', open 'ibus-setup', and add Sora.
-  3. Switch to Sora, then type pinyin such as nihao.
+  3. Switch to Sora, then type pinyin such as nihao; Sora 日本語 accepts romaji.
 
 Preferences: ${PREFIX}/bin/sora-preferences
 Dictionaries: ${PREFIX}/share/imecore
+Japanese data: ${PREFIX}/share/imecore/ja (manifest.json, system.jadict, conn.bin)
+  Without a Japanese data pack, Sora 日本語 stays registered, shows a loading error at
+  a text field, and passes typed keys through unchanged.
 User dictionary: \$XDG_DATA_HOME/imecore/user.dict or ~/.local/share/imecore/user.dict
 EOF
 }

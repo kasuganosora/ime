@@ -1,8 +1,10 @@
 # Sora
 
-Sora 是一套可以直接安装使用的中文拼音输入法。Linux 上支持 Fcitx5 和 IBus。仓库已经带好预索引完成的开源词典与语言模型（227 万词条、320 万搭配边与下一词联想表），通过只读零拷贝 `mmap` 直接映射文件页，核心词库加载不到 1 毫秒，进程私有常驻内存（`RssAnon`）低于 10 MB，安装后就能打字，不必再下载词库或重新训练。
+Sora 是一套可以直接安装使用的中文拼音输入法。Linux 上支持 Fcitx5 和 IBus，并提供独立的 **Sora 日本語** 日语输入源（日语数据由公开词典快照编译的可选包提供）。仓库已经带好预索引完成的开源词典与语言模型（227 万词条、320 万搭配边与下一词联想表），通过只读零拷贝 `mmap` 直接映射文件页，核心词库加载不到 1 毫秒，进程私有常驻内存（`RssAnon`）低于 10 MB，安装后就能打字，不必再下载词库或重新训练。
 
 在输入法列表中切换到 **Sora**，输入 `nihao`，按空格上屏「你好」。也可以按 `1`–`9`（或小键盘数字键）直接选中当前页的候选词。Fcitx5 与 IBus 引擎均可在 30 毫秒内完成冷启动并就绪输入（无词库加载盲窗），同时在系统顶栏、托盘状态区（StatusArea / Kimpanel）或语言栏提供实时状态菜单与矢量图标（切换中英文、简繁体、中英文标点、全半角，以及一键打开首选项）。
+
+输入法列表中还会出现 **Sora 日本語**。安装可选日语数据包后，输入 `nihongo`、按空格、再按回车即可上屏「日本語」；未安装数据时该输入源仍然可见，在输入框中会显示数据缺失提示并让按键直通，中文输入不受影响。
 
 [![在 IBus 中输入 nihao，第一页显示 9 个候选词，首选为「你好」](https://cdn.jsdelivr.net/gh/kasuganosora/ime@a34c8a9a02fe97b86ef7c94c725a01c64ac33cde/docs/images/input.png)](docs/images/input.png)
 
@@ -12,7 +14,7 @@ Sora 是一套可以直接安装使用的中文拼音输入法。Linux 上支持
 
 ### 安装二进制包（推荐）
 
-可以从 [GitHub Releases](https://github.com/kasuganosora/ime/releases/latest) 直接安装预编译好的 `.deb` 或 `.rpm` 安装包。单个 `sora-ime` 安装包内同时包含 **Fcitx5 插件、IBus 引擎、预索引零拷贝词库与首选项图形窗口**，并仅按需依赖 `ibus | fcitx5`（不会在已使用 Fcitx5 的桌面上强制拉取 `ibus` 守护进程，反之亦然）。
+可以从 [GitHub Releases](https://github.com/kasuganosora/ime/releases/latest) 直接安装预编译好的 `.deb` 或 `.rpm` 安装包。单个 `sora-ime` 安装包内同时包含 **Fcitx5 插件、IBus 引擎、预索引零拷贝词库与首选项图形窗口**，并仅按需依赖 `ibus | fcitx5`（不会在已使用 Fcitx5 的桌面上强制拉取 `ibus` 守护进程，反之亦然）。可选包 `sora-ime-ja` 单独提供日语词典数据与许可证；安装后即可使用 **Sora 日本語** 输入源。
 
 #### 1. 命令行一键下载安装（自动识别 `x86_64` / `ARM64` 并获取最新 Release）
 
@@ -39,6 +41,30 @@ VER="$(basename "$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.
 sudo zypper --no-gpg-checks install "https://github.com/kasuganosora/ime/releases/download/v${VER}/sora-ime-${VER}-1.$(uname -m).rpm"
 ```
 
+**可选日语数据包（需先安装上面对应版本的主包）：**
+
+**Ubuntu 24.04+ / Debian 13+：**
+
+```bash
+VER="$(basename "$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/kasuganosora/ime/releases/latest)" | sed 's/^v//')"
+curl -fLO "https://github.com/kasuganosora/ime/releases/download/v${VER}/sora-ime-ja_${VER}-1_all.deb"
+sudo apt install "./sora-ime-ja_${VER}-1_all.deb"
+```
+
+**Fedora 41+ / RHEL：**
+
+```bash
+VER="$(basename "$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/kasuganosora/ime/releases/latest)" | sed 's/^v//')"
+sudo dnf install "https://github.com/kasuganosora/ime/releases/download/v${VER}/sora-ime-ja-${VER}-1.noarch.rpm"
+```
+
+**openSUSE Tumbleweed / Leap：**
+
+```bash
+VER="$(basename "$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/kasuganosora/ime/releases/latest)" | sed 's/^v//')"
+sudo zypper --no-gpg-checks install "https://github.com/kasuganosora/ime/releases/download/v${VER}/sora-ime-ja-${VER}-1.noarch.rpm"
+```
+
 #### 2. 手动下载安装与校验
 
 前往 [GitHub Releases](https://github.com/kasuganosora/ime/releases/latest)（或 [GitHub Actions → Linux Packages](https://github.com/kasuganosora/ime/actions/workflows/packages.yml) 最新构建的 `sora-ime-packages` 产物）下载对应架构的安装包：
@@ -50,7 +76,7 @@ sudo zypper --no-gpg-checks install "https://github.com/kasuganosora/ime/release
 | Fedora / RHEL / openSUSE | `x86_64` | `sora-ime-<version>-1.x86_64.rpm` | `sudo dnf install ./sora-ime-*.x86_64.rpm` 或 `sudo zypper install ./sora-ime-*.x86_64.rpm` |
 | Fedora / RHEL / openSUSE | `ARM64` (`aarch64`) | `sora-ime-<version>-1.aarch64.rpm` | `sudo dnf install ./sora-ime-*.aarch64.rpm` 或 `sudo zypper install ./sora-ime-*.aarch64.rpm` |
 
-如果同时下载了 `SHA256SUMS`，可在安装前校验完整性：
+如果同时下载了 `SHA256SUMS`，可在安装前校验完整性。`sora-ime-ja` 数据包不区分架构，文件名为 `sora-ime-ja_<version>-1_all.deb` 与 `sora-ime-ja-<version>-1.noarch.rpm`，同样参与校验：
 
 ```bash
 sha256sum --ignore-missing -c SHA256SUMS
@@ -66,7 +92,7 @@ sha256sum --ignore-missing -c SHA256SUMS
 | Linux | `x86_64` (`amd64`) | `libimecore-<version>-linux-amd64.tar.gz` | `lib/libimecore.so.0.<version>`（含 `.so.0` / `.so` 软链）、`lib/pkgconfig/imecore.pc`、`bin/imecore-cli`、`include/`、`cmake/`、`dicts/*.bin` |
 | Linux | `ARM64` (`arm64`) | `libimecore-<version>-linux-arm64.tar.gz` | 同上（`aarch64` 动态库与 CLI） |
 
-解压后即可通过内置的 `cmake/imecoreConfig.cmake`（`cmake -Dimecore_DIR=<解压目录>/cmake` + `find_package(imecore REQUIRED)` → `target_link_libraries(app PRIVATE imecore::imecore)`）或 `pkg-config` 直接链接，并将运行时词典目录指向解压包内的 `dicts/`。也可在本地生成同款预编译包：
+解压后即可通过内置的 `cmake/imecoreConfig.cmake`（`cmake -Dimecore_DIR=<解压目录>/cmake` + `find_package(imecore REQUIRED)` → `target_link_libraries(app PRIVATE imecore::imecore)`）或 `pkg-config` 直接链接，并将运行时词典目录指向解压包内的 `dicts/`。默认 SDK 只包含中文核心、词库与模型，不包含日语数据包。也可在本地生成同款预编译包：
 
 ```bash
 make sdk                         # Linux / macOS（输出至 dist/libimecore-*.tar.gz）
@@ -83,7 +109,7 @@ cd ime
 ./scripts/install-linux.sh
 ```
 
-脚本会安装编译依赖和 Fcitx5、IBus，编译输入法，再装到系统目录。默认前缀是 `/usr`，需要时会调用 `sudo`。
+脚本会安装编译依赖和 Fcitx5、IBus，编译输入法，再装到系统目录，并把 Sora 与 Sora 日本語 注册进当前桌面输入法列表。默认前缀是 `/usr`，需要时会调用 `sudo`。日语词典数据不随源码脚本下载，可用下方的可选步骤准备。
 
 也可以手动安装。Ubuntu / Debian 先装依赖：
 
@@ -105,22 +131,36 @@ sudo make install
 sudo ldconfig
 ```
 
+可选日语数据（源码安装，使用固定公开 azooKey 快照并附带许可证）：
+
+```bash
+./scripts/build-ja-pack.sh --out build/ja-pack
+sudo make install-ja
+# 单独移除日语数据（主包与中文数据保持不动）：
+sudo make uninstall-ja
+```
+
 如需在本地打包 `.deb` 或 `.rpm`（结果输出到 `dist/`）：
 
 ```bash
-make deb   # 生成 dist/sora-ime_<version>-1_<arch>.deb
-make rpm   # 原生 rpmbuild 或通过 Fedora 41 容器生成 dist/sora-ime-<version>-1.<arch>.rpm
+make deb   # 生成 dist/sora-ime_*_<arch>.deb 与 dist/sora-ime-ja_*_all.deb
+make rpm   # 原生 rpmbuild 或通过 Fedora 41 容器生成主包与 dist/sora-ime-ja-*.noarch.rpm
 ```
+
+公开日语数据的固定源/哈希、许可证/NOTICE、两个包的依赖关系与安装/卸载验证见
+[docs/ja-linux-packaging.md](docs/ja-linux-packaging.md)。
 
 ## 启用
 
-源码安装脚本会自动把 Sora 加进当前桌面用户的输入法列表（含 GNOME 输入源、IBus 预加载引擎与 Fcitx5 配置）。通过 `.deb` / `.rpm` 安装或切换列表里还没有它时：
+源码安装脚本会自动把 **Sora** 与 **Sora 日本語** 加进当前桌面用户的输入法列表（含 GNOME 输入源、IBus 预加载引擎与 Fcitx5 配置）。通过 `.deb` / `.rpm` 安装或切换列表里还没有它们时：
 
-1. GNOME（Ubuntu / Fedora）：打开「设置 → 键盘 → 输入源」，添加 **中文 → Sora**（Wayland 会话下若未刷新，重新登录即可）。
-2. 其他 IBus 桌面：执行 `ibus restart`，打开 `ibus-setup`，添加 **Sora**。
-3. Fcitx5（KDE Plasma / Wayland / X11）：重启 Fcitx5（或执行 `fcitx5-remote -r`），打开 `fcitx5-configtool`，添加 **Sora**。
+1. GNOME（Ubuntu / Fedora）：打开「设置 → 键盘 → 输入源」，添加 **中文 → Sora** 或 **日语 → Sora 日本語**（Wayland 会话下若未刷新，重新登录即可）。
+2. 其他 IBus 桌面：执行 `ibus restart`，打开 `ibus-setup`，添加 **Sora** 或 **Sora 日本語**。
+3. Fcitx5（KDE Plasma / Wayland / X11）：重启 Fcitx5（或执行 `fcitx5-remote -r`），打开 `fcitx5-configtool`，添加 **Sora** 或 **Sora 日本語**。
 
 切换到 Sora 后，除了全拼，也可以直接使用简拼、混拼和常见的 `v/ü`、`u→ü` 习惯拼写。例如 `bjdx` 可以输入「北京大学」，`srf`、`sruf`、`shrfa` 都可以输入「输入法」，`xvexi` 可以输入「学习」，`luse`、`nuhai` 可以输入「绿色」「女孩」，`zhly` 或 `zly` 可以输入「张靓颖」，`wcnm` 可以输入「我操你妈」或「我草泥马」。
+
+**Sora 日本語** 需要可选日语数据包 `sora-ime-ja`。未安装时入口仍然可见；切换到该输入源并聚焦文本框会显示“辞書を読み込めません…”提示、按键直通，中文输入不受影响。安装数据包或 `make install-ja` 后重新激活日语输入源即可加载，无需重装输入引擎。
 
 ## 首选项
 
@@ -137,6 +177,7 @@ make rpm   # 原生 rpmbuild 或通过 Fedora 41 容器生成 dist/sora-ime-<ver
 - **「用户词典」**提供自定义词条的可视化增删改查、优先级切换（置顶 / 优先 / 普通 / 补充）、拼音留空自动推导与连写自动分词，并内置独立拼音输入条与剪贴板粘贴（`Ctrl+V` /「粘贴」按钮），保存后在运行中的 Fcitx5 与 IBus 引擎内毫秒级无感热重载。
 - 「用户数据」可查看当前个人自学习词库与置顶词统计，或暂停学习、分段组词与前后词搭配记录。「常规」中的动态排序控制是否使用学习记录，关闭后仍保留手动置顶。
 - 「快捷键」可单独开关 Shift 和 Ctrl+空格。系统或应用占用的快捷键可能不会传给输入法。
+- 「日语」页可单独设置日语入口的初始语言、全半角、标点、读音显示与每页候选数，保存后同样实时生效。
 
 点击「保存」后立即生效，无需离开或重新聚焦当前输入框。IBus 和 Fcitx5 共用 `${XDG_CONFIG_HOME:-~/.config}/imecore/preferences.json` 与 `custom.dict.yaml`。点击「恢复默认」不会删除自定义词典与已有学习词库。繁体模式只转换普通拼音的显示和上屏文字，简繁体共享学习记录。
 

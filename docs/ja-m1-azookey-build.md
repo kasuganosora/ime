@@ -38,7 +38,9 @@ go run ./cmd/ja-dict-compile -source azookey \
 | `manifest.json` | 3,526 | `d00276399b4de49613cfca8d32639ee438fe9b732734fce9d057f8d729d1837c` |
 | `LICENSE.azookey.txt` | 11,342 | `ab6edbdffd2a465a9641f953d7e7a0968a5df6bafcad6792f3f8457cdbe2f395` |
 
-产物未提交到源码仓库；正式的数据包发布与 Notice 清单仍需按计划 M4 处理。
+产物未提交到源码仓库；数据包由 `scripts/build-ja-pack.sh` 从固定源重建，
+NOTICE/许可证与 Debian/RPM 打包见 [ja-linux-packaging.md](ja-linux-packaging.md)；
+正式发布仍需完成权利确认与真实包验收。
 
 ## 编译统计
 
@@ -133,5 +135,7 @@ go test ./core/japanese -run TestRealPackSessionProbe -count=1
 - NAIST-jdic 的整数对照编译已实现，见 [ja-naist-build.md](ja-naist-build.md)；Mozc OSS 后备以及 `suggest` 仍未实现。
 - 日语 C ABI 与旧接口分派已接入，见 [ja-c-abi.md](ja-c-abi.md)；Fcitx5 与 IBus
   日语入口均已实现并通过真实 D-Bus 测试，见 [ja-linux-fcitx5.md](ja-linux-fcitx5.md)、
-  [ja-linux-ibus.md](ja-linux-ibus.md)。发布打包依赖尚未接入。
-- 该包尚未做发布级 Notice、性能/内存报告和安装升级/回滚验证。
+  [ja-linux-ibus.md](ja-linux-ibus.md)。可选数据包、NOTICE/许可证声明与
+  Debian/RPM 打包脚本已接入，见 [ja-linux-packaging.md](ja-linux-packaging.md)。
+- 该包尚未完成上游组成权利的最终确认、真实安装包桌面验收、性能/内存报告和
+  升级/回滚验证。

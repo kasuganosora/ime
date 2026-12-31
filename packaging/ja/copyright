@@ -1,0 +1,26 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: azooKey_dictionary_storage
+Upstream-Contact: https://github.com/azooKey/azooKey_dictionary_storage
+Source: https://github.com/azooKey/azooKey_dictionary_storage/tree/4d418525b090cf49c219819d05a7e3cc2a4346eb
+Comment: The Japanese dictionary under usr/share/imecore/ja is compiled from
+ this pinned public snapshot by Sora's cmd/ja-dict-compile. See NOTICE for
+ modification details.
+
+Files: usr/share/imecore/ja/*
+Copyright: 2024 Miwa / ensan
+License: Apache-2.0
+ The complete Apache License 2.0 text is installed at
+ /usr/share/imecore/ja/LICENSE.azookey.txt and is also available at
+ /usr/share/common-licenses/Apache-2.0 on Debian systems.
+
+Files: usr/share/doc/sora-ime-ja/NOTICE
+Copyright: Sora Contributors
+License: GPL-3.0-or-later
+ On Debian systems, the complete text of the GNU General Public License
+ version 3 can be found in /usr/share/common-licenses/GPL-3.
+
+Files: usr/share/doc/sora-ime-ja/copyright
+Copyright: Sora Contributors
+License: GPL-3.0-or-later
+ On Debian systems, the complete text of the GNU General Public License
+ version 3 can be found in /usr/share/common-licenses/GPL-3.

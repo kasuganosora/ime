@@ -1,0 +1,24 @@
+Sora Japanese data pack (sora-ime-ja)
+=====================================
+
+This package contains a compiled derivative of the azooKey dictionary storage
+snapshot used to build Sora's offline Japanese input support.
+
+Upstream project: azooKey/azooKey_dictionary_storage
+Upstream commit: 4d418525b090cf49c219819d05a7e3cc2a4346eb
+Upstream source: https://github.com/azooKey/azooKey_dictionary_storage/tree/4d418525b090cf49c219819d05a7e3cc2a4346eb
+Source archive SHA-256: 9a4f66c3f4b6a80d59471eb7890209faf49a6c856e7a72c1a6f9b862266aa026
+Upstream license: Apache License 2.0
+Upstream copyright: Copyright 2024 Miwa / ensan
+
+A copy of the upstream license is installed with the data at
+/usr/share/imecore/ja/LICENSE.azookey.txt.
+
+Modifications by Sora:
+  Sora's cmd/ja-dict-compile validated the upstream LOUDS trie, word entries
+  and connection matrix, then compiled them into Sora's JDCT v1 dictionary,
+  IMCN v1 connection matrix and manifest. The manifest records source hashes,
+  cost conversion parameters, decoder settings and capabilities. No data from
+  a private dictionary is included.
+
+Build tool source: https://github.com/kasuganosora/ime

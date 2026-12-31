@@ -110,8 +110,9 @@ make test-ibus     # IBus 中文回归 + 日语正常/缺数据脚本
 
 ## 尚未完成
 
-- 日语数据可选包、主包/NOTICE/许可清单、安装升级/回滚与真实发布打包未完成
-  （RPM 文件清单已包含 `sora-ja.conf`，但未构建 RPM/Deb 验证）；
+- 可选数据包 `sora-ime-ja`、NOTICE/许可证声明以及 Debian/RPM 打包脚本已接入，
+  见 [ja-linux-packaging.md](ja-linux-packaging.md)；通过已安装包进行的真实桌面
+  会话回归、升级/回滚和版本目录原子切换仍未完成；
 - 慢盘/冷缓存下连续 ASCII latch 的真实文件延迟测试（Fcitx5 与 IBus 均待补）、
   fcitx5-configtool ExternalOption 验证、候选过期回调的 UI 级压力测试仍待补；
 - 真实公开 azooKey 大包在 Fcitx5 中的内存/就绪延迟与跨进程资源验收尚未进行。

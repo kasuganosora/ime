@@ -82,4 +82,5 @@ cd cmd/sora-preferences && go test ./...
 
 ## 尚未完成
 
-- 主包/可选数据包、manifest/NOTICE 与发布级验收。
+- 发布级安装/升级/回滚与通过已安装包完成的桌面验收；打包与 NOTICE 状态见
+  [ja-linux-packaging.md](ja-linux-packaging.md)。

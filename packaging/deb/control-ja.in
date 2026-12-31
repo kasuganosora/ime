@@ -1,0 +1,14 @@
+Package: sora-ime-ja
+Version: @DEB_VERSION@
+Section: utils
+Priority: optional
+Architecture: all
+Installed-Size: @INSTALLED_SIZE@
+Maintainer: Sora Contributors <https://github.com/kasuganosora/ime>
+Homepage: https://github.com/kasuganosora/ime
+Depends: sora-ime (= @DEB_VERSION@)
+Description: Sora Japanese dictionary data
+ Japanese input dictionary data for the Sora 日本語 Fcitx5 and IBus input
+ sources. It contains the compiled public azooKey snapshot (Apache-2.0) and
+ its license notice. Install the sora-ime package for the input engines and
+ the preferences application.

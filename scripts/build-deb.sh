@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build a reproducible Debian/Ubuntu .deb package for Sora (Fcitx5 + IBus + preferences).
+# Build Debian/Ubuntu .deb packages for Sora (Fcitx5 + IBus + preferences) and
+# the optional Japanese dictionary data package.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -10,13 +11,18 @@ usage() {
   cat <<'EOF'
 Usage: ./scripts/build-deb.sh
 
-Build dist/sora-ime_<version>-<release>_<arch>.deb on Debian or Ubuntu.
+Build dist/sora-ime_<version>-<release>_<arch>.deb and, by default,
+dist/sora-ime-ja_<version>-<release>_all.deb on Debian or Ubuntu.
 
 Environment:
   VERSION       upstream version override (default: exact git v* tag or Makefile VERSION)
   DEB_RELEASE   Debian package revision (default: 1)
   DIST_DIR      output directory (default: ./dist)
   SKIP_BUILD    if 1, package existing ./build artifacts without rebuilding
+  SORA_WITH_JA  if 0, build only the main sora-ime package (default: 1)
+  SORA_JA_PACK_DIR  use an existing compiled Japanese pack instead of building one
+  SORA_JA_SOURCE_ARCHIVE  local pinned azooKey tar.gz passed to build-ja-pack.sh
+  SORA_JA_VERIFY_REBUILD  if 1, compile the Japanese pack twice and compare bytes
 EOF
 }
 
@@ -73,6 +79,34 @@ WORK="$(mktemp -d)"
 trap 'rm -rf -- "$WORK"' EXIT
 
 cd "$ROOT"
+
+JA_PACK_DIR=""
+if [[ "${SORA_WITH_JA:-1}" != "0" ]]; then
+  JA_PACK_DIR="${SORA_JA_PACK_DIR:-}"
+  if [[ -z "$JA_PACK_DIR" ]]; then
+    JA_PACK_DIR="$WORK/ja-pack"
+    ja_pack_args=(--out "$JA_PACK_DIR")
+    if [[ "${SORA_JA_VERIFY_REBUILD:-0}" == "1" ]]; then
+      ja_pack_args+=(--verify-rebuild)
+    fi
+    "$ROOT/scripts/build-ja-pack.sh" "${ja_pack_args[@]}"
+  fi
+  for file in manifest.json system.jadict conn.bin LICENSE.azookey.txt; do
+    if [[ ! -s "$JA_PACK_DIR/$file" ]]; then
+      echo "Japanese pack is missing required file: $JA_PACK_DIR/$file" >&2
+      exit 1
+    fi
+  done
+  grep -q '"pack_id": "sora-ja-open-azookey-4d418525b090"' "$JA_PACK_DIR/manifest.json" || {
+    echo "Japanese pack is not the pinned public azooKey snapshot" >&2
+    exit 1
+  }
+  grep -q '"archive_sha256": "9a4f66c3f4b6a80d59471eb7890209faf49a6c856e7a72c1a6f9b862266aa026"' \
+    "$JA_PACK_DIR/manifest.json" || {
+    echo "Japanese pack source archive hash does not match the pinned azooKey snapshot" >&2
+    exit 1
+  }
+fi
 
 if [[ "${SKIP_BUILD:-0}" != "1" ]]; then
   PKG_BUILD_DIR="$WORK/build"
@@ -170,3 +204,34 @@ rm -f "$OUT_DEB"
 dpkg-deb --root-owner-group -Zxz -z3 --build "$STAGE" "$OUT_DEB"
 
 echo "Built $OUT_DEB"
+
+if [[ -n "$JA_PACK_DIR" ]]; then
+  JA_STAGE="$WORK/debian/sora-ime-ja"
+  mkdir -p "$JA_STAGE/DEBIAN" \
+           "$JA_STAGE/usr/share/imecore/ja" \
+           "$JA_STAGE/usr/share/doc/sora-ime-ja"
+  install -m 0644 \
+    "$JA_PACK_DIR/manifest.json" \
+    "$JA_PACK_DIR/system.jadict" \
+    "$JA_PACK_DIR/conn.bin" \
+    "$JA_PACK_DIR/LICENSE.azookey.txt" \
+    "$JA_STAGE/usr/share/imecore/ja/"
+  install -m 0644 "$ROOT/packaging/ja/NOTICE" "$JA_STAGE/usr/share/doc/sora-ime-ja/NOTICE"
+  install -m 0644 "$ROOT/packaging/ja/copyright" "$JA_STAGE/usr/share/doc/sora-ime-ja/copyright"
+
+  JA_INSTALLED_SIZE="$(du -sk --exclude="$JA_STAGE/DEBIAN" "$JA_STAGE" | awk '{print $1}')"
+  sed \
+    -e "s|@DEB_VERSION@|${DEB_VERSION}|g" \
+    -e "s|@INSTALLED_SIZE@|${JA_INSTALLED_SIZE}|g" \
+    "$ROOT/packaging/deb/control-ja.in" > "$JA_STAGE/DEBIAN/control"
+  (
+    cd "$JA_STAGE"
+    find usr -type f -print0 | LC_ALL=C sort -z | xargs -0 md5sum > DEBIAN/md5sums
+  )
+  chmod 0644 "$JA_STAGE/DEBIAN/control" "$JA_STAGE/DEBIAN/md5sums"
+
+  OUT_JA_DEB="$DIST_DIR/sora-ime-ja_${DEB_VERSION}_all.deb"
+  rm -f "$OUT_JA_DEB"
+  dpkg-deb --root-owner-group -Zxz -z3 --build "$JA_STAGE" "$OUT_JA_DEB"
+  echo "Built $OUT_JA_DEB"
+fi

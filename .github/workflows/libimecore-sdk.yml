@@ -50,6 +50,11 @@ jobs:
           test -d "$SDK_DIR/dicts"
           test -f "$SDK_DIR/include/imecore.h"
           test -f "$SDK_DIR/include/imecore_wrapper.hpp"
+          test ! -e "$SDK_DIR/dicts/ja"
+          if find "$SDK_DIR" \( -name manifest.json -o -name system.jadict -o -name conn.bin \) | grep -q .; then
+            echo "default SDK must not contain Japanese dictionary data" >&2
+            exit 1
+          fi
 
           # 1. Verify relocatable pkg-config metadata
           if command -v pkg-config >/dev/null 2>&1; then
@@ -108,6 +113,11 @@ jobs:
           try {
               Expand-Archive -Path $zip.FullName -DestinationPath $work -Force
               $sdkDir = (Get-ChildItem -Path $work -Directory | Select-Object -First 1).FullName
+
+              if (Test-Path "$sdkDir\dicts\ja") { throw "default Windows SDK contains Japanese data" }
+              $jaFiles = Get-ChildItem -Path $sdkDir -Recurse -File |
+                  Where-Object { $_.Name -in @("system.jadict", "conn.bin", "manifest.json") }
+              if ($jaFiles) { throw "default Windows SDK contains Japanese dictionary files" }
 
               # 1. Verify standalone CLI with bundled dicts
               & "$sdkDir\bin\imecore-cli.exe" -data-dir "$sdkDir\dicts" nihao beijingdaxue rengongzhineng

@@ -6,7 +6,7 @@
 
 - `include/imecore.h`：稳定 C11 ABI 头文件
 - `include/imecore_wrapper.hpp`：Header-only C++17 RAII 封装
-- `dicts/`：完整预索引零拷贝词库与语言模型（227 万词条、320 万搭配边、联想表、重排模型与 `v` 模式拆字/笔画词典，Windows / Linux / macOS 均通过只读 `mmap` `< 1 ms` 零拷贝映射加载）
+- `dicts/`：完整预索引零拷贝中文词库与语言模型（227 万词条、320 万搭配边、联想表、重排模型与 `v` 模式拆字/笔画词典，Windows / Linux / macOS 均通过只读 `mmap` `< 1 ms` 零拷贝映射加载）。默认 SDK 不包含日语数据包 `sora-ime-ja`
 - `cmake/imecoreConfig.cmake`：可重定位 CMake 包配置（导出 `imecore::imecore` 目标与 `${IMECORE_DICTS_DIR}`）
 - `bin/`：
   - Windows：`libimecore.dll`（仅依赖系统 Win32 / UCRT DLL）、`imecore-cli.exe`

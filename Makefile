@@ -1,6 +1,7 @@
 SHELL := /bin/bash
 
 BUILD_DIR ?= build
+SORA_JA_PACK_DIR ?= $(BUILD_DIR)/ja-pack
 INCLUDE_DIR := include
 CPP_WRAPPER_DIR := wrappers/cpp
 VERSION ?= 1.5.0
@@ -59,7 +60,7 @@ LIBEXECDIR ?= $(PREFIX)/libexec
 DATADIR ?= $(PREFIX)/share
 DESTDIR ?=
 
-.PHONY: all shared static cli preferences test test-go test-c test-cpp fcitx5 ibus linux test-ibus test-fcitx5 deb rpm sdk packages install uninstall clean
+.PHONY: all shared static cli preferences test test-go test-c test-cpp test-install fcitx5 ibus linux test-ibus test-fcitx5 deb rpm sdk packages install install-ja uninstall-ja uninstall clean
 
 all: shared cli
 
@@ -152,6 +153,27 @@ install:
 	rm -f "$(DESTDIR)$(DATADIR)/ibus/component/imecore.xml"
 	@echo "Installed Sora Fcitx5 addon and IBus engine under $(DESTDIR)$(PREFIX)"
 
+install-ja:
+	@test -s "$(SORA_JA_PACK_DIR)/manifest.json" || { echo "run scripts/build-ja-pack.sh --out $(SORA_JA_PACK_DIR) first" >&2; exit 1; }
+	install -d "$(DESTDIR)$(DATADIR)/imecore/ja"
+	install -m 644 \
+		"$(SORA_JA_PACK_DIR)/manifest.json" \
+		"$(SORA_JA_PACK_DIR)/system.jadict" \
+		"$(SORA_JA_PACK_DIR)/conn.bin" \
+		"$(SORA_JA_PACK_DIR)/LICENSE.azookey.txt" \
+		"$(DESTDIR)$(DATADIR)/imecore/ja/"
+	@echo "Installed Sora Japanese data pack into $(DESTDIR)$(DATADIR)/imecore/ja"
+
+uninstall-ja:
+	rm -f \
+		"$(DESTDIR)$(DATADIR)/imecore/ja/manifest.json" \
+		"$(DESTDIR)$(DATADIR)/imecore/ja/system.jadict" \
+		"$(DESTDIR)$(DATADIR)/imecore/ja/conn.bin" \
+		"$(DESTDIR)$(DATADIR)/imecore/ja/LICENSE.azookey.txt"
+	-@rmdir "$(DESTDIR)$(DATADIR)/imecore/ja" 2>/dev/null
+	-@rmdir "$(DESTDIR)$(DATADIR)/imecore" 2>/dev/null
+	@echo "Removed Sora Japanese data pack from $(DESTDIR)$(DATADIR)/imecore/ja"
+
 uninstall:
 	rm -f "$(DESTDIR)$(PREFIX)/bin/sora-preferences" "$(DESTDIR)$(DATADIR)/applications/ibus-setup-sora.desktop"
 	rm -f "$(DESTDIR)$(LIBDIR)"/libimecore.so* "$(DESTDIR)$(PREFIX)/lib"/libimecore.so* "$(DESTDIR)$(PREFIX)/lib64"/libimecore.so*
@@ -165,7 +187,13 @@ uninstall:
 	rm -f "$(DESTDIR)$(DATADIR)/ibus/component/sora.xml"
 	rm -f "$(DESTDIR)$(DATADIR)/icons/hicolor/scalable/apps/ibus-sora.svg"
 	rm -f "$(DESTDIR)$(DATADIR)/icons/hicolor/scalable/apps/fcitx-sora.svg"
-	rm -rf "$(DESTDIR)$(DATADIR)/imecore"
+	rm -f "$(DESTDIR)$(DATADIR)/imecore"/imecore_dict.bin \
+		"$(DESTDIR)$(DATADIR)/imecore"/imecore_bigram.bin \
+		"$(DESTDIR)$(DATADIR)/imecore"/imecore_rerank.bin \
+		"$(DESTDIR)$(DATADIR)/imecore"/imecore_assoc.bin \
+		"$(DESTDIR)$(DATADIR)/imecore"/imecore_assoc_rank.bin \
+		"$(DESTDIR)$(DATADIR)/imecore"/imecore_radical.bin
+	-@rmdir "$(DESTDIR)$(DATADIR)/imecore" 2>/dev/null
 	@echo "Removed Sora Fcitx5 addon and IBus engine from $(DESTDIR)$(PREFIX)"
 
 test-ibus: ibus
@@ -176,6 +204,9 @@ test-fcitx5: fcitx5
 	wrappers/linux/verify_fcitx5.sh
 	wrappers/linux/verify_fcitx5_ja.sh
 	wrappers/linux/verify_fcitx5_ja.sh --missing
+
+test-install:
+	./scripts/test-install-linux.sh
 
 deb:
 	./scripts/build-deb.sh

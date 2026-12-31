@@ -131,7 +131,8 @@ make test-ibus   # 中文完整回归 + 日语正常轨迹 + 日语缺数据轨�
 - 尚无带真实延迟的大包/慢盘测试来覆盖“加载中”提示与 ASCII latch 的时序；当前
   自动测试覆盖失败提示、失败重试和未就绪按键直通。加载线程关闭/晚到回调的
   压力测试也待补。
-- 日语数据可选包、NOTICE/许可清单、主包与可选包安装/升级/回滚、Deb/RPM 实际
-  构建未完成；真实公开大包在 IBus 下的内存/就绪延迟未测。
-- 安装脚本尚未自动把 `sora-ja` 加入 Fcitx5 配置及 IBus/GNOME 输入源（可手动在
-  `fcitx5-configtool`、GNOME 输入源或 `ibus-setup` 添加）；这是 M4 交付待补齐项。
+- 可选数据包 `sora-ime-ja`、NOTICE/许可证声明以及 Debian/RPM 打包脚本已接入，
+  安装脚本也会同时注册 `sora` 与 `sora-ja`，见
+  [ja-linux-packaging.md](ja-linux-packaging.md)；通过已安装包进行的真实桌面
+  会话回归、升级/回滚与版本目录原子切换仍未完成，真实公开大包在 IBus 下的内存/
+  就绪延迟未测。

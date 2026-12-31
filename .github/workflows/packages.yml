@@ -17,6 +17,8 @@ jobs:
   build-deb:
     name: Build & Test .deb (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
+    env:
+      SORA_JA_VERIFY_REBUILD: "1"
     strategy:
       fail-fast: false
       matrix:
@@ -52,7 +54,7 @@ jobs:
             libfcitx5utils-dev \
             extra-cmake-modules
 
-      - name: Build .deb package
+      - name: Build .deb packages
         run: ./scripts/build-deb.sh
 
       - name: Clean Ubuntu 24.04 container install smoke test
@@ -75,6 +77,9 @@ jobs:
             (! ldd /usr/bin/sora-preferences | grep "not found")
             test -f /usr/share/imecore/imecore_dict.bin
             test -f /usr/share/imecore/imecore_radical.bin
+            test -f /usr/share/fcitx5/inputmethod/sora-ja.conf
+            grep -q "<name>sora-ja</name>" /usr/share/ibus/component/sora.xml
+            (! test -e /usr/share/imecore/ja)
             test -f /usr/share/fcitx5/addon/imecore.conf
             test -f /usr/share/fcitx5/inputmethod/sora.conf
             test -f /usr/share/ibus/component/sora.xml
@@ -84,6 +89,18 @@ jobs:
             apt-get install -y --no-install-recommends binutils
             (! readelf -d "$LIBDIR/fcitx5/libimecore-fcitx5.so" | grep -E "RPATH|RUNPATH")
             (! readelf -d /usr/libexec/ibus-engine-imecore | grep -E "RPATH|RUNPATH")
+            apt-get install -y --no-install-recommends /pkg/sora-ime-ja_*_all.deb
+            test -f /usr/share/imecore/ja/manifest.json
+            test -f /usr/share/imecore/ja/system.jadict
+            test -f /usr/share/imecore/ja/conn.bin
+            test -f /usr/share/imecore/ja/LICENSE.azookey.txt
+            test -f /usr/share/doc/sora-ime-ja/copyright
+            dpkg -L sora-ime-ja | grep -q "/usr/share/doc/sora-ime-ja/NOTICE"
+            apt-cache depends sora-ime-ja | grep -F "sora-ime (= "
+            apt-get remove -y sora-ime-ja
+            (! test -e /usr/share/imecore/ja)
+            test -f /usr/share/imecore/imecore_dict.bin
+            apt-get install -y --no-install-recommends /pkg/sora-ime-ja_*_all.deb
             apt-get purge -y sora-ime
             (! test -e "$LIBDIR/libimecore.so.0")
             (! test -e /usr/share/imecore)
@@ -96,9 +113,19 @@ jobs:
           path: dist/sora-ime_*_${{ matrix.arch }}.deb
           if-no-files-found: error
 
+      - name: Upload architecture-independent Japanese data .deb
+        if: matrix.arch == 'amd64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: deb-ja-data
+          path: dist/sora-ime-ja_*_all.deb
+          if-no-files-found: error
+
   build-rpm:
     name: Build & Test .rpm (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
+    env:
+      SORA_JA_VERIFY_REBUILD: "1"
     strategy:
       fail-fast: false
       matrix:
@@ -112,7 +139,14 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Build .rpm package in Fedora 41 container
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: cmd/sora-preferences/go.mod
+          cache-dependency-path: |
+            go.sum
+            cmd/sora-preferences/go.sum
+
+      - name: Build .rpm packages in Fedora 41 container
         run: SORA_RPM_USE_DOCKER=1 ./scripts/build-rpm.sh
 
       - name: Clean Fedora 41 container dnf install smoke test
@@ -128,6 +162,9 @@ jobs:
             (! ldd /usr/bin/sora-preferences | grep "not found")
             test -f /usr/share/imecore/imecore_dict.bin
             test -f /usr/share/imecore/imecore_radical.bin
+            test -f /usr/share/fcitx5/inputmethod/sora-ja.conf
+            grep -q "<name>sora-ja</name>" /usr/share/ibus/component/sora.xml
+            (! test -e /usr/share/imecore/ja)
             test -f /usr/share/fcitx5/addon/imecore.conf
             test -f /usr/share/fcitx5/inputmethod/sora.conf
             test -f /usr/share/ibus/component/sora.xml
@@ -137,7 +174,18 @@ jobs:
             dnf install -y --setopt=install_weak_deps=False binutils
             (! readelf -d /usr/lib64/fcitx5/libimecore-fcitx5.so | grep -E "RPATH|RUNPATH")
             (! readelf -d /usr/libexec/ibus-engine-imecore | grep -E "RPATH|RUNPATH")
-            dnf remove -y sora-ime
+            dnf install -y --setopt=install_weak_deps=False /pkg/sora-ime-ja-*.noarch.rpm
+            test -f /usr/share/imecore/ja/manifest.json
+            test -f /usr/share/imecore/ja/system.jadict
+            test -f /usr/share/imecore/ja/conn.bin
+            test -f /usr/share/imecore/ja/LICENSE.azookey.txt
+            rpm -ql sora-ime-ja | grep -q "/usr/share/doc/sora-ime-ja/NOTICE"
+            rpm -q --requires sora-ime-ja | grep -F "sora-ime = "
+            dnf remove -y sora-ime-ja
+            (! test -e /usr/share/imecore/ja)
+            test -f /usr/share/imecore/imecore_dict.bin
+            dnf install -y --setopt=install_weak_deps=False /pkg/sora-ime-ja-*.noarch.rpm
+            dnf remove -y sora-ime sora-ime-ja
             (! test -e /usr/lib64/libimecore.so.0)
             (! test -e /usr/share/imecore)
           '
@@ -155,13 +203,27 @@ jobs:
             (! ldd /usr/bin/sora-preferences | grep "not found")
             test -f /usr/share/imecore/imecore_dict.bin
             test -f /usr/share/imecore/imecore_radical.bin
+            test -f /usr/share/fcitx5/inputmethod/sora-ja.conf
+            grep -q "<name>sora-ja</name>" /usr/share/ibus/component/sora.xml
+            (! test -e /usr/share/imecore/ja)
             test -f /usr/share/fcitx5/addon/imecore.conf
             test -f /usr/share/fcitx5/inputmethod/sora.conf
             test -f /usr/share/ibus/component/sora.xml
             test -f /usr/share/applications/ibus-setup-sora.desktop
             test -f /usr/share/icons/hicolor/scalable/apps/ibus-sora.svg
             test -f /usr/share/icons/hicolor/scalable/apps/fcitx-sora.svg
-            zypper --non-interactive remove sora-ime
+            zypper --non-interactive --no-gpg-checks install --no-recommends /pkg/sora-ime-ja-*.noarch.rpm
+            test -f /usr/share/imecore/ja/manifest.json
+            test -f /usr/share/imecore/ja/system.jadict
+            test -f /usr/share/imecore/ja/conn.bin
+            test -f /usr/share/imecore/ja/LICENSE.azookey.txt
+            rpm -ql sora-ime-ja | grep -q "/usr/share/doc/sora-ime-ja/NOTICE"
+            rpm -q --requires sora-ime-ja | grep -F "sora-ime = "
+            zypper --non-interactive remove sora-ime-ja
+            (! test -e /usr/share/imecore/ja)
+            test -f /usr/share/imecore/imecore_dict.bin
+            zypper --non-interactive --no-gpg-checks install --no-recommends /pkg/sora-ime-ja-*.noarch.rpm
+            zypper --non-interactive remove sora-ime sora-ime-ja
             (! test -e /usr/lib64/libimecore.so.0)
             (! test -e /usr/share/imecore)
           '
@@ -173,11 +235,55 @@ jobs:
           path: dist/sora-ime-*.${{ matrix.arch }}.rpm
           if-no-files-found: error
 
+      - name: Upload noarch Japanese data .rpm
+        if: matrix.arch == 'x86_64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rpm-ja-data
+          path: dist/sora-ime-ja-*.noarch.rpm
+          if-no-files-found: error
+
+  ja-quality:
+    name: Verify public Japanese data pack
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: cmd/sora-preferences/go.mod
+          cache-dependency-path: |
+            go.sum
+            cmd/sora-preferences/go.sum
+
+      - name: Rebuild public pack twice and enforce the quality gate
+        run: |
+          test -s packaging/ja/NOTICE
+          test -s packaging/ja/copyright
+          ./scripts/build-ja-pack.sh \
+            --out dist/sora-ja-pack \
+            --verify-rebuild \
+            --quality-gate \
+            --quality-report dist/ja-quality-report.json
+          cp packaging/ja/NOTICE dist/NOTICE.sora-ime-ja
+
+      - name: Upload Japanese data quality evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: ja-quality
+          path: |
+            dist/ja-quality-report.json
+            dist/NOTICE.sora-ime-ja
+          if-no-files-found: error
+
   publish:
     name: Bundle Checksums & Release
     needs:
       - build-deb
       - build-rpm
+      - ja-quality
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -196,7 +302,12 @@ jobs:
           test -f sora-ime_*_arm64.deb
           test -f sora-ime-*.x86_64.rpm
           test -f sora-ime-*.aarch64.rpm
-          sha256sum sora-ime_*.deb sora-ime-*.rpm | LC_ALL=C sort -k2 > SHA256SUMS
+          test -f sora-ime-ja_*_all.deb
+          test -f sora-ime-ja-*.noarch.rpm
+          test -f ja-quality-report.json
+          test -f NOTICE.sora-ime-ja
+          sha256sum sora-ime_*.deb sora-ime-ja_*.deb sora-ime-*.rpm sora-ime-ja-*.rpm \
+            | LC_ALL=C sort -k2 > SHA256SUMS
           cat SHA256SUMS
           sha256sum -c SHA256SUMS
 
@@ -206,7 +317,11 @@ jobs:
           name: sora-ime-packages
           path: |
             dist/sora-ime_*.deb
+            dist/sora-ime-ja_*.deb
             dist/sora-ime-*.rpm
+            dist/sora-ime-ja-*.rpm
+            dist/ja-quality-report.json
+            dist/NOTICE.sora-ime-ja
             dist/SHA256SUMS
           if-no-files-found: error
 
@@ -217,5 +332,9 @@ jobs:
           generate_release_notes: true
           files: |
             dist/sora-ime_*.deb
+            dist/sora-ime-ja_*.deb
             dist/sora-ime-*.rpm
+            dist/sora-ime-ja-*.rpm
+            dist/ja-quality-report.json
+            dist/NOTICE.sora-ime-ja
             dist/SHA256SUMS

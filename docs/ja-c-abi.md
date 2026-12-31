@@ -1,8 +1,9 @@
 # Sora 日语 C ABI 与 C++ wrapper 验证记录
 
 日期：2026-12-31。此记录覆盖 M3 的 C ABI 接入与兼容验证；Fcitx5 与 IBus 日语
-入口均已实现，发布打包仍未完成（见 [ja-linux-fcitx5.md](ja-linux-fcitx5.md)、
-[ja-linux-ibus.md](ja-linux-ibus.md)）。
+入口、可选数据包与 Debian/RPM 打包脚本均已接入，正式发布验收仍未完成（见
+[ja-linux-fcitx5.md](ja-linux-fcitx5.md)、[ja-linux-ibus.md](ja-linux-ibus.md)、
+[ja-linux-packaging.md](ja-linux-packaging.md)）。
 
 ## 新增 C 符号与布局
 
@@ -101,8 +102,9 @@ make test-cpp
 
 - Fcitx5 与 IBus 的 `sora-ja` 入口、后台加载提示、候选代次保护和偏好热重载均
   已实现并通过真实 D-Bus 测试，见 [ja-linux-fcitx5.md](ja-linux-fcitx5.md)、
-  [ja-linux-ibus.md](ja-linux-ibus.md)。NOTICE/许可清单、主包与可选数据包打包
-  仍未完成。
+  [ja-linux-ibus.md](ja-linux-ibus.md)。可选数据包、NOTICE/许可证声明与
+  Debian/RPM 打包脚本已接入，见 [ja-linux-packaging.md](ja-linux-packaging.md)；
+  正式发布前的权利确认与真实包升级/回滚验收仍未完成。
 - A 的首轮 dev-only 参数校准已写回 manifest（`unlisted_fixed=16000`，其余参数保持
   初值）；B 仍未校准且未过门。质量集与 A/B 基线见
   [ja-quality-gate.md](ja-quality-gate.md)。

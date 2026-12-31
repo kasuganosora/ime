@@ -20,6 +20,10 @@ Environment:
   DIST_DIR             output directory (default: ./dist)
   SORA_RPM_USE_DOCKER  force building inside Docker fedora:41 container (default: auto)
   SORA_RPM_IMAGE       container image for Docker fallback (default: registry.fedoraproject.org/fedora:41)
+  SORA_WITH_JA         if 0, build only the main sora-ime package (default: 1)
+  SORA_JA_PACK_DIR     use an existing compiled Japanese pack instead of building one
+  SORA_JA_SOURCE_ARCHIVE  local pinned azooKey tar.gz passed to build-ja-pack.sh
+  SORA_JA_VERIFY_REBUILD  if 1, compile the Japanese pack twice and compare bytes
 EOF
 }
 
@@ -75,6 +79,46 @@ tar -C "$ROOT" \
 
 cp "$ROOT/packaging/rpm/sora-ime.spec" "$WORK/SPECS/sora-ime.spec"
 
+if [[ "${SORA_WITH_JA:-1}" != "0" ]]; then
+  JA_PACK_DIR="${SORA_JA_PACK_DIR:-}"
+  if [[ -z "$JA_PACK_DIR" ]]; then
+    JA_PACK_DIR="$WORK/ja-pack"
+    ja_pack_args=(--out "$JA_PACK_DIR")
+    if [[ "${SORA_JA_VERIFY_REBUILD:-0}" == "1" ]]; then
+      ja_pack_args+=(--verify-rebuild)
+    fi
+    "$ROOT/scripts/build-ja-pack.sh" "${ja_pack_args[@]}"
+  fi
+  for file in manifest.json system.jadict conn.bin LICENSE.azookey.txt; do
+    if [[ ! -s "$JA_PACK_DIR/$file" ]]; then
+      echo "Japanese pack is missing required file: $JA_PACK_DIR/$file" >&2
+      exit 1
+    fi
+  done
+  grep -q '"pack_id": "sora-ja-open-azookey-4d418525b090"' "$JA_PACK_DIR/manifest.json" || {
+    echo "Japanese pack is not the pinned public azooKey snapshot" >&2
+    exit 1
+  }
+  grep -q '"archive_sha256": "9a4f66c3f4b6a80d59471eb7890209faf49a6c856e7a72c1a6f9b862266aa026"' \
+    "$JA_PACK_DIR/manifest.json" || {
+    echo "Japanese pack source archive hash does not match the pinned azooKey snapshot" >&2
+    exit 1
+  }
+
+  JA_SRC="$WORK/ja-src/sora-ime-ja-${RAW_VERSION}"
+  mkdir -p "$JA_SRC/imecore/ja" "$JA_SRC/docs"
+  install -m 0644 \
+    "$JA_PACK_DIR/manifest.json" \
+    "$JA_PACK_DIR/system.jadict" \
+    "$JA_PACK_DIR/conn.bin" \
+    "$JA_PACK_DIR/LICENSE.azookey.txt" \
+    "$JA_SRC/imecore/ja/"
+  install -m 0644 "$ROOT/packaging/ja/NOTICE" "$JA_SRC/docs/NOTICE"
+  tar -C "$WORK/ja-src" -czf "$WORK/SOURCES/sora-ime-ja-${RAW_VERSION}.tar.gz" \
+    "sora-ime-ja-${RAW_VERSION}"
+  cp "$ROOT/packaging/rpm/sora-ime-ja.spec" "$WORK/SPECS/sora-ime-ja.spec"
+fi
+
 if [[ "${SORA_RPM_USE_DOCKER:-0}" != "1" ]] \
   && command -v rpmbuild >/dev/null 2>&1 \
   && command -v rpm >/dev/null 2>&1 \
@@ -88,6 +132,14 @@ if [[ "${SORA_RPM_USE_DOCKER:-0}" != "1" ]] \
     --define "rpm_version $RPM_VERSION" \
     --define "rpm_release $RPM_RELEASE" \
     "$WORK/SPECS/sora-ime.spec"
+  if [[ -f "$WORK/SPECS/sora-ime-ja.spec" ]]; then
+    rpmbuild -bb \
+      --define "_topdir $WORK" \
+      --define "raw_version $RAW_VERSION" \
+      --define "rpm_version $RPM_VERSION" \
+      --define "rpm_release $RPM_RELEASE" \
+      "$WORK/SPECS/sora-ime-ja.spec"
+  fi
   cp -f "$WORK"/RPMS/*/*.rpm "$DIST_DIR/"
 elif command -v docker >/dev/null 2>&1; then
   HOST_UID="$(id -u)"
@@ -106,7 +158,7 @@ elif command -v docker >/dev/null 2>&1; then
         git-core golang ibus-devel fcitx5-devel extra-cmake-modules desktop-file-utils
       mkdir -p /tmp/rpmbuild/SOURCES /tmp/rpmbuild/SPECS
       cp /src-in/SOURCES/*.tar.gz /tmp/rpmbuild/SOURCES/
-      cp /src-in/SPECS/sora-ime.spec /tmp/rpmbuild/SPECS/
+      cp /src-in/SPECS/*.spec /tmp/rpmbuild/SPECS/
       export GOTOOLCHAIN=auto
       export GOPROXY=https://proxy.golang.org,direct
       export GOSUMDB=sum.golang.org
@@ -116,6 +168,14 @@ elif command -v docker >/dev/null 2>&1; then
         --define "rpm_version ${RPM_VERSION}" \
         --define "rpm_release ${RPM_RELEASE}" \
         /tmp/rpmbuild/SPECS/sora-ime.spec
+      if [ -f /tmp/rpmbuild/SPECS/sora-ime-ja.spec ]; then
+        rpmbuild -bb \
+          --define "_topdir /tmp/rpmbuild" \
+          --define "raw_version ${RAW_VERSION}" \
+          --define "rpm_version ${RPM_VERSION}" \
+          --define "rpm_release ${RPM_RELEASE}" \
+          /tmp/rpmbuild/SPECS/sora-ime-ja.spec
+      fi
       for f in /tmp/rpmbuild/RPMS/*/*.rpm; do
         base="$(basename "$f")"
         cp -f "$f" "/dist/$base"
@@ -128,3 +188,6 @@ else
 fi
 
 ls -lh "$DIST_DIR"/sora-ime-"${RPM_VERSION}-${RPM_RELEASE}".*.rpm
+if [[ "${SORA_WITH_JA:-1}" != "0" ]]; then
+  ls -lh "$DIST_DIR"/sora-ime-ja-"${RPM_VERSION}-${RPM_RELEASE}".*.rpm
+fi

@@ -198,5 +198,6 @@ go run ./cmd/sora-ja-quality -data <pack-dir> -json \
   兜底分组仍需逐项审查失败原因。核心词与整句门通过不能替代这些质量验证。
 - 数据集由项目人工编写，规模为计划最低要求（200 核心词 + 100 整句）加 64 条附加组；
   还不是独立母语者双人复核的黄金集。
-- 资源/性能基线与发布流水线中的强制质量门尚未接入；当前只在 CLI 的 `-gate` 和
-  可选测试环境变量下阻断。
+- 发布流水线中的强制质量门已接入 `.github/workflows/packages.yml` 的
+  `ja-quality` 作业（调用 `build-ja-pack.sh --quality-gate` 并归档 JSON 报告）；
+  资源/性能基线仍未接入。

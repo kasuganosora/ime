@@ -6,7 +6,7 @@
 Name:           sora-ime
 Version:        %{rpm_version}
 Release:        %{rpm_release}
-Summary:        Sora Chinese Pinyin input method for Fcitx5 and IBus
+Summary:        Sora Chinese Pinyin and Japanese input method for Fcitx5 and IBus
 License:        GPL-3.0-or-later
 URL:            https://github.com/kasuganosora/ime
 Source0:        %{name}-%{raw_version}.tar.gz
@@ -43,7 +43,8 @@ Recommends:     (xorg-x11-server-Xwayland or xwayland)
 Sora is a fast, local Chinese Pinyin input method for Linux supporting
 both Fcitx5 and IBus frontends, pre-indexed zero-copy mmap dictionaries,
 typo correction, context-aware next-word association, and a graphical
-preferences editor (sora-preferences).
+preferences editor (sora-preferences). It also provides the Sora 日本語 input
+source; Japanese dictionary data is supplied separately by sora-ime-ja.
 
 %prep
 %setup -q -n %{name}-%{raw_version}
@@ -113,7 +114,7 @@ fi
 
 %changelog
 * Thu Dec 31 2026 Sora Contributors <https://github.com/kasuganosora/ime> - 1.5.0-1
-- Add independent Japanese input backend, public azooKey data compiler, v1 Japanese dictionary/connection packs, explicit-language sessions, Japanese page snapshots, C++ wrapper support, and the Fcitx5 Sora Japanese source
+- Add independent Japanese input backend, public azooKey data compiler, v1 Japanese dictionary/connection packs, explicit-language sessions, Japanese page snapshots, C++ wrapper support, Fcitx5 and IBus Sora Japanese sources, and the optional sora-ime-ja data package
 
 * Wed Dec 30 2026 Sora Contributors <https://github.com/kasuganosora/ime> - 1.4.1-1
 - Unblock prebuilt Windows and Linux libimecore SDK release publishing from hosted macOS arm64 runner capacity outages

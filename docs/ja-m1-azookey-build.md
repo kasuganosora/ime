@@ -94,6 +94,6 @@ go test ./core/japanese -run TestRealPackSessionProbe -count=1
 
 - 尚未解析 `.louds` / `.loudschars2` 做 trie 可达性与分片对应验证；当前编译按 `.loudstxt3` 的非空组枚举，并核对分片/计数。
 - 尚未完成计划的 200 条核心词 + 100 条常用整句冻结质量测试，也尚未校准未知词、边界与 EOS 参数；19 条只是开发探针。
-- NAIST-jdic 的整数对照编译、Mozc OSS 后备以及 `suggest` 均未实现。
+- NAIST-jdic 的整数对照编译已实现，见 [ja-naist-build.md](ja-naist-build.md)；Mozc OSS 后备以及 `suggest` 仍未实现。
 - 日语 C ABI 与旧接口分派已接入，见 [ja-c-abi.md](ja-c-abi.md)；Fcitx5/IBus 日语入口与发布打包依赖尚未接入。
 - 该包尚未做发布级 Notice、性能/内存报告和安装升级/回滚验证。

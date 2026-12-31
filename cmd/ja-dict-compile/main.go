@@ -27,6 +27,9 @@ const (
 	aCommit        = "4d418525b090cf49c219819d05a7e3cc2a4346eb"
 	aArchiveSHA256 = "9a4f66c3f4b6a80d59471eb7890209faf49a6c856e7a72c1a6f9b862266aa026"
 	aLicense       = "Apache-2.0"
+	bVersion       = "0.6.3.b-20111013"
+	bArchiveSHA256 = "cb37700dc9a77b953f2bf3b15b49cfecd67848530a2cf8abcb09b594ca5628cc"
+	bPackID        = "sora-ja-open-naist-0.6.3b"
 )
 
 type config struct {
@@ -49,24 +52,54 @@ func main() {
 func run(args []string, stdout ioWriter) error {
 	fs := flag.NewFlagSet("ja-dict-compile", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	source := fs.String("source", "azookey", "public source profile (azookey)")
+	source := fs.String("source", "azookey", "public source profile (azookey or naist)")
 	input := fs.String("input", "", "extracted source directory")
 	out := fs.String("out", "", "output pack directory")
-	packID := fs.String("pack-id", "sora-ja-open-azookey-"+aCommit[:12], "manifest pack_id")
-	version := fs.String("source-version", aCommit, "source snapshot commit/version")
-	archiveSHA := fs.String("archive-sha256", aArchiveSHA256, "source archive SHA-256")
-	scale := fs.Float64("scale", 500, "negated-score quantization scale")
+	packID := fs.String("pack-id", "", "manifest pack_id (source-specific default)")
+	version := fs.String("source-version", "", "source snapshot commit/version (source-specific default)")
+	archiveSHA := fs.String("archive-sha256", "", "source archive SHA-256 (source-specific default)")
+	scale := fs.Float64("scale", 0, "negated-score quantization scale (azookey default 500; naist fixed at 1)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *input == "" || *out == "" {
 		return fmt.Errorf("both -input and -out are required")
 	}
+	switch *source {
+	case "azookey":
+		if *packID == "" {
+			*packID = "sora-ja-open-azookey-" + aCommit[:12]
+		}
+		if *version == "" {
+			*version = aCommit
+		}
+		if *archiveSHA == "" {
+			*archiveSHA = aArchiveSHA256
+		}
+		if *scale == 0 {
+			*scale = 500
+		}
+	case "naist":
+		if *packID == "" {
+			*packID = bPackID
+		}
+		if *version == "" {
+			*version = bVersion
+		}
+		if *archiveSHA == "" {
+			*archiveSHA = bArchiveSHA256
+		}
+		if *scale == 0 {
+			*scale = 1
+		}
+		if *scale != 1 {
+			return fmt.Errorf("naist-jdic keeps integer costs and requires -scale 1")
+		}
+	default:
+		return fmt.Errorf("unsupported source profile %q (use azookey or naist)", *source)
+	}
 	if *scale <= 0 || math.IsNaN(*scale) || math.IsInf(*scale, 0) {
 		return fmt.Errorf("invalid scale %v", *scale)
-	}
-	if *source != "azookey" {
-		return fmt.Errorf("unsupported source profile %q (only azookey is implemented)", *source)
 	}
 	if *archiveSHA != "" {
 		if len(*archiveSHA) != 64 || strings.ToLower(*archiveSHA) != *archiveSHA {
@@ -80,7 +113,12 @@ func run(args []string, stdout ioWriter) error {
 		source: *source, input: *input, out: *out, packID: *packID,
 		sourceVersion: *version, archiveSHA256: *archiveSHA, scale: *scale,
 	}
-	return compileAzooKey(cfg, stdout)
+	switch cfg.source {
+	case "azookey":
+		return compileAzooKey(cfg, stdout)
+	default:
+		return compileNaist(cfg, stdout)
+	}
 }
 
 // ioWriter avoids importing io in callers just for testable output.

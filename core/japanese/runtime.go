@@ -1,0 +1,63 @@
+// Package japanese implements the session-level state machine for Sora's
+// independent Japanese input backend. It owns the raw ASCII key buffer,
+// caret, candidate snapshot and key semantics; romaji composition and lattice
+// decoding live in core/ja.
+package japanese
+
+import (
+	"errors"
+	"github.com/kasuganosora/ime/core/ja"
+)
+
+const (
+	DefaultMaxCandidates = 20
+	MaxCandidateLimit    = 32
+	DefaultPageSize      = 9
+	MaxPageSize          = 9
+	MaxRawBytes          = 128
+)
+
+// Runtime holds immutable per-pack Japanese conversion resources. A published
+// Runtime must not have its converter mutated; sessions hold a strong
+// reference to it, so an engine can be closed without invalidating live
+// sessions.
+type Runtime struct {
+	conv   *ja.Converter
+	packID string
+}
+
+func NewRuntime(conv *ja.Converter) (*Runtime, error) {
+	if conv == nil {
+		return nil, errors.New("japanese: nil converter")
+	}
+	return &Runtime{conv: conv}, nil
+}
+
+func NewRuntimeWithPackID(conv *ja.Converter, packID string) (*Runtime, error) {
+	rt, err := NewRuntime(conv)
+	if err != nil {
+		return nil, err
+	}
+	rt.packID = packID
+	return rt, nil
+}
+
+func (r *Runtime) PackID() string {
+	if r == nil {
+		return ""
+	}
+	return r.packID
+}
+
+// SessionOptions are the session-local presentation and lifecycle options.
+// MaxCandidates follows the C ABI normalization: non-positive means the
+// default 20 and values above 32 are capped at 32. PageSize zero means the
+// default 9; explicit values must be 1..9.
+type SessionOptions struct {
+	MaxCandidates int
+	PageSize      int
+	ShowReading   bool
+	FullWidth     bool
+	ASCIIPunct    bool
+	Private       bool
+}

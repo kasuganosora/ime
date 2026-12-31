@@ -153,8 +153,8 @@ func TestStressAdversarialInputs(t *testing.T) {
 		cands := eng.Convert(tc.input)
 		dur := time.Since(start)
 		t.Logf("%-20s len=%3d cands=%2d dur=%v", tc.name, len(tc.input), len(cands), dur.Round(time.Microsecond))
-		if dur > 200*time.Millisecond {
-			t.Errorf("%s took %v (> 200ms)", tc.name, dur)
+		if dur > stressAdversarialBudget {
+			t.Errorf("%s took %v (> %v)", tc.name, dur, stressAdversarialBudget)
 		}
 	}
 }

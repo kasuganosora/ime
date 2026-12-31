@@ -108,8 +108,8 @@ func TestConvertAdversarial128RunesLatency(t *testing.T) {
 			if len(got) != 32 {
 				t.Fatalf("len(got) = %d, want 32", len(got))
 			}
-			if elapsed > 200*time.Millisecond {
-				t.Fatalf("%s took %v (> 200ms budget)", tc.name, elapsed)
+			if elapsed > adversarialLatencyBudget {
+				t.Fatalf("%s took %v (> %v budget)", tc.name, elapsed, adversarialLatencyBudget)
 			}
 			seen := make(map[string]bool, len(got))
 			for i, cand := range got {

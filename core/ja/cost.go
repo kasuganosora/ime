@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+
+	"github.com/kasuganosora/ime/internal/safeint"
 )
 
 const (
@@ -70,17 +72,11 @@ func QuantizeNegatedFloat32Bits(bits uint32, scale float64) (int64, error) {
 }
 
 func addStored(enc int64, offset int64) (int64, bool) {
-	return addCost(enc, offset)
+	return safeint.Add64(enc, offset)
 }
 
 func subStored(enc int64, offset int64) (int64, bool) {
-	if offset > 0 && enc < math.MinInt64+offset {
-		return 0, false
-	}
-	if offset < 0 && enc > math.MaxInt64+offset {
-		return 0, false
-	}
-	return enc - offset, true
+	return safeint.Sub64(enc, offset)
 }
 
 // EncodeWord applies the storage offset and checks the v1 15-bit range.

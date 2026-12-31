@@ -1,6 +1,7 @@
 package imecore
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/kasuganosora/ime/internal/fileutil"
 	"github.com/longbridgeapp/opencc"
 )
 
@@ -110,7 +112,7 @@ func decodePreferences(data []byte) (Preferences, error) {
 	base := make(map[string]json.RawMessage, len(raw))
 	ja := make(map[string]json.RawMessage)
 	for key, value := range raw {
-		if strings.HasPrefix(key, "ja_") {
+		if strings.HasPrefix(strings.ToLower(key), "ja_") {
 			ja[key] = value
 		} else {
 			base[key] = value
@@ -174,47 +176,50 @@ func (p Preferences) Save() error {
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(path)
-	if err = os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(dir, ".settings-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	enc := json.NewEncoder(f)
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
 	enc.SetIndent("", "  ")
-	if err := errors.Join(enc.Encode(p), f.Close()); err != nil {
+	if err := enc.Encode(p); err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), path)
+	return fileutil.WriteAtomic(path, buf.Bytes(), 0o600, 0o700, true)
+}
+
+func (p Preferences) withoutJapanese() Preferences {
+	p.JAPageSize = 0
+	p.JAEnglish = false
+	p.JAFullWidth = false
+	p.JAASCIIPunctuation = false
+	p.JAShowReading = false
+	return p
 }
 
 // ApplyPreferences only resets runtime toggles when the corresponding default
-// has changed. Refocusing an editor must preserve a manual width switch.
+// has changed. Refocusing an editor must preserve a manual width switch, and
+// Japanese-only preference updates must not disturb a Chinese session.
 func (s *Session) ApplyPreferences(p Preferences) {
 	if s == nil || s.engine == nil || p.validate() != nil {
 		return
 	}
+	zh := p.withoutJapanese()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.engine.applyPreferences(p)
-	if s.prefs == nil || s.prefs.FullWidth != p.FullWidth {
-		s.fullWidth = p.FullWidth
+	s.engine.applyPreferences(zh)
+	if s.prefs == nil || s.prefs.FullWidth != zh.FullWidth {
+		s.fullWidth = zh.FullWidth
 	}
-	if s.prefs == nil || s.prefs.ASCIIPunctuation != p.ASCIIPunctuation {
-		s.asciiPunct = p.ASCIIPunctuation
+	if s.prefs == nil || s.prefs.ASCIIPunctuation != zh.ASCIIPunctuation {
+		s.asciiPunct = zh.ASCIIPunctuation
 		s.singleQuote, s.doubleQuote = false, false
 	}
-	if s.prefs == nil || s.prefs.Traditional != p.Traditional {
-		s.traditional = p.Traditional
+	if s.prefs == nil || s.prefs.Traditional != zh.Traditional {
+		s.traditional = zh.Traditional
 	}
-	if s.prefs != nil && *s.prefs == p {
+	if s.prefs != nil && *s.prefs == zh {
 		return
 	}
-	s.prefs = &p
-	s.pageSize = p.PageSize
+	s.prefs = &zh
+	s.pageSize = zh.PageSize
 	s.refreshLocked()
 }
 

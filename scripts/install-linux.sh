@@ -264,14 +264,14 @@ if "sora" in text or "imecore" in text:
     for blk in blocks:
         m = re.match(r"^\[(Groups/\d+)/Items/\d+\]\r?\n", blk)
         if m:
-            if re.search(r"(?m)^Name=(sora-ja|sora|imecore)\s*$", blk):
+            if re.search(r"(?m)^Name=(sora-ja|sora|imecore)[ \t]*\r?$", blk):
                 continue
             grp = m.group(1)
             idx = item_idx.get(grp, 0)
             item_idx[grp] = idx + 1
             blk = re.sub(r"^\[Groups/\d+/Items/\d+\]", f"[{grp}/Items/{idx}]", blk, count=1)
         else:
-            blk = re.sub(r"(?m)^DefaultIM=(sora-ja|sora|imecore)\s*$", "DefaultIM=", blk)
+            blk = re.sub(r"(?m)^DefaultIM=(sora-ja|sora|imecore)[ \t]*\r?$", "DefaultIM=", blk)
         kept.append(blk)
     path.write_text("".join(kept).lstrip("\r\n"), encoding="utf-8", errors="surrogateescape")
 PY

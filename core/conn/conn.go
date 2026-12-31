@@ -2,14 +2,20 @@
 // (IMCN v1). Rows are indexed by the previous token's right class (rid), and
 // columns by the current token's left class (lid), matching the
 // previous.rid -> current.lid direction used by the Japanese decoder.
+//
+// Loaded matrices map the file read-only via internal/mmap and decode rows
+// lazily into atomic per-row slices after full load-time validation, keeping
+// resident Go heap minimal while serving hot-path lookups lock-free.
 package conn
 
 import (
 	"encoding/binary"
 	"fmt"
-	"io"
-	"math"
-	"os"
+	"sync"
+	"sync/atomic"
+
+	"github.com/kasuganosora/ime/internal/mmap"
+	"github.com/kasuganosora/ime/internal/safeint"
 )
 
 const (
@@ -28,6 +34,12 @@ const (
 type Options struct {
 	ConnOffset int64
 	ConnScale  int64
+	// FastVerify skips the upfront full-matrix row decode scan when the caller
+	// has already authenticated the file bytes (for example via manifest
+	// SHA-256). Header, dimensions, row offset monotonicity, and minimum data
+	// bounds are still verified at load time, and every row is strictly
+	// validated on first lazy decode.
+	FastVerify bool
 }
 
 // Stats summarizes a loaded matrix.
@@ -41,37 +53,23 @@ type Stats struct {
 	ConnScale      int64
 }
 
-// Matrix is an immutable, fully expanded connection table. Methods are safe
-// for concurrent use after Load returns.
+// Matrix is a read-only, mmap-backed connection table with lazy per-row
+// decoding. All methods and Close are safe for concurrent use.
 type Matrix struct {
+	mu             sync.RWMutex
+	closed         atomic.Bool
+	raw            []byte
+	mapped         bool
+	dataStart      int
+	rowOff         []uint32
+	rows           []atomic.Pointer[[]uint16]
 	rsize          int
 	lsize          int
-	cells          []uint16 // row-major encoded cells (including Invalid)
 	invalid        int
 	fileSize       int
 	sourceChecksum uint32
 	connOffset     int64
 	connScale      int64
-}
-
-func readFileLimited(path string) ([]byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if st.Size() < HeaderSize || st.Size() > maxFileSize {
-		return nil, fmt.Errorf("conn: %s: file size %d outside [%d,%d]", path, st.Size(), HeaderSize, maxFileSize)
-	}
-	b := make([]byte, int(st.Size()))
-	if _, err := io.ReadFull(f, b); err != nil {
-		return nil, err
-	}
-	return b, nil
 }
 
 // Load reads a matrix with the default identity cost transformation
@@ -81,22 +79,62 @@ func Load(path string) (*Matrix, error) {
 	return LoadWithOptions(path, Options{ConnScale: 1})
 }
 
-// LoadWithOptions reads and fully validates a matrix. Every row is decoded
-// before returning, so a malformed or out-of-range cell is an error rather
-// than a silent zero cost.
+func decodeRowInto(dst []uint16, row []byte, lsize int) (invalidCount int, err error) {
+	if len(row) < 2 {
+		return 0, fmt.Errorf("row too short")
+	}
+	mode := int(binary.LittleEndian.Uint16(row[0:2]))
+	p := 2
+	prev := mode
+	for c := 0; c < lsize; c++ {
+		if p >= len(row) {
+			return 0, fmt.Errorf("column %d missing", c)
+		}
+		z, n := binary.Uvarint(row[p:])
+		if n <= 0 || z > 0xFFFF {
+			return 0, fmt.Errorf("column %d bad delta", c)
+		}
+		p += n
+		delta := unzigzag16(uint16(z))
+		v := prev + int(delta)
+		if v < 0 || v > Invalid {
+			return 0, fmt.Errorf("column %d out of range %d", c, v)
+		}
+		dst[c] = uint16(v)
+		if v == Invalid {
+			invalidCount++
+		}
+		prev = v
+	}
+	if p != len(row) {
+		return 0, fmt.Errorf("trailing bytes at %d of %d", p, len(row))
+	}
+	return invalidCount, nil
+}
+
+// LoadWithOptions maps and fully validates a matrix. Every row is decoded and
+// verified using a single reusable row scratch buffer before returning, so a
+// malformed or out-of-range cell is always an error without expanding the full
+// matrix onto the Go heap upfront.
 func LoadWithOptions(path string, opts Options) (*Matrix, error) {
 	if opts.ConnScale <= 0 {
 		return nil, fmt.Errorf("conn: invalid ConnScale %d", opts.ConnScale)
 	}
-	b, err := readFileLimited(path)
+	b, mapped, err := mmap.ReadOnly(path)
 	if err != nil {
 		return nil, fmt.Errorf("conn: read %s: %w", path, err)
 	}
-	if len(b) < HeaderSize {
-		return nil, fmt.Errorf("conn: %s: smaller than header", path)
+	keep := false
+	defer func() {
+		if !keep {
+			_ = mmap.Unmap(b, mapped)
+		}
+	}()
+	if len(b) < HeaderSize || len(b) > maxFileSize {
+		return nil, fmt.Errorf("conn: %s: file size %d outside [%d,%d]", path, len(b), HeaderSize, maxFileSize)
 	}
 	if string(b[0:4]) != Magic {
-		return nil, fmt.Errorf("conn: %s: bad magic %q", path, b[0:4])
+		return nil, fmt.Errorf("conn: %s: bad magic %q", path, string(b[0:4]))
 	}
 	if v := binary.LittleEndian.Uint16(b[4:6]); v != Version {
 		return nil, fmt.Errorf("conn: %s: unsupported version %d", path, v)
@@ -112,7 +150,7 @@ func LoadWithOptions(path string, opts Options) (*Matrix, error) {
 	if v := binary.LittleEndian.Uint16(b[10:12]); v != 0 {
 		return nil, fmt.Errorf("conn: reserved header field 0x0A is %d", v)
 	}
-	invalid := int(binary.LittleEndian.Uint32(b[12:16]))
+	invalidU32 := binary.LittleEndian.Uint32(b[12:16])
 	modeBytes := binary.LittleEndian.Uint32(b[16:20])
 	dataBytes := binary.LittleEndian.Uint32(b[20:24])
 	checksum := binary.LittleEndian.Uint32(b[24:28])
@@ -144,52 +182,39 @@ func LoadWithOptions(path string, opts Options) (*Matrix, error) {
 			return nil, fmt.Errorf("conn: row offsets decrease at %d", i)
 		}
 	}
-	if invalid > rsize*lsize {
-		return nil, fmt.Errorf("conn: invalid count %d exceeds cells %d", invalid, rsize*lsize)
+	if uint64(invalidU32) > uint64(rsize)*uint64(lsize) {
+		return nil, fmt.Errorf("conn: invalid count %d exceeds cells %d", invalidU32, rsize*lsize)
 	}
-	cells := make([]uint16, rsize*lsize)
-	actualInvalid := 0
-	for r := 0; r < rsize; r++ {
-		start := int(dataStart) + int(rowOff[r])
-		end := int(dataStart) + int(rowOff[r+1])
-		row := b[start:end]
-		if len(row) < 2 {
-			return nil, fmt.Errorf("conn: row %d too short", r)
+	minDataBytes := uint64(rsize) * (2 + uint64(lsize))
+	if uint64(dataBytes) < minDataBytes {
+		return nil, fmt.Errorf("conn: data bytes %d too small for %dx%d matrix (need >= %d)", dataBytes, rsize, lsize, minDataBytes)
+	}
+	invalid := int(invalidU32)
+	if !opts.FastVerify {
+		scratchRow := make([]uint16, lsize)
+		actualInvalid := 0
+		for r := 0; r < rsize; r++ {
+			start := int(dataStart) + int(rowOff[r])
+			end := int(dataStart) + int(rowOff[r+1])
+			inv, err := decodeRowInto(scratchRow, b[start:end], lsize)
+			if err != nil {
+				return nil, fmt.Errorf("conn: row %d: %w", r, err)
+			}
+			actualInvalid += inv
 		}
-		mode := int(binary.LittleEndian.Uint16(row[0:2]))
-		p := 2
-		prev := mode
-		for c := 0; c < lsize; c++ {
-			if p >= len(row) {
-				return nil, fmt.Errorf("conn: row %d column %d missing", r, c)
-			}
-			z, n := binary.Uvarint(row[p:])
-			if n <= 0 || z > 0xFFFF {
-				return nil, fmt.Errorf("conn: row %d column %d bad delta", r, c)
-			}
-			p += n
-			delta := unzigzag16(uint16(z))
-			v := prev + int(delta)
-			if v < 0 || v > Invalid {
-				return nil, fmt.Errorf("conn: row %d column %d out of range %d", r, c, v)
-			}
-			cells[r*lsize+c] = uint16(v)
-			if v == Invalid {
-				actualInvalid++
-			}
-			prev = v
-		}
-		if p != len(row) {
-			return nil, fmt.Errorf("conn: row %d trailing bytes at %d of %d", r, p, len(row))
+		if actualInvalid != invalid {
+			return nil, fmt.Errorf("conn: invalid cell count header %d != actual %d", invalid, actualInvalid)
 		}
 	}
-	if actualInvalid != invalid {
-		return nil, fmt.Errorf("conn: invalid cell count header %d != actual %d", invalid, actualInvalid)
-	}
+	keep = true
 	return &Matrix{
+		raw:            b,
+		mapped:         mapped,
+		dataStart:      int(dataStart),
+		rowOff:         rowOff,
+		rows:           make([]atomic.Pointer[[]uint16], rsize),
 		rsize:          rsize,
 		lsize:          lsize,
-		cells:          cells,
 		invalid:        invalid,
 		fileSize:       len(b),
 		sourceChecksum: checksum,
@@ -198,13 +223,47 @@ func LoadWithOptions(path string, opts Options) (*Matrix, error) {
 	}, nil
 }
 
+func (m *Matrix) rowSlice(prevRid int) ([]uint16, bool) {
+	if m == nil || prevRid < 0 || prevRid >= m.rsize || m.closed.Load() {
+		return nil, false
+	}
+	// Fast path: cached row lives in GC-managed heap slice (lock-free & unmap-safe).
+	if rp := m.rows[prevRid].Load(); rp != nil {
+		return *rp, true
+	}
+	// Slow path: decode row under RLock so Close cannot unmap m.raw concurrently.
+	m.mu.RLock()
+	if m.closed.Load() || m.raw == nil {
+		m.mu.RUnlock()
+		return nil, false
+	}
+	if rp := m.rows[prevRid].Load(); rp != nil {
+		m.mu.RUnlock()
+		return *rp, true
+	}
+	start := m.dataStart + int(m.rowOff[prevRid])
+	end := m.dataStart + int(m.rowOff[prevRid+1])
+	row := make([]uint16, m.lsize)
+	if _, err := decodeRowInto(row, m.raw[start:end], m.lsize); err != nil {
+		m.mu.RUnlock()
+		return nil, false
+	}
+	m.rows[prevRid].Store(&row)
+	m.mu.RUnlock()
+	return row, true
+}
+
 // EncodedCell returns a stored cell before offset removal and scaling.
 // Invalid cells return ok=false.
 func (m *Matrix) EncodedCell(prevRid, curLid int) (cell uint16, ok bool) {
-	if m == nil || m.cells == nil || prevRid < 0 || prevRid >= m.rsize || curLid < 0 || curLid >= m.lsize {
+	if m == nil || prevRid < 0 || prevRid >= m.rsize || curLid < 0 || curLid >= m.lsize {
 		return 0, false
 	}
-	cell = m.cells[prevRid*m.lsize+curLid]
+	row, ok := m.rowSlice(prevRid)
+	if !ok {
+		return 0, false
+	}
+	cell = row[curLid]
 	if cell == Invalid {
 		return cell, false
 	}
@@ -220,49 +279,15 @@ func (m *Matrix) Cost(prevRid, curLid int) (int64, bool) {
 	if !ok {
 		return 0, false
 	}
-	raw, ok := sub64(int64(cell), m.connOffset)
+	raw, ok := safeint.Sub64(int64(cell), m.connOffset)
 	if !ok {
 		return 0, false
 	}
-	scaled, ok := mul64(raw, m.connScale)
+	scaled, ok := safeint.Mul64(raw, m.connScale)
 	if !ok {
 		return 0, false
 	}
 	return scaled, true
-}
-
-func sub64(a, b int64) (int64, bool) {
-	if b > 0 && a < math.MinInt64+b {
-		return 0, false
-	}
-	if b < 0 && a > math.MaxInt64+b {
-		return 0, false
-	}
-	return a - b, true
-}
-
-func mul64(a, b int64) (int64, bool) {
-	if a == 0 || b == 0 {
-		return 0, true
-	}
-	if a > 0 {
-		if b > 0 {
-			if a > math.MaxInt64/b {
-				return 0, false
-			}
-		} else if b < math.MinInt64/a {
-			return 0, false
-		}
-	} else {
-		if b > 0 {
-			if a < math.MinInt64/b {
-				return 0, false
-			}
-		} else if a < math.MaxInt64/b {
-			return 0, false
-		}
-	}
-	return a * b, true
 }
 
 func unzigzag16(z uint16) int16 {
@@ -308,11 +333,22 @@ func (m *Matrix) Stats() Stats {
 	}
 }
 
-// Close releases the expanded cells. The Matrix must not be used afterwards.
+// Close releases cached rows and unmaps the underlying file mapping.
 func (m *Matrix) Close() error {
 	if m == nil {
 		return nil
 	}
-	m.cells = nil
-	return nil
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed.Swap(true) {
+		return nil
+	}
+	for i := range m.rows {
+		m.rows[i].Store(nil)
+	}
+	err := mmap.Unmap(m.raw, m.mapped)
+	m.raw = nil
+	m.mapped = false
+	m.rowOff = nil
+	return err
 }

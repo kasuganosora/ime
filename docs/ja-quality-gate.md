@@ -9,7 +9,7 @@
 - 文件：[`tools/jaquality/testdata/quality-gate-v1.json`](../tools/jaquality/testdata/quality-gate-v1.json)
 - Schema：`sora-ja-quality-v1`
 - 冻结日期：`2026-12-31`
-- SHA-256：`e70418186f505307aaf2df8842d4394c81c539c36be4496a94a1fa6cabe83107`
+- SHA-256：`9b85fc296509105d8397bf15df3aa45ddfa446b967d0812639b3ca9aea6ffbf1`
 - 总条数：**364**；唯一读音：**364**
 
 | 分组 | dev | holdout | 合计 | 说明 |

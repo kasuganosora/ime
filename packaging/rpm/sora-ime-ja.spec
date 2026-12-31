@@ -14,6 +14,7 @@ BuildArch:      noarch
 
 Requires:       sora-ime = %{rpm_version}-%{rpm_release}
 Requires(post): coreutils
+Requires(postun): coreutils
 
 %description
 Japanese dictionary data for the Sora 日本語 Fcitx5 and IBus input sources.
@@ -68,9 +69,19 @@ fi
 if [ "$1" -eq 0 ]; then
     ja_root="%{_datadir}/imecore/ja"
     ja_version="%{rpm_version}-%{rpm_release}"
-    if [ -L "$ja_root/current" ] &&
-       [ "$(readlink "$ja_root/current")" = "versions/$ja_version" ]; then
-        rm -f "$ja_root/current"
+    if [ -L "$ja_root/current" ]; then
+        ja_target="$(readlink "$ja_root/current" 2>/dev/null || :)"
+        if [ "$ja_target" = "versions/$ja_version" ]; then
+            rm -f "$ja_root/current"
+        else
+            case "$ja_target" in
+                versions/*)
+                    if [ ! -e "$ja_root/current" ]; then
+                        rm -f "$ja_root/current"
+                    fi
+                    ;;
+            esac
+        fi
     fi
     rmdir "$ja_root/versions/$ja_version" 2>/dev/null || :
     rmdir "$ja_root/versions" 2>/dev/null || :

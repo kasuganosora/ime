@@ -83,7 +83,8 @@ enable_imes
 disable_imes
 [[ "$(count_name sora)" == 0 ]] || fail "uninstall left sora"
 [[ "$(count_name sora-ja)" == 0 ]] || fail "uninstall left sora-ja"
-! grep -q '^DefaultIM=sora$' "$profile" || fail "uninstall left DefaultIM"
+grep -q '^DefaultIM=$' "$profile" || fail "uninstall corrupted or left DefaultIM"
+grep -q '^\[Groups/0/Items/0\]$' "$profile" || fail "uninstall corrupted [Groups/0/Items/0] header"
 [[ "$(cat "$preload")" == "@as []" ]] || fail "uninstall preload: $(cat "$preload")"
 [[ "$(cat "$sources")" == "[('xkb', 'us')]" ]] || fail "uninstall sources: $(cat "$sources")"
 
@@ -126,6 +127,9 @@ disable_imes
 [[ "$(count_name sora)" == 0 ]] || fail "legacy uninstall left sora"
 [[ "$(count_name sora-ja)" == 0 ]] || fail "legacy uninstall left sora-ja"
 [[ "$(count_name other)" == 1 ]] || fail "legacy uninstall removed other"
+grep -q '^DefaultIM=$' "$profile" || fail "legacy uninstall corrupted or left DefaultIM"
+grep -q '^\[Groups/0/Items/0\]$' "$profile" || fail "legacy uninstall corrupted [Groups/0/Items/0] header"
+grep -q '^\[Groups/0/Items/1\]$' "$profile" || fail "legacy uninstall corrupted [Groups/0/Items/1] header"
 [[ "$(cat "$preload")" == "['other']" ]] || fail "legacy uninstall preload: $(cat "$preload")"
 [[ "$(cat "$sources")" == "[('xkb', 'us'), ('ibus', 'other')]" ]] || fail "legacy uninstall sources: $(cat "$sources")"
 

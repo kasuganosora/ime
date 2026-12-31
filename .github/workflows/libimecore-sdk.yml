@@ -14,8 +14,44 @@ permissions:
   contents: read
 
 jobs:
+  build-ja-pack:
+    name: Build & Verify Japanese Pack
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: cmd/sora-preferences/go.mod
+          cache-dependency-path: go.sum
+
+      - name: Compile Japanese pack with rebuild & quality-gate verification
+        run: |
+          bash ./scripts/build-ja-pack.sh \
+            --out dist/sora-ja-pack \
+            --verify-rebuild \
+            --quality-gate \
+            --quality-report dist/ja-quality-report.json
+
+      - name: Upload compiled Japanese pack artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sora-ja-pack
+          path: dist/sora-ja-pack
+          if-no-files-found: error
+
+      - name: Upload Japanese quality gate report
+        uses: actions/upload-artifact@v4
+        with:
+          name: ja-quality-report
+          path: dist/ja-quality-report.json
+          if-no-files-found: error
+
   build-linux:
     name: Build & Verify SDK (${{ matrix.target }})
+    needs: build-ja-pack
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -35,10 +71,18 @@ jobs:
           go-version-file: cmd/sora-preferences/go.mod
           cache-dependency-path: go.sum
 
-      - name: Build prebuilt dynamic library + dicts archive
+      - name: Download verified Japanese pack
+        uses: actions/download-artifact@v4
+        with:
+          name: sora-ja-pack
+          path: dist/sora-ja-pack
+
+      - name: Build prebuilt dynamic library + ZH/JA dicts archive
+        env:
+          SORA_JA_PACK_DIR: dist/sora-ja-pack
         run: bash ./scripts/build-sdk.sh
 
-      - name: Unpack archive and verify CMake, pkg-config, and CLI out-of-the-box
+      - name: Unpack archive and verify CMake, pkg-config, CLI, ZH & JA out-of-the-box
         run: |
           ARCHIVE="$(ls dist/libimecore-*-${{ matrix.target }}.tar.gz)"
           test -f "$ARCHIVE"
@@ -48,13 +92,12 @@ jobs:
           tar -C "$WORK" -xzf "$ARCHIVE"
           SDK_DIR="$(find "$WORK" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
           test -d "$SDK_DIR/dicts"
+          test -f "$SDK_DIR/dicts/ja/manifest.json"
+          test -f "$SDK_DIR/dicts/ja/system.jadict"
+          test -f "$SDK_DIR/dicts/ja/conn.bin"
+          test -f "$SDK_DIR/dicts/ja/LICENSE.azookey.txt"
           test -f "$SDK_DIR/include/imecore.h"
           test -f "$SDK_DIR/include/imecore_wrapper.hpp"
-          test ! -e "$SDK_DIR/dicts/ja"
-          if find "$SDK_DIR" \( -name manifest.json -o -name system.jadict -o -name conn.bin \) | grep -q .; then
-            echo "default SDK must not contain Japanese dictionary data" >&2
-            exit 1
-          fi
 
           # 1. Verify relocatable pkg-config metadata
           if command -v pkg-config >/dev/null 2>&1; then
@@ -65,12 +108,12 @@ jobs:
           # 2. Verify standalone CLI with bundled dicts
           "$SDK_DIR/bin/imecore-cli" -data-dir "$SDK_DIR/dicts" nihao beijingdaxue rengongzhineng
 
-          # 3. Build and run external C++17 consumer using packaged CMake config & dicts
+          # 3. Build and run external C++17 consumer verifying BOTH Chinese and Japanese
           cmake -S packaging/sdk/verify -B "$WORK/consumer-build" \
             -DCMAKE_BUILD_TYPE=Release \
             -Dimecore_DIR="$SDK_DIR/cmake"
           cmake --build "$WORK/consumer-build" --config Release
-          "$WORK/consumer-build/sdk_verify" "$SDK_DIR/dicts"
+          "$WORK/consumer-build/sdk_verify" "$SDK_DIR/dicts" "$SDK_DIR/dicts/ja"
 
       - name: Upload ${{ matrix.target }} SDK artifact
         uses: actions/upload-artifact@v4
@@ -81,6 +124,7 @@ jobs:
 
   build-windows:
     name: Build & Verify SDK (windows-amd64)
+    needs: build-ja-pack
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -92,11 +136,19 @@ jobs:
           go-version-file: cmd/sora-preferences/go.mod
           cache-dependency-path: go.sum
 
-      - name: Build prebuilt Windows DLL + import libs + dicts archive
+      - name: Download verified Japanese pack
+        uses: actions/download-artifact@v4
+        with:
+          name: sora-ja-pack
+          path: dist/sora-ja-pack
+
+      - name: Build prebuilt Windows DLL + import libs + ZH/JA dicts archive
         shell: pwsh
+        env:
+          SORA_JA_PACK_DIR: dist/sora-ja-pack
         run: ./scripts/build-sdk.ps1
 
-      - name: Unpack zip and verify MSVC CMake, MinGW g++, and CLI out-of-the-box
+      - name: Unpack zip and verify MSVC CMake, MinGW g++, CLI, ZH & JA out-of-the-box
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -114,16 +166,17 @@ jobs:
               Expand-Archive -Path $zip.FullName -DestinationPath $work -Force
               $sdkDir = (Get-ChildItem -Path $work -Directory | Select-Object -First 1).FullName
 
-              if (Test-Path "$sdkDir\dicts\ja") { throw "default Windows SDK contains Japanese data" }
-              $jaFiles = Get-ChildItem -Path $sdkDir -Recurse -File |
-                  Where-Object { $_.Name -in @("system.jadict", "conn.bin", "manifest.json") }
-              if ($jaFiles) { throw "default Windows SDK contains Japanese dictionary files" }
+              foreach ($jf in @("manifest.json", "system.jadict", "conn.bin", "LICENSE.azookey.txt")) {
+                  if (-not (Test-Path "$sdkDir\dicts\ja\$jf")) {
+                      throw "Windows SDK missing Japanese pack file: dicts\ja\$jf"
+                  }
+              }
 
               # 1. Verify standalone CLI with bundled dicts
               & "$sdkDir\bin\imecore-cli.exe" -data-dir "$sdkDir\dicts" nihao beijingdaxue rengongzhineng
               if ($LASTEXITCODE -ne 0) { throw "imecore-cli.exe smoke test failed" }
 
-              # 2. Verify CMake consumer (uses Visual Studio MSVC + lib/imecore.lib on windows-latest)
+              # 2. Verify CMake consumer (MSVC + lib/imecore.lib) for BOTH ZH & JA
               $msvcBuild = Join-Path $work "msvc-build"
               & cmake -S packaging/sdk/verify -B $msvcBuild "-Dimecore_DIR=$sdkDir\cmake"
               if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
@@ -132,16 +185,16 @@ jobs:
 
               $exe = Get-ChildItem -Path $msvcBuild -Recurse -Filter "sdk_verify.exe" | Select-Object -First 1
               if (-not $exe) { throw "sdk_verify.exe not produced" }
-              & $exe.FullName "$sdkDir\dicts"
+              & $exe.FullName "$sdkDir\dicts" "$sdkDir\dicts\ja"
               if ($LASTEXITCODE -ne 0) { throw "MSVC sdk_verify.exe failed" }
 
-              # 3. Verify MinGW g++ consumer linking lib/libimecore.dll.a
+              # 3. Verify MinGW g++ consumer linking lib/libimecore.dll.a for BOTH ZH & JA
               $mingwExe = Join-Path $work "mingw_verify.exe"
               & g++ -std=c++17 -O2 -Wall -Wextra -Werror "-I$sdkDir\include" packaging/sdk/verify/main.cpp `
                   "-L$sdkDir\lib" -limecore -o $mingwExe
               if ($LASTEXITCODE -ne 0) { throw "MinGW g++ build failed" }
               Copy-Item "$sdkDir\bin\libimecore.dll" (Join-Path $work "libimecore.dll")
-              & $mingwExe "$sdkDir\dicts"
+              & $mingwExe "$sdkDir\dicts" "$sdkDir\dicts\ja"
               if ($LASTEXITCODE -ne 0) { throw "MinGW mingw_verify.exe failed" }
           } finally {
               Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $work

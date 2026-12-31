@@ -4,8 +4,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
-	"os"
-	"path/filepath"
+
+	"github.com/kasuganosora/ime/internal/fileutil"
 )
 
 // WriteOptions carries header metadata for a compiled matrix. SourceChecksum
@@ -85,36 +85,7 @@ func encodeMatrix(rsize, lsize int, cells []uint16, opts WriteOptions) ([]byte, 
 }
 
 func writeFileAtomic(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
-	if err != nil {
-		return err
-	}
-	name := tmp.Name()
-	cleanup := func() {
-		_ = tmp.Close()
-		_ = os.Remove(name)
-	}
-	if _, err := tmp.Write(data); err != nil {
-		cleanup()
-		return err
-	}
-	if err := tmp.Chmod(0o644); err != nil {
-		cleanup()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(name)
-		return err
-	}
-	if err := os.Rename(name, path); err != nil {
-		_ = os.Remove(name)
-		return err
-	}
-	return nil
+	return fileutil.WriteAtomic(path, data, 0o644, 0o755, false)
 }
 
 // WriteFile encodes a fully populated matrix and writes it atomically. Cells

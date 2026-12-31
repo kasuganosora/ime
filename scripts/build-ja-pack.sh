@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build the Sora Japanese data pack from the pinned public azooKey snapshot.
+# Build the Sora Japanese data pack from the pinned public azooKey snapshot
+# plus Sora's open Japanese supplement dictionary (dicts/ja_supplement.tsv).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -11,13 +12,17 @@ OUT="$DIST_DIR/sora-ja-pack"
 VERIFY_REBUILD=0
 QUALITY_GATE=0
 QUALITY_REPORT=""
+USE_DEFAULT_SUPPLEMENT=1
+SUPPLEMENTS=()
 
 usage() {
   cat <<'EOF'
 Usage: ./scripts/build-ja-pack.sh [--out DIR] [--verify-rebuild] [--quality-gate]
-                                  [--quality-report FILE]
+                                  [--quality-report FILE] [--supplement FILE]
+                                  [--no-supplement]
 
 Build the Sora Japanese data pack from the pinned public azooKey snapshot.
+By default, dicts/ja_supplement.tsv is merged if present.
 The output directory receives manifest.json, system.jadict, conn.bin and
 LICENSE.azookey.txt.
 
@@ -27,10 +32,12 @@ Environment:
   DIST_DIR                default output parent (default: ./dist)
 
 Options:
-  --out DIR         output pack directory (default: ./dist/sora-ja-pack)
-  --verify-rebuild  compile twice and require byte-identical pack directories
-  --quality-gate    run the frozen holdout quality gate before publishing output
-  --quality-report  write the JSON quality report to FILE (requires --quality-gate)
+  --out DIR          output pack directory (default: ./dist/sora-ja-pack)
+  --verify-rebuild   compile twice and require byte-identical pack directories
+  --quality-gate     run the frozen holdout quality gate before publishing output
+  --quality-report   write the JSON quality report to FILE (requires --quality-gate)
+  --supplement PATH  merge an extra TSV or lexicon IR supplement (repeatable)
+  --no-supplement    disable automatic inclusion of dicts/ja_supplement.tsv
 EOF
 }
 
@@ -53,6 +60,15 @@ while [[ $# -gt 0 ]]; do
       [[ $# -ge 2 ]] || { usage >&2; exit 1; }
       QUALITY_REPORT="$2"
       shift 2
+      ;;
+    --supplement)
+      [[ $# -ge 2 ]] || { usage >&2; exit 1; }
+      SUPPLEMENTS+=("$2")
+      shift 2
+      ;;
+    --no-supplement)
+      USE_DEFAULT_SUPPLEMENT=0
+      shift
       ;;
     -h|--help)
       usage
@@ -121,8 +137,19 @@ if [[ ! -f "$source_dir/LICENSE" ]]; then
   exit 1
 fi
 
+COMPILE_ARGS=(-source azookey -input "$source_dir")
+if [[ "$USE_DEFAULT_SUPPLEMENT" -eq 1 && -f "$ROOT/dicts/ja_supplement.tsv" ]]; then
+  COMPILE_ARGS+=(-supplement "$ROOT/dicts/ja_supplement.tsv")
+fi
+for supp in "${SUPPLEMENTS[@]}"; do
+  if [[ "$supp" != /* ]]; then
+    supp="$PWD/$supp"
+  fi
+  COMPILE_ARGS+=(-supplement "$supp")
+done
+
 go -C "$ROOT" build -trimpath -o "$WORK/ja-dict-compile" ./cmd/ja-dict-compile
-"$WORK/ja-dict-compile" -source azookey -input "$source_dir" -out "$WORK/pack"
+"$WORK/ja-dict-compile" "${COMPILE_ARGS[@]}" -out "$WORK/pack"
 
 for file in manifest.json system.jadict conn.bin LICENSE.azookey.txt; do
   if [[ ! -s "$WORK/pack/$file" ]]; then
@@ -140,7 +167,7 @@ grep -q '"license": "Apache-2.0"' "$WORK/pack/manifest.json" || {
 }
 
 if [[ "$VERIFY_REBUILD" -eq 1 ]]; then
-  "$WORK/ja-dict-compile" -source azookey -input "$source_dir" -out "$WORK/pack-rebuild"
+  "$WORK/ja-dict-compile" "${COMPILE_ARGS[@]}" -out "$WORK/pack-rebuild"
   if ! diff -rq "$WORK/pack" "$WORK/pack-rebuild" >/dev/null; then
     echo "second compilation produced different bytes; refusing to publish" >&2
     diff -rq "$WORK/pack" "$WORK/pack-rebuild" >&2 || true

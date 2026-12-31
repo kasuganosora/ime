@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/text/encoding/japanese"
@@ -18,13 +19,10 @@ import (
 	"github.com/kasuganosora/ime/core/conn"
 	"github.com/kasuganosora/ime/core/ja"
 	"github.com/kasuganosora/ime/core/jadict"
+	"github.com/kasuganosora/ime/tools/lexicon"
 )
 
-const (
-	bWordOffset = int64(4381)
-	bConnOffset = int64(8456)
-	bLicense    = "BSD-3-Clause"
-)
+const bLicense = "BSD-3-Clause"
 
 type naistStats struct {
 	Rows                        int
@@ -39,6 +37,7 @@ type naistStats struct {
 	SkippedInvalidClass         int
 	EmptySurfaces               int
 	ReadingWhitespaceNormalized int
+	WordOffset                  int64
 	WordMinRaw                  int64
 	WordMaxRaw                  int64
 	WordNegative                int
@@ -47,10 +46,21 @@ type naistStats struct {
 	MatrixEntries               int
 	MatrixMissing               int
 	MatrixNegative              int
+	MatrixOffset                int64
 	MatrixMinRaw                int64
 	MatrixMaxRaw                int64
 	POSStrings                  int
 	POSLeftRightEqual           bool
+}
+
+type naistRawToken struct {
+	row        int
+	rawReading string
+	reading    string
+	surface    string
+	rawCost    int64
+	lid        int
+	rid        int
 }
 
 func eucJPReader(r io.Reader) io.Reader {
@@ -121,7 +131,7 @@ func validPOSForWriter(s string) bool {
 		return false
 	}
 	for _, r := range s {
-		if r < 0x20 || r == 0x7f {
+		if unicode.IsControl(r) {
 			return false
 		}
 	}
@@ -153,11 +163,9 @@ func loadNaistMatrix(path string) ([]uint16, naistStats, error) {
 		return nil, st, fmt.Errorf("matrix.def: invalid dimensions %q", scanner.Text())
 	}
 	st.MatrixRows, st.MatrixCols = rows, cols
-	const unset = 0xFFFF
-	cells := make([]uint16, rows*cols)
-	for i := range cells {
-		cells[i] = unset
-	}
+
+	rawCells := make([]int64, rows*cols)
+	seen := make([]bool, rows*cols)
 	st.MatrixMinRaw = math.MaxInt64
 	st.MatrixMaxRaw = math.MinInt64
 	lineNo := 1
@@ -176,15 +184,12 @@ func loadNaistMatrix(path string) ([]uint16, naistStats, error) {
 		if prev < 0 || prev >= rows || cur < 0 || cur >= cols {
 			return nil, st, fmt.Errorf("matrix.def:%d: class index out of range", lineNo)
 		}
-		enc := cost + bConnOffset
-		if enc < 0 || enc > int64(conn.Invalid)-1 {
-			return nil, st, fmt.Errorf("matrix.def:%d: cost %d cannot be encoded", lineNo, cost)
-		}
 		idx := prev*cols + cur
-		if cells[idx] != unset {
+		if seen[idx] {
 			return nil, st, fmt.Errorf("matrix.def:%d: duplicate cell (%d,%d)", lineNo, prev, cur)
 		}
-		cells[idx] = uint16(enc)
+		seen[idx] = true
+		rawCells[idx] = cost
 		st.MatrixEntries++
 		if cost < 0 {
 			st.MatrixNegative++
@@ -199,25 +204,38 @@ func loadNaistMatrix(path string) ([]uint16, naistStats, error) {
 	if err := scanner.Err(); err != nil {
 		return nil, st, err
 	}
-	for _, cell := range cells {
-		if cell == unset {
+	for _, ok := range seen {
+		if !ok {
 			st.MatrixMissing++
 		}
 	}
 	if st.MatrixMissing > 0 {
 		return nil, st, fmt.Errorf("matrix.def: %d missing cells", st.MatrixMissing)
 	}
-	if rows != len(cells)/cols {
-		return nil, st, fmt.Errorf("matrix.def: internal dimension mismatch")
+
+	// Compute dynamic offset = max(0, -minRaw) and encode via ja.CostCodec.
+	connOffset := int64(0)
+	if st.MatrixMinRaw < 0 {
+		connOffset = -st.MatrixMinRaw
+	}
+	st.MatrixOffset = connOffset
+	codec := ja.CostCodec{ConnOffset: connOffset, ConnScale: 1}
+	cells := make([]uint16, len(rawCells))
+	for i, cost := range rawCells {
+		enc, err := codec.EncodeConn(cost)
+		if err != nil {
+			return nil, st, fmt.Errorf("matrix.def cell %d: %w", i, err)
+		}
+		cells[i] = uint16(enc)
 	}
 	return cells, st, nil
 }
 
-func loadNaistTokens(csvPath string, rows, cols int, posCount int) ([]jadict.Token, naistStats, error) {
+func loadNaistTokens(csvPath string, rows, cols int, posCount int) ([]jadict.Token, []naistRawToken, naistStats, error) {
 	var st naistStats
 	f, err := os.Open(csvPath)
 	if err != nil {
-		return nil, st, err
+		return nil, nil, st, err
 	}
 	defer f.Close()
 	r := csv.NewReader(eucJPReader(f))
@@ -231,19 +249,19 @@ func loadNaistTokens(csvPath string, rows, cols int, posCount int) ([]jadict.Tok
 
 	rawReadingKeys := make(map[string]bool)
 	normalizedReadingKeys := make(map[string]bool)
-	var tokens []jadict.Token
+	var rawTokens []naistRawToken
 	for {
 		record, err := r.Read()
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
-			return nil, st, fmt.Errorf("naist-jdic.csv: %w", err)
+			return nil, nil, st, fmt.Errorf("naist-jdic.csv: %w", err)
 		}
 		st.Rows++
 		for _, field := range record {
 			if err := validateDecodedText(field, fmt.Sprintf("naist-jdic.csv row %d", st.Rows)); err != nil {
-				return nil, st, err
+				return nil, nil, st, err
 			}
 		}
 		surface := record[0]
@@ -253,6 +271,12 @@ func loadNaistTokens(csvPath string, rows, cols int, posCount int) ([]jadict.Tok
 			continue
 		}
 		rawReading := record[11]
+		// NAIST-jdic uses "*" as the missing-reading sentinel; never compile "*"
+		// into the lookup table as a literal reading key.
+		if rawReading == "" || rawReading == "*" {
+			st.SkippedInvalidReading++
+			continue
+		}
 		reading, ok := ja.NormalizeReading(rawReading)
 		if !ok || !validSourceText(reading) || reading == "" {
 			st.SkippedInvalidReading++
@@ -269,51 +293,65 @@ func loadNaistTokens(csvPath string, rows, cols int, posCount int) ([]jadict.Tok
 		}
 		lid, err1 := strconv.Atoi(record[1])
 		rid, err2 := strconv.Atoi(record[2])
-		wordCost, err3 := strconv.ParseInt(record[3], 10, 64)
-		if err1 != nil || err2 != nil || err3 != nil {
-			st.SkippedInvalidCost++
-			continue
-		}
-		if lid < 0 || lid >= cols || rid < 0 || rid >= rows || lid >= posCount || rid >= posCount {
+		if err1 != nil || err2 != nil || lid < 0 || lid >= cols || rid < 0 || rid >= rows || lid >= posCount || rid >= posCount {
 			st.SkippedInvalidClass++
 			continue
 		}
-		enc := wordCost + bWordOffset
-		if enc < 0 || enc > int64(jadict.MaxCost) {
+		wordCost, err3 := strconv.ParseInt(record[3], 10, 64)
+		if err3 != nil {
 			st.SkippedInvalidCost++
 			continue
 		}
-		if len(tokens) == 0 || wordCost < st.WordMinRaw {
+		if len(rawTokens) == 0 || wordCost < st.WordMinRaw {
 			st.WordMinRaw = wordCost
 		}
-		if len(tokens) == 0 || wordCost > st.WordMaxRaw {
+		if len(rawTokens) == 0 || wordCost > st.WordMaxRaw {
 			st.WordMaxRaw = wordCost
 		}
 		if wordCost < 0 {
 			st.WordNegative++
 		}
+		rawTokens = append(rawTokens, naistRawToken{
+			row:        st.Rows,
+			rawReading: rawReading,
+			reading:    reading,
+			surface:    surface,
+			rawCost:    wordCost,
+			lid:        lid,
+			rid:        rid,
+		})
+	}
+
+	wordOffset := int64(0)
+	if len(rawTokens) > 0 && st.WordMinRaw < 0 {
+		wordOffset = -st.WordMinRaw
+	}
+	st.WordOffset = wordOffset
+	codec := ja.CostCodec{WordOffset: wordOffset, ConnScale: 1}
+	tokens := make([]jadict.Token, 0, len(rawTokens))
+	keptRaw := make([]naistRawToken, 0, len(rawTokens))
+	for _, rt := range rawTokens {
+		enc, err := codec.EncodeWord(rt.rawCost)
+		if err != nil {
+			st.SkippedInvalidCost++
+			continue
+		}
 		tokens = append(tokens, jadict.Token{
-			Reading: reading,
-			Surface: surface,
-			Cost:    uint32(enc),
-			Lid:     lid,
-			Rid:     rid,
+			Reading: rt.reading,
+			Surface: rt.surface,
+			Cost:    enc,
+			Lid:     rt.lid,
+			Rid:     rt.rid,
 			Kind:    0,
 		})
+		keptRaw = append(keptRaw, rt)
 	}
 	st.RawReadingKeys = len(rawReadingKeys)
 	st.NormalizedReadingKeys = len(normalizedReadingKeys)
 	st.Tokens = len(tokens)
-	readingsWithTokens := make(map[string]bool)
-	surfaces := make(map[string]bool)
-	for _, t := range tokens {
-		readingsWithTokens[t.Reading] = true
-		surfaces[t.Surface] = true
-	}
-	st.UniqueReadings = len(readingsWithTokens)
-	st.UniqueSurfaces = len(surfaces)
+	st.UniqueReadings, st.UniqueSurfaces = countUniqueReadingsAndSurfaces(tokens)
 	st.POSLeftRightEqual = true
-	return tokens, st, nil
+	return tokens, keptRaw, st, nil
 }
 
 func compileNaist(cfg config, stdout ioWriter) error {
@@ -346,7 +384,7 @@ func compileNaist(cfg config, stdout ioWriter) error {
 	if len(left) < mstats.MatrixRows || len(left) < mstats.MatrixCols {
 		return fmt.Errorf("NAIST-jdic POS table %d smaller than matrix %dx%d", len(left), mstats.MatrixRows, mstats.MatrixCols)
 	}
-	tokens, tstats, err := loadNaistTokens(csvPath, mstats.MatrixRows, mstats.MatrixCols, len(left))
+	tokens, rawTokens, tstats, err := loadNaistTokens(csvPath, mstats.MatrixRows, mstats.MatrixCols, len(left))
 	if err != nil {
 		return err
 	}
@@ -354,6 +392,7 @@ func compileNaist(cfg config, stdout ioWriter) error {
 	tstats.MatrixCols = mstats.MatrixCols
 	tstats.MatrixEntries = mstats.MatrixEntries
 	tstats.MatrixNegative = mstats.MatrixNegative
+	tstats.MatrixOffset = mstats.MatrixOffset
 	tstats.MatrixMinRaw = mstats.MatrixMinRaw
 	tstats.MatrixMaxRaw = mstats.MatrixMaxRaw
 	tstats.MatrixMissing = mstats.MatrixMissing
@@ -362,30 +401,30 @@ func compileNaist(cfg config, stdout ioWriter) error {
 	if len(tokens) == 0 {
 		return fmt.Errorf("NAIST-jdic produced no usable tokens")
 	}
+	skipped := tstats.SkippedInvalidReading + tstats.SkippedInvalidSurface + tstats.SkippedInvalidCost + tstats.SkippedInvalidClass
+	if err := checkSkipRatio(tstats.Rows, skipped, cfg.maxSkipRatio); err != nil {
+		return fmt.Errorf("NAIST-jdic: %w", err)
+	}
 	licenseBytes, err := os.ReadFile(filepath.Join(root, "COPYING"))
 	if err != nil {
 		return fmt.Errorf("read NAIST-jdic COPYING: %w", err)
 	}
-	if err := os.MkdirAll(cfg.out, 0o755); err != nil {
+
+	codec := ja.CostCodec{WordOffset: tstats.WordOffset, ConnOffset: tstats.MatrixOffset, ConnScale: 1}
+	posIdx := lexicon.BuildTargetPOSIndex("naist-jdic.pos.v1", left, mstats.MatrixRows, mstats.MatrixCols)
+	suppTokens, suppSources, err := loadSupplements(cfg.supplements, posIdx, codec, 1)
+	if err != nil {
 		return err
 	}
-	if err := jadict.WriteFile(filepath.Join(cfg.out, "system.jadict"), tokens, left); err != nil {
-		return fmt.Errorf("write system.jadict: %w", err)
+	if len(suppTokens) > 0 {
+		tokens = append(tokens, suppTokens...)
 	}
-	if err := conn.WriteFile(filepath.Join(cfg.out, "conn.bin"), mstats.MatrixRows, mstats.MatrixCols, cells, conn.WriteOptions{}); err != nil {
-		return fmt.Errorf("write conn.bin: %w", err)
-	}
-	if err := os.WriteFile(filepath.Join(cfg.out, "LICENSE.naist.txt"), licenseBytes, 0o644); err != nil {
-		return err
-	}
-	var files []ja.PackFile
-	for _, name := range []string{"system.jadict", "conn.bin", "LICENSE.naist.txt"} {
-		sha, size, err := ja.SHA256File(filepath.Join(cfg.out, name))
-		if err != nil {
-			return err
-		}
-		files = append(files, ja.PackFile{Name: name, Bytes: size, SHA256: sha})
-	}
+
+	tokens, optStats := optimizeTokens(tokens)
+	optStats.SupplementTokens = len(suppTokens)
+	tstats.Tokens = len(tokens)
+	tstats.UniqueReadings, tstats.UniqueSurfaces = countUniqueReadingsAndSurfaces(tokens)
+
 	manifest := &ja.PackManifest{
 		SchemaVersion:  ja.PackSchemaVersion,
 		PackID:         cfg.packID,
@@ -409,8 +448,8 @@ func compileNaist(cfg config, stdout ioWriter) error {
 		Costs: ja.PackCosts{
 			Scale:           1,
 			Rounding:        "identity",
-			WordOffset:      bWordOffset,
-			ConnOffset:      bConnOffset,
+			WordOffset:      tstats.WordOffset,
+			ConnOffset:      tstats.MatrixOffset,
 			ConnScale:       1,
 			SourceDirection: "smaller_is_better",
 		},
@@ -428,16 +467,14 @@ func compileNaist(cfg config, stdout ioWriter) error {
 			EOSLid:            0,
 			Calibrated:        false,
 		},
-		Sources: []ja.PackSource{{
+		Sources: appendUniqueSources([]ja.PackSource{{
 			ID:            "naist-jdic",
 			Version:       cfg.sourceVersion,
 			URL:           "https://deb.debian.org/debian/pool/main/m/mecab-naist-jdic/",
 			License:       bLicense,
 			ArchiveSHA256: cfg.archiveSHA256,
 			Role:          "integer-reference",
-		}},
-		Files:        files,
-		LicenseFiles: []string{"LICENSE.naist.txt"},
+		}}, suppSources),
 		Capabilities: map[string]bool{
 			"pos_connection": true,
 			"fallback":       true,
@@ -445,6 +482,10 @@ func compileNaist(cfg config, stdout ioWriter) error {
 		},
 		BuildStats: map[string]any{
 			"csv_rows":                      tstats.Rows,
+			"supplement_tokens":             optStats.SupplementTokens,
+			"deduplicated_tokens":           optStats.DeduplicatedTokens,
+			"kind_hiragana_tokens":          optStats.KindHiraganaTokens,
+			"kind_katakana_tokens":          optStats.KindKatakanaTokens,
 			"tokens":                        tstats.Tokens,
 			"unique_readings":               tstats.UniqueReadings,
 			"unique_surfaces":               tstats.UniqueSurfaces,
@@ -470,18 +511,37 @@ func compileNaist(cfg config, stdout ioWriter) error {
 			"pos_left_right_equal":          tstats.POSLeftRightEqual,
 		},
 		Notes: []string{
-			"NAIST-jdic is an integer-cost reference build. Its raw model is preserved with storage offsets, not input-method calibrated.",
+			"NAIST-jdic is an integer-cost reference build. Its raw model is preserved with dynamic storage offsets, not input-method calibrated.",
 			"EOS is explicit via connection column 0; decoder settings are initial and not calibrated.",
 		},
 	}
-	if err := ja.WriteManifest(filepath.Join(cfg.out, "manifest.json"), manifest); err != nil {
-		return fmt.Errorf("write manifest: %w", err)
+
+	if err := emitPack(packEmitSpec{
+		OutDir:       cfg.out,
+		Tokens:       tokens,
+		POSStrings:   left,
+		MatrixRows:   mstats.MatrixRows,
+		MatrixCols:   mstats.MatrixCols,
+		MatrixCells:  cells,
+		LicenseName:  "LICENSE.naist.txt",
+		LicenseBytes: licenseBytes,
+		Manifest:     manifest,
+	}); err != nil {
+		return err
 	}
-	fmt.Fprintf(stdout, "compiled NAIST-jdic: %d tokens, %d readings, %d surfaces, matrix %dx%d (%d entries)\n",
-		tstats.Tokens, tstats.UniqueReadings, tstats.UniqueSurfaces, tstats.MatrixRows, tstats.MatrixCols, tstats.MatrixEntries)
-	fmt.Fprintf(stdout, "raw rows=%d word_cost=[%d,%d] negative=%d matrix_cost=[%d,%d] negative=%d skipped(read=%d surface=%d cost=%d class=%d)\n",
-		tstats.Rows, tstats.WordMinRaw, tstats.WordMaxRaw, tstats.WordNegative,
-		tstats.MatrixMinRaw, tstats.MatrixMaxRaw, tstats.MatrixNegative,
+
+	if cfg.irOut != "" {
+		if err := writeNaistIR(cfg.irOut, cfg, rawTokens); err != nil {
+			return fmt.Errorf("write NAIST IR pack: %w", err)
+		}
+	}
+
+	fmt.Fprintf(stdout, "compiled NAIST-jdic: %d tokens (dedup=%d, hira=%d, kata=%d, supp=%d), %d readings, %d surfaces, matrix %dx%d (%d entries)\n",
+		tstats.Tokens, optStats.DeduplicatedTokens, optStats.KindHiraganaTokens, optStats.KindKatakanaTokens, optStats.SupplementTokens,
+		tstats.UniqueReadings, tstats.UniqueSurfaces, tstats.MatrixRows, tstats.MatrixCols, tstats.MatrixEntries)
+	fmt.Fprintf(stdout, "raw rows=%d word_cost=[%d,%d] offset=%d matrix_cost=[%d,%d] offset=%d skipped(read=%d surface=%d cost=%d class=%d)\n",
+		tstats.Rows, tstats.WordMinRaw, tstats.WordMaxRaw, tstats.WordOffset,
+		tstats.MatrixMinRaw, tstats.MatrixMaxRaw, tstats.MatrixOffset,
 		tstats.SkippedInvalidReading, tstats.SkippedInvalidSurface, tstats.SkippedInvalidCost, tstats.SkippedInvalidClass)
 	return nil
 }

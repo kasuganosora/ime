@@ -68,6 +68,7 @@ RPM_VERSION="${RAW_VERSION//-/\~}"
 WORK="$(mktemp -d)"
 trap 'rm -rf -- "$WORK"' EXIT
 mkdir -p "$WORK/SOURCES" "$WORK/SPECS" "$DIST_DIR"
+DIST_DIR="$(cd "$DIST_DIR" && pwd)"
 
 TARBALL="$WORK/SOURCES/sora-ime-${RAW_VERSION}.tar.gz"
 tar -C "$ROOT" \

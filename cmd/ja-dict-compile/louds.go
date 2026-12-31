@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/binary"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -10,6 +11,9 @@ import (
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"github.com/kasuganosora/ime/core/ja"
+	"github.com/kasuganosora/ime/core/jadict"
 )
 
 const (
@@ -184,11 +188,23 @@ func escapedIdentifierForFirstRune(r rune) string {
 	return "[" + strings.Join(parts, "_") + "]"
 }
 
-func validateAzooKeyTrie(loudsDir string) (trieStats, error) {
+// loadAndValidateAzooKeyLouds validates the LOUDS trie, character table, and
+// every .loudstxt3 shard in a SINGLE I/O pass, optionally extracting tokens
+// (when extractTokens is true) and source-exact IR items (when collectIR is
+// true, including azooKey's mid field rec[4:6]).
+func loadAndValidateAzooKeyLouds(
+	loudsDir string,
+	rows, cols int,
+	scale float64,
+	codec ja.CostCodec,
+	extractTokens bool,
+	collectIR bool,
+) ([]jadict.Token, []azooKeyIRItem, loudsStats, trieStats, error) {
 	var st trieStats
+	var ls loudsStats
 	entries, err := os.ReadDir(loudsDir)
 	if err != nil {
-		return st, err
+		return nil, nil, ls, st, err
 	}
 	var chidFile string
 	for _, entry := range entries {
@@ -197,17 +213,17 @@ func validateAzooKeyTrie(loudsDir string) (trieStats, error) {
 		}
 		if strings.HasSuffix(entry.Name(), ".chid") || strings.HasSuffix(entry.Name(), ".charID") {
 			if chidFile != "" {
-				return st, fmt.Errorf("multiple charID files in %s", loudsDir)
+				return nil, nil, ls, st, fmt.Errorf("multiple charID files in %s", loudsDir)
 			}
 			chidFile = entry.Name()
 		}
 	}
 	if chidFile == "" {
-		return st, fmt.Errorf("%s: charID.chid not found", loudsDir)
+		return nil, nil, ls, st, fmt.Errorf("%s: charID.chid not found", loudsDir)
 	}
 	charIDs, charCount, err := loadCharIDs(filepath.Join(loudsDir, chidFile))
 	if err != nil {
-		return st, err
+		return nil, nil, ls, st, err
 	}
 	st.CharIDs = charCount
 
@@ -231,22 +247,21 @@ func validateAzooKeyTrie(loudsDir string) (trieStats, error) {
 		}
 	}
 	if len(loudsFiles) == 0 || len(txtFiles) == 0 {
-		return st, fmt.Errorf("%s: incomplete trie shard set", loudsDir)
+		return nil, nil, ls, st, fmt.Errorf("%s: incomplete trie shard set", loudsDir)
 	}
 	if len(loudsFiles) != len(charsFiles) {
-		return st, fmt.Errorf("%s: %d .louds vs %d .loudschars2", loudsDir, len(loudsFiles), len(charsFiles))
+		return nil, nil, ls, st, fmt.Errorf("%s: %d .louds vs %d .loudschars2", loudsDir, len(loudsFiles), len(charsFiles))
 	}
 	identifiers := make([]string, 0, len(loudsFiles))
 	for id := range loudsFiles {
 		if _, ok := charsFiles[id]; !ok {
-			return st, fmt.Errorf("%s: %s.louds has no .loudschars2", loudsDir, id)
+			return nil, nil, ls, st, fmt.Errorf("%s: %s.louds has no .loudschars2", loudsDir, id)
 		}
 		identifiers = append(identifiers, id)
 	}
 	sort.Strings(identifiers)
 	st.TrieShards = len(identifiers)
-	// Longest-prefix match is used because identifiers are bracketed hex
-	// chunks; choosing the longest avoids accidental prefix collisions.
+	// Longest-prefix match avoids accidental prefix collisions on hex identifiers.
 	sort.Slice(identifiers, func(i, j int) bool {
 		if len(identifiers[i]) != len(identifiers[j]) {
 			return len(identifiers[i]) > len(identifiers[j])
@@ -268,59 +283,71 @@ func validateAzooKeyTrie(loudsDir string) (trieStats, error) {
 			}
 		}
 		if matched == "" {
-			return st, fmt.Errorf("%s: cannot map %s to a .louds identifier", loudsDir, name)
+			return nil, nil, ls, st, fmt.Errorf("%s: cannot map %s to a .louds identifier", loudsDir, name)
 		}
 		rest := strings.TrimPrefix(stem, matched)
 		shard, err := strconv.Atoi(rest)
 		if err != nil || rest == "" || strconv.Itoa(shard) != rest || shard < 0 {
-			return st, fmt.Errorf("%s: invalid shard suffix %q", name, rest)
+			return nil, nil, ls, st, fmt.Errorf("%s: invalid shard suffix %q", name, rest)
 		}
 		shardsByIdentifier[matched] = append(shardsByIdentifier[matched], txtShard{shard: shard, name: name})
 	}
-	// Restore sorted identifiers for deterministic processing.
 	sort.Strings(identifiers)
+
+	rawReadings := make(map[string]bool)
+	normalizedReadings := make(map[string]bool)
+	var tokens []jadict.Token
+	var irItems []azooKeyIRItem
+	var order int64
+
 	for _, id := range identifiers {
 		shards := shardsByIdentifier[id]
 		if len(shards) == 0 {
-			return st, fmt.Errorf("%s: trie %s has no .loudstxt3 shards", loudsDir, id)
+			return nil, nil, ls, st, fmt.Errorf("%s: trie %s has no .loudstxt3 shards", loudsDir, id)
 		}
 		sort.Slice(shards, func(i, j int) bool { return shards[i].shard < shards[j].shard })
 		for i, sh := range shards {
 			if sh.shard != i {
-				return st, fmt.Errorf("%s: trie %s shards are not contiguous at %d (got %d)", loudsDir, id, i, sh.shard)
+				return nil, nil, ls, st, fmt.Errorf("%s: trie %s shards are not contiguous at %d (got %d)", loudsDir, id, i, sh.shard)
 			}
 		}
 		trie, err := loadLoudsTrie(loudsFiles[id], charsFiles[id], charCount)
 		if err != nil {
-			return st, err
+			return nil, nil, ls, st, err
+		}
+		wantShards := (trie.nodes >> azooKeyShardShift) + 1
+		if len(shards) != wantShards {
+			return nil, nil, ls, st, fmt.Errorf("%s: trie %s has %d .loudstxt3 shards for %d nodes, want %d", loudsDir, id, len(shards), trie.nodes, wantShards)
 		}
 		st.TrieNodes += trie.nodes
 		st.LoudsTxtShards += len(shards)
+		ls.Files += len(shards)
+
 		for _, sh := range shards {
 			shardPath := filepath.Join(loudsDir, sh.name)
 			b, err := os.ReadFile(shardPath)
 			if err != nil {
-				return st, err
+				return nil, nil, ls, st, err
 			}
 			if len(b) < 2 {
-				return st, fmt.Errorf("%s: too short", sh.name)
+				return nil, nil, ls, st, fmt.Errorf("%s: too short", sh.name)
 			}
 			groupCount := int(binary.LittleEndian.Uint16(b[0:2]))
 			if groupCount != azooKeyEntriesPerShard {
-				return st, fmt.Errorf("%s: slot count %d, want %d", sh.name, groupCount, azooKeyEntriesPerShard)
+				return nil, nil, ls, st, fmt.Errorf("%s: slot count %d, want %d", sh.name, groupCount, azooKeyEntriesPerShard)
 			}
 			headerSize := 2 + 4*groupCount
 			if headerSize > len(b) {
-				return st, fmt.Errorf("%s: offset table truncated", sh.name)
+				return nil, nil, ls, st, fmt.Errorf("%s: offset table truncated", sh.name)
 			}
 			offsets := make([]int, groupCount)
 			for i := range offsets {
 				offsets[i] = int(binary.LittleEndian.Uint32(b[2+4*i : 6+4*i]))
 				if offsets[i] < headerSize || offsets[i] > len(b) {
-					return st, fmt.Errorf("%s: slot %d offset %d out of range", sh.name, i, offsets[i])
+					return nil, nil, ls, st, fmt.Errorf("%s: slot %d offset %d out of range", sh.name, i, offsets[i])
 				}
 				if i > 0 && offsets[i] < offsets[i-1] {
-					return st, fmt.Errorf("%s: slot offsets decrease at %d", sh.name, i)
+					return nil, nil, ls, st, fmt.Errorf("%s: slot offsets decrease at %d", sh.name, i)
 				}
 			}
 			for slot := 0; slot < groupCount; slot++ {
@@ -330,61 +357,151 @@ func validateAzooKeyTrie(loudsDir string) (trieStats, error) {
 					end = offsets[slot+1]
 				}
 				if end < start {
-					return st, fmt.Errorf("%s: slot %d end before start", sh.name, slot)
+					return nil, nil, ls, st, fmt.Errorf("%s: slot %d end before start", sh.name, slot)
 				}
 				st.ShardSlots++
+				ls.GroupsTotal++
 				if start == end {
 					st.EmptySlots++
 					continue
 				}
 				if end-start < 2 {
-					return st, fmt.Errorf("%s: slot %d too short", sh.name, slot)
+					return nil, nil, ls, st, fmt.Errorf("%s: slot %d too short", sh.name, slot)
 				}
 				m := int(binary.LittleEndian.Uint16(b[start : start+2]))
 				if m == 0 {
 					if end-start != 2 {
-						return st, fmt.Errorf("%s: slot %d has trailing bytes after empty count", sh.name, slot)
+						return nil, nil, ls, st, fmt.Errorf("%s: slot %d has trailing bytes after empty count", sh.name, slot)
 					}
 					st.EmptySlots++
 					continue
 				}
 				cut := start + 2 + 10*m
 				if cut > end {
-					return st, fmt.Errorf("%s: slot %d records exceed payload", sh.name, slot)
+					return nil, nil, ls, st, fmt.Errorf("%s: slot %d records exceed payload", sh.name, slot)
 				}
 				text := b[cut:end]
 				if !utf8.Valid(text) {
-					return st, fmt.Errorf("%s: slot %d has invalid UTF-8 text", sh.name, slot)
+					return nil, nil, ls, st, fmt.Errorf("%s: slot %d has invalid UTF-8 text", sh.name, slot)
 				}
 				fields := strings.Split(string(text), "\t")
 				if len(fields) != m+1 || fields[0] == "" {
-					return st, fmt.Errorf("%s: slot %d has malformed ruby/text fields", sh.name, slot)
+					return nil, nil, ls, st, fmt.Errorf("%s: slot %d has malformed ruby/text fields", sh.name, slot)
 				}
 				ruby := fields[0]
 				ids := make([]byte, 0, len([]rune(ruby)))
 				for _, r := range ruby {
-					id, ok := charIDs[r]
+					cid, ok := charIDs[r]
 					if !ok {
-						return st, fmt.Errorf("%s: slot %d ruby contains unmapped character U+%04X", sh.name, slot, r)
+						return nil, nil, ls, st, fmt.Errorf("%s: slot %d ruby contains unmapped character U+%04X", sh.name, slot, r)
 					}
-					ids = append(ids, id)
+					ids = append(ids, cid)
 				}
 				nodeIndex, ok := trie.search(ids)
 				if !ok {
-					return st, fmt.Errorf("%s: slot %d ruby %q is unreachable in LOUDS", sh.name, slot, ruby)
+					return nil, nil, ls, st, fmt.Errorf("%s: slot %d ruby %q is unreachable in LOUDS", sh.name, slot, ruby)
 				}
 				expected := (sh.shard << azooKeyShardShift) | slot
 				if nodeIndex != expected {
-					return st, fmt.Errorf("%s: slot %d maps to trie node %d, want %d", sh.name, slot, nodeIndex, expected)
+					return nil, nil, ls, st, fmt.Errorf("%s: slot %d maps to trie node %d, want %d", sh.name, slot, nodeIndex, expected)
 				}
 				first, _ := utf8.DecodeRuneInString(ruby)
 				if wantID := escapedIdentifierForFirstRune(first); wantID != id {
-					return st, fmt.Errorf("%s: first character %q maps to %s, file belongs to %s", sh.name, first, wantID, id)
+					return nil, nil, ls, st, fmt.Errorf("%s: first character %q maps to %s, file belongs to %s", sh.name, first, wantID, id)
 				}
 				st.NonEmptyGroups++
 				st.Records += m
+				ls.GroupsNonEmpty++
+				ls.RawRecords += m
+
+				if !extractTokens {
+					continue
+				}
+				reading, ok := ja.NormalizeReading(ruby)
+				if !ok || !validSourceText(ruby) || !validSourceText(reading) {
+					ls.SkippedInvalidReading++
+					continue
+				}
+				rawReadings[ruby] = true
+				normalizedReadings[reading] = true
+				for i := 0; i < m; i++ {
+					rec := b[start+2+10*i : start+2+10*i+10]
+					l := int(binary.LittleEndian.Uint16(rec[0:2]))
+					r := int(binary.LittleEndian.Uint16(rec[2:4]))
+					mid := binary.LittleEndian.Uint16(rec[4:6])
+					score := math.Float32frombits(binary.LittleEndian.Uint32(rec[6:10]))
+					if mid != 0 {
+						ls.NonZeroMidCount++
+					}
+					q, err := quantizeScore(score, scale)
+					if err != nil {
+						ls.SkippedInvalidScore++
+						continue
+					}
+					encCost, err := codec.EncodeWord(q)
+					if err != nil {
+						ls.SkippedInvalidScore++
+						continue
+					}
+					if l < 0 || l >= cols || r < 0 || r >= rows {
+						ls.SkippedInvalidClass++
+						continue
+					}
+					word := fields[i+1]
+					if word == "" {
+						ls.EmptySurfaces++
+						word = ruby
+					}
+					if !validSourceText(word) {
+						ls.SkippedInvalidSurface++
+						continue
+					}
+					tokens = append(tokens, jadict.Token{
+						Reading: reading,
+						Surface: word,
+						Cost:    encCost,
+						Lid:     l,
+						Rid:     r,
+						Kind:    0,
+					})
+					if collectIR {
+						irItems = append(irItems, azooKeyIRItem{
+							RawReading: ruby,
+							Reading:    reading,
+							Surface:    word,
+							Lid:        int32(l),
+							Rid:        int32(r),
+							Mid:        mid,
+							RawScore:   score,
+							Order:      order,
+						})
+						order++
+					}
+					if len(tokens) == 1 || q < ls.WordMinQuantized {
+						ls.WordMinQuantized = q
+					}
+					if q > ls.WordMaxQuantized {
+						ls.WordMaxQuantized = q
+					}
+				}
 			}
 		}
 	}
-	return st, nil
+	if extractTokens {
+		ls.RawReadingKeys = len(rawReadings)
+		ls.NormalizedReadingKeys = len(normalizedReadings)
+		ls.Tokens = len(tokens)
+		ls.UniqueReadings, ls.UniqueSurfaces = countUniqueReadingsAndSurfaces(tokens)
+	}
+	return tokens, irItems, ls, st, nil
+}
+
+func validateAzooKeyTrie(loudsDir string) (trieStats, error) {
+	_, _, _, st, err := loadAndValidateAzooKeyLouds(loudsDir, 0, 0, 1, ja.CostCodec{}, false, false)
+	return st, err
+}
+
+func parseAzooKeyLouds(loudsDir string, rows, cols int, scale float64) ([]jadict.Token, loudsStats, error) {
+	tokens, _, ls, _, err := loadAndValidateAzooKeyLouds(loudsDir, rows, cols, scale, ja.CostCodec{ConnScale: 1}, true, false)
+	return tokens, ls, err
 }

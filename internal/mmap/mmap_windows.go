@@ -1,6 +1,6 @@
 //go:build windows
 
-package imecore
+package mmap
 
 import (
 	"fmt"
@@ -84,8 +84,6 @@ func openReadOnlyWin32(path string) (syscall.Handle, error) {
 			if err == nil {
 				return fd, nil
 			}
-			// Relative paths inside a deep working directory may exceed MAX_PATH;
-			// retry with extended-length \\?\ normalization when applicable.
 			if err != errFilenameExcedRange && !(err == syscall.ERROR_PATH_NOT_FOUND && !filepath.IsAbs(path)) {
 				return syscall.InvalidHandle, &os.PathError{Op: "open", Path: path, Err: err}
 			}
@@ -129,7 +127,10 @@ func addExtendedPathPrefix(path string) string {
 	return `\\?\` + abs
 }
 
-func mmapReadOnly(path string) (data []byte, mapped bool, err error) {
+// ReadOnly maps a regular file read-only into memory using Win32 CreateFileMapping
+// + MapViewOfFile, immediately closing the file and mapping handles so Unmap alone
+// releases the kernel reference and permits clean file updates/removal.
+func ReadOnly(path string) (data []byte, mapped bool, err error) {
 	fd, err := openReadOnlyWin32(path)
 	if err != nil {
 		return nil, false, err
@@ -183,11 +184,6 @@ func mmapReadOnly(path string) (data []byte, mapped bool, err error) {
 		return nil, false, fmt.Errorf("mmap: MapViewOfFile(%s) returned nil view", path)
 	}
 
-	// Mapped views hold an internal kernel reference to the section object, so
-	// closing both the file handle and the mapping handle immediately leaves
-	// zero open Win32 handles while mapped. When munmapReadOnly calls
-	// UnmapViewOfFile, Windows drops the final reference immediately so the
-	// underlying file can be updated, renamed, or deleted cleanly.
 	if err := syscall.CloseHandle(h); err != nil {
 		_ = syscall.UnmapViewOfFile(addr)
 		return nil, false, err
@@ -197,7 +193,8 @@ func mmapReadOnly(path string) (data []byte, mapped bool, err error) {
 	return b, true, nil
 }
 
-func munmapReadOnly(data []byte, mapped bool) error {
+// Unmap releases a mapping returned by ReadOnly. Safe to call with mapped=false or nil data.
+func Unmap(data []byte, mapped bool) error {
 	if !mapped || len(data) == 0 {
 		return nil
 	}

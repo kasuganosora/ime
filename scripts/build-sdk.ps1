@@ -1,10 +1,20 @@
 #!/usr/bin/env pwsh
-# Build a self-contained prebuilt libimecore Windows dynamic library + dictionaries SDK archive (.zip).
+# Build a self-contained prebuilt libimecore Windows dynamic library + Chinese/Japanese
+# dictionaries SDK archive (.zip).
+param(
+    [string]$JaPackDir = "",
+    [switch]$NoJapanese
+)
+
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $DistDir = if ($env:DIST_DIR) { $env:DIST_DIR } else { Join-Path $Root "dist" }
+$IncludeJa = (-not $NoJapanese) -and ($env:SORA_WITH_JA -ne "0")
+if (-not $JaPackDir -and $env:SORA_JA_PACK_DIR) {
+    $JaPackDir = $env:SORA_JA_PACK_DIR
+}
 
 if (-not (Get-Command dlltool -ErrorAction SilentlyContinue)) {
     foreach ($candidate in @("C:\mingw64\bin", "C:\msys64\mingw64\bin", "C:\msys64\ucrt64\bin")) {
@@ -171,6 +181,34 @@ try {
         $sumsFile = Join-Path $Root "dicts\SHA256SUMS"
         if (Test-Path $sumsFile) {
             Copy-Item $sumsFile (Join-Path $Stage "dicts\SHA256SUMS")
+        }
+
+        if ($IncludeJa) {
+            $resolvedJa = $JaPackDir
+            if (-not $resolvedJa) {
+                $defaultDistJa = Join-Path $DistDir "sora-ja-pack"
+                if ((Test-Path (Join-Path $defaultDistJa "manifest.json")) -and
+                    (Test-Path (Join-Path $defaultDistJa "system.jadict")) -and
+                    (Test-Path (Join-Path $defaultDistJa "conn.bin"))) {
+                    $resolvedJa = $defaultDistJa
+                } else {
+                    $resolvedJa = Join-Path $WorkDir "ja-pack"
+                    & (Join-Path $PSScriptRoot "build-ja-pack.ps1") -Out $resolvedJa
+                }
+            }
+            $jaStage = Join-Path $Stage "dicts\ja"
+            New-Item -ItemType Directory -Force -Path $jaStage | Out-Null
+            foreach ($jf in @("manifest.json", "system.jadict", "conn.bin", "LICENSE.azookey.txt")) {
+                $srcJf = Join-Path $resolvedJa $jf
+                if (-not (Test-Path $srcJf) -or (Get-Item $srcJf).Length -le 0) {
+                    throw "Missing required Japanese pack file: $srcJf"
+                }
+                Copy-Item $srcJf (Join-Path $jaStage $jf)
+            }
+            $jaNotice = Join-Path $Root "packaging\ja\NOTICE"
+            if (Test-Path $jaNotice) {
+                Copy-Item $jaNotice (Join-Path $jaStage "NOTICE")
+            }
         }
 
         $OutZip = (Join-Path $DistDir "$PkgName.zip")

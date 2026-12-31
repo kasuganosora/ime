@@ -17,9 +17,11 @@ directory selected by that link).
 
 Modifications by Sora:
   Sora's cmd/ja-dict-compile validated the upstream LOUDS trie, word entries
-  and connection matrix, then compiled them into Sora's JDCT v1 dictionary,
-  IMCN v1 connection matrix and manifest. The manifest records source hashes,
-  cost conversion parameters, decoder settings and capabilities. No data from
-  a private dictionary is included.
+  and connection matrix, optionally merged Sora's open supplement dictionary
+  (dicts/ja_supplement.tsv), deduplicated entries and compressed derived kana
+  surfaces, then compiled them into Sora's JDCT v1 dictionary, IMCN v1
+  connection matrix and manifest. The manifest records source hashes, cost
+  conversion parameters, decoder settings and capabilities. No data from a
+  private dictionary is included.
 
 Build tool source: https://github.com/kasuganosora/ime

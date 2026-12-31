@@ -58,19 +58,21 @@ type KeyResult struct {
 }
 
 // Snapshot is a consistent, copy-out view of a session for rendering and
-// tests. Candidates contains the whole (deduplicated, budgeted) list;
-// PageCandidates selects the visible page.
+// tests. Candidates contains the whole (deduplicated, budgeted) list when
+// returned by Snapshot(), or only the active page when returned by
+// PageSnapshot(); PageCandidates selects the visible page in either case.
 type Snapshot struct {
-	Phase              Phase
-	Raw                string
-	Caret              int
-	Preedit            string
-	PreeditCursorBytes int
-	PendingRomaji      string
-	FinalText          string
-	LookupReading      string
-	CanConvert         bool
-	Spans              []ja.Span
+	Phase               Phase
+	Raw                 string
+	Caret               int
+	Preedit             string
+	PreeditCursorBytes  int
+	ClauseBoundaryBytes int // >0 when bunsetsu/clause resize split is active in PhaseConverted
+	PendingRomaji       string
+	FinalText           string
+	LookupReading       string
+	CanConvert          bool
+	Spans               []ja.Span
 
 	Candidates      []JapaneseCandidate
 	TotalCandidates int
@@ -79,6 +81,7 @@ type Snapshot struct {
 	PageSize        int
 	Highlighted     int
 	TotalPages      int
+	pageOnly        bool // internal marker for PageSnapshot()
 
 	Generation  uint64
 	LatinMode   LatinMode
@@ -93,6 +96,13 @@ type Snapshot struct {
 func (s Snapshot) PageCandidates() []JapaneseCandidate {
 	if s.PageSize <= 0 || len(s.Candidates) == 0 {
 		return nil
+	}
+	if s.pageOnly {
+		out := make([]JapaneseCandidate, len(s.Candidates))
+		for i, c := range s.Candidates {
+			out[i] = cloneCandidate(c)
+		}
+		return out
 	}
 	start := s.Page * s.PageSize
 	if start < 0 || start >= len(s.Candidates) {

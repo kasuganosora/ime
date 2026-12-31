@@ -355,7 +355,8 @@ jobs:
           test -f sora-ime-ja-*.noarch.rpm
           test -f ja-quality-report.json
           test -f NOTICE.sora-ime-ja
-          sha256sum sora-ime_*.deb sora-ime-ja_*.deb sora-ime-*.rpm sora-ime-ja-*.rpm \
+          sha256sum sora-ime_*_amd64.deb sora-ime_*_arm64.deb sora-ime-ja_*_all.deb \
+            sora-ime-*.x86_64.rpm sora-ime-*.aarch64.rpm sora-ime-ja-*.noarch.rpm \
             | LC_ALL=C sort -k2 > SHA256SUMS
           cat SHA256SUMS
           sha256sum -c SHA256SUMS
@@ -365,10 +366,12 @@ jobs:
         with:
           name: sora-ime-packages
           path: |
-            dist/sora-ime_*.deb
-            dist/sora-ime-ja_*.deb
-            dist/sora-ime-*.rpm
-            dist/sora-ime-ja-*.rpm
+            dist/sora-ime_*_amd64.deb
+            dist/sora-ime_*_arm64.deb
+            dist/sora-ime-ja_*_all.deb
+            dist/sora-ime-*.x86_64.rpm
+            dist/sora-ime-*.aarch64.rpm
+            dist/sora-ime-ja-*.noarch.rpm
             dist/ja-quality-report.json
             dist/NOTICE.sora-ime-ja
             dist/SHA256SUMS
@@ -380,10 +383,12 @@ jobs:
         with:
           generate_release_notes: true
           files: |
-            dist/sora-ime_*.deb
-            dist/sora-ime-ja_*.deb
-            dist/sora-ime-*.rpm
-            dist/sora-ime-ja-*.rpm
+            dist/sora-ime_*_amd64.deb
+            dist/sora-ime_*_arm64.deb
+            dist/sora-ime-ja_*_all.deb
+            dist/sora-ime-*.x86_64.rpm
+            dist/sora-ime-*.aarch64.rpm
+            dist/sora-ime-ja-*.noarch.rpm
             dist/ja-quality-report.json
             dist/NOTICE.sora-ime-ja
             dist/SHA256SUMS

@@ -14,6 +14,7 @@ get_filename_component(_imecore_prefix "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 
 set(IMECORE_INCLUDE_DIRS "${_imecore_prefix}/include")
 set(IMECORE_DICTS_DIR "${_imecore_prefix}/dicts")
+set(IMECORE_JA_DICTS_DIR "${_imecore_prefix}/dicts/ja")
 
 if(WIN32)
     set(IMECORE_RUNTIME_LIBRARY "${_imecore_prefix}/bin/libimecore.dll")

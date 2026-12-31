@@ -38,6 +38,23 @@ func TestComposeTable(t *testing.T) {
 		{"konnichiwa", "こんにちわ", "", "こんにちわ", "こんにちわ", true},
 		{"HON", "ほN", "N", "ほん", "ほん", true},
 		{"kz", "kz", "z", "kz", "", false},
+		// Hepburn tch + extended standard romaji sequences.
+		{"matc", "まtc", "tc", "まtc", "", false},
+		{"matcha", "まっちゃ", "", "まっちゃ", "まっちゃ", true},
+		{"kitchin", "きっちn", "n", "きっちん", "きっちん", true},
+		{"xka", "ヵ", "", "ヵ", "ヵ", true},
+		{"lke", "ヶ", "", "ヶ", "ヶ", true},
+		{"fya", "ふゃ", "", "ふゃ", "ふゃ", true},
+		{"fyo", "ふょ", "", "ふょ", "ふょ", true},
+		{"wha", "うぁ", "", "うぁ", "うぁ", true},
+		{"whi", "うぃ", "", "うぃ", "うぃ", true},
+		{"whe", "うぇ", "", "うぇ", "うぇ", true},
+		{"sye", "しぇ", "", "しぇ", "しぇ", true},
+		{"zye", "じぇ", "", "じぇ", "じぇ", true},
+		{"tye", "ちぇ", "", "ちぇ", "ちぇ", true},
+		{"twa", "とぁ", "", "とぁ", "とぁ", true},
+		{"dwo", "どぉ", "", "どぉ", "どぉ", true},
+		{"xn", "ん", "", "ん", "ん", true},
 	}
 	for _, tc := range cases {
 		got := Compose(tc.raw, len(tc.raw))
@@ -85,5 +102,22 @@ func TestToHiraganaAndKatakana(t *testing.T) {
 	}
 	if got := ToHiragana("kawa"); got != "かわ" {
 		t.Fatalf("ToHiragana(kawa)=%q", got)
+	}
+	// HiraganaToKatakana must not re-compose embedded ASCII letters/hyphens.
+	if got := HiraganaToKatakana("にほんご-a"); got != "ニホンゴ-a" {
+		t.Fatalf("HiraganaToKatakana(にほんご-a)=%q, want ニホンゴ-a", got)
+	}
+	if got := ToHalfWidthKatakana("がっこうぱーてぃー"); got != "ｶﾞｯｺｳﾊﾟｰﾃｨｰ" {
+		t.Fatalf("ToHalfWidthKatakana=%q, want ｶﾞｯｺｳﾊﾟｰﾃｨｰ", got)
+	}
+	// CursorBytesForCaret must match Compose(raw, caret).PreeditCursorBytes everywhere.
+	for _, raw := range []string{"", "kya", "hon", "matcha", "kz"} {
+		base := Compose(raw, len(raw))
+		for caret := 0; caret <= len(raw); caret++ {
+			want := Compose(raw, caret).PreeditCursorBytes
+			if got := base.CursorBytesForCaret(caret); got != want {
+				t.Fatalf("CursorBytesForCaret(%q, %d) = %d, want %d", raw, caret, got, want)
+			}
+		}
 	}
 }

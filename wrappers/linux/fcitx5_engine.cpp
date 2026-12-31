@@ -65,42 +65,8 @@ Lang entry_language(const InputMethodEntry *entry) {
 
 bool is_ja_word_sym(uint32_t sym) {
     return (sym >= '0' && sym <= '9') || (sym >= 'A' && sym <= 'Z') ||
-           (sym >= 'a' && sym <= 'z');
-}
-
-uint32_t normalize_ja_key(uint32_t sym) {
-    switch (sym) {
-    case FcitxKey_KP_Enter:
-        return FcitxKey_Return;
-    case FcitxKey_KP_Space:
-        return FcitxKey_space;
-    case FcitxKey_KP_Tab:
-        return FcitxKey_Tab;
-    case FcitxKey_KP_Up:
-        return FcitxKey_Up;
-    case FcitxKey_KP_Down:
-        return FcitxKey_Down;
-    case FcitxKey_KP_Left:
-        return FcitxKey_Left;
-    case FcitxKey_KP_Right:
-        return FcitxKey_Right;
-    case FcitxKey_KP_Home:
-        return FcitxKey_Home;
-    case FcitxKey_KP_End:
-        return FcitxKey_End;
-    case FcitxKey_KP_Page_Up:
-        return FcitxKey_Page_Up;
-    case FcitxKey_KP_Page_Down:
-        return FcitxKey_Page_Down;
-    case FcitxKey_KP_Delete:
-        return FcitxKey_Delete;
-    default:
-        break;
-    }
-    if (sym >= FcitxKey_KP_0 && sym <= FcitxKey_KP_9) {
-        return static_cast<uint32_t>('0') + (sym - FcitxKey_KP_0);
-    }
-    return sym;
+           (sym >= 'a' && sym <= 'z') ||
+           (sym >= FcitxKey_KP_0 && sym <= FcitxKey_KP_9);
 }
 
 struct PrefStamp {
@@ -570,17 +536,19 @@ public:
     void setConfig(const RawConfig &) override {}
 
     std::string subMode(const InputMethodEntry &entry, InputContext &ic) override {
-        if (entry_language(&entry) == Lang::Ja) {
-            return directInput(&ic) ? "英文モード" : "日本語モード";
+        const Lang lang = entry_language(&entry);
+        if (lang == Lang::Ja) {
+            return directInput(&ic, lang) ? "英文モード" : "日本語モード";
         }
-        return directInput(&ic) ? "英文模式" : "中文模式";
+        return directInput(&ic, lang) ? "英文模式" : "中文模式";
     }
 
     std::string subModeLabelImpl(const InputMethodEntry &entry, InputContext &ic) override {
-        if (entry_language(&entry) == Lang::Ja) {
-            return directInput(&ic) ? "英" : "日";
+        const Lang lang = entry_language(&entry);
+        if (lang == Lang::Ja) {
+            return directInput(&ic, lang) ? "英" : "日";
         }
-        return directInput(&ic) ? "英" : "中";
+        return directInput(&ic, lang) ? "英" : "中";
     }
 
     void activate(const InputMethodEntry &entry, InputContextEvent &event) override {
@@ -639,10 +607,10 @@ public:
 
     void deactivate(const InputMethodEntry &entry, InputContextEvent &event) override {
         const Lang lang = entry_language(&entry);
+        auto *ic = event.inputContext();
+        auto *state = ic->propertyFor(&factory_);
         if (event.type() == EventType::InputContextSwitchInputMethod) {
             const auto &sw = static_cast<InputContextSwitchInputMethodEvent &>(event);
-            auto *ic = event.inputContext();
-            auto *state = ic->propertyFor(&factory_);
             if (lang == Lang::Ja) {
                 if (sw.reason() != InputMethodSwitchedReason::CapabilityChanged) {
                     if (auto *ja = state->jaSession()) {
@@ -668,7 +636,10 @@ public:
                 }
             }
         }
-        reset(entry, event);
+        resetContextSessions(state);
+        ic->inputPanel().reset();
+        ic->updatePreedit();
+        ic->updateUserInterface(UserInterfaceComponent::InputPanel);
     }
 
     void reset(const InputMethodEntry &, InputContextEvent &event) override {
@@ -725,6 +696,7 @@ public:
             return;
         }
         int currentPage = 0;
+        int totalPages = 1;
         if (expectedLang == Lang::Ja) {
             const auto page = sess->ja_page();
             if (expectedGeneration != 0 && page.generation != expectedGeneration) {
@@ -734,15 +706,21 @@ public:
                 return;
             }
             currentPage = page.state.page;
+            totalPages = std::max(1, static_cast<int>(page.state.total_pages));
         } else {
             const auto st = sess->state();
             if (!st.composing) {
                 return;
             }
             currentPage = st.page;
+            totalPages = std::max(1, static_cast<int>(st.total_pages));
         }
         bool changed = false;
         if (targetPage >= 0) {
+            targetPage = std::clamp(targetPage, 0, totalPages - 1);
+            if (targetPage == currentPage) {
+                return;
+            }
             while (currentPage < targetPage && sess->page_next()) {
                 ++currentPage;
                 changed = true;
@@ -817,6 +795,7 @@ public:
                          (now - state->pendingShiftTime) <= kShiftTapWindow;
         state->clearPendingShift();
         if (!textInputFocused(ic, state) || bypass_field(ic)) {
+            state->jaPassthrough = false;
             auto *active = sessionFor(lang, state);
             if (active != nullptr && active->state().composing) {
                 active->reset();
@@ -831,7 +810,11 @@ public:
                 startJapaneseLoadIfNeeded(false);
             }
             if (jaState_.load() != JaLoadState::Ready) {
-                if (!event.isRelease() && is_ja_word_sym(key.sym())) {
+                const bool hasShortcutMod = rawStates.testAny(
+                    KeyStates(KeyState::Ctrl) | KeyState::Alt | KeyState::Super |
+                    KeyState::Super2 | KeyState::Meta | KeyState::Hyper | KeyState::Hyper2);
+                if (!event.isRelease() && !hasShortcutMod &&
+                    is_ja_word_sym(static_cast<uint32_t>(key.sym()))) {
                     state->jaPassthrough = true;
                 }
                 updateUI(ic);
@@ -875,19 +858,25 @@ public:
             event.filterAndAccept();
             return;
         }
+        if (event.isRelease()) {
+            return;
+        }
         if (cfg.direct) {
+            state->jaPassthrough = false;
             return;
         }
 
         if (lang == Lang::Ja && state->jaPassthrough) {
-            if (event.isRelease()) {
+            if (ctrl) {
+                state->jaPassthrough = false;
                 return;
             }
-            if (is_ja_word_sym(key.sym())) {
+            if (is_ja_word_sym(static_cast<uint32_t>(key.sym()))) {
                 return;
             }
+            // Non-word delimiter ends load-time passthrough; fall through so
+            // punctuation and spaces follow normal Japanese idle rules.
             state->jaPassthrough = false;
-            return;
         }
 
         if (lang == Lang::Zh) {
@@ -920,13 +909,29 @@ public:
                 }
             }
             syncContext(ic, *sess);
+        } else {
+            const bool allowedJaCtrl = !shift && (key.sym() == FcitxKey_period);
+            if (ctrl && !allowedJaCtrl) {
+                return;
+            }
+            if (capsLock && !ctrl && !(shift && isSpaceSym)) {
+                if (!sess->modes().full_width) {
+                    const auto st = sess->state();
+                    if (st.composing) {
+                        const auto res = sess->process_key(FcitxKey_Return, false, false);
+                        if (res.done && !res.committed.empty()) {
+                            ic->commitString(res.committed);
+                        }
+                        updateUI(ic);
+                    }
+                    return;
+                }
+            }
         }
 
         const auto modesBefore = sess->modes();
         const uint32_t rawSym = static_cast<uint32_t>(key.sym());
-        const uint32_t backendSym =
-            lang == Lang::Ja ? normalize_ja_key(rawSym) : rawSym;
-        const auto res = sess->process_key(backendSym, shift, ctrl);
+        const auto res = sess->process_key(rawSym, shift, ctrl);
         if (res.done && !res.committed.empty()) {
             ic->commitString(res.committed);
         }
@@ -1002,9 +1007,12 @@ private:
         }
     }
 
-    bool directInput(InputContext *ic) const {
-        const Lang lang = activeLang(ic);
+    bool directInput(InputContext *ic, Lang lang) const {
         return settingsFor(lang).direct || bypass_field(ic);
+    }
+
+    bool directInput(InputContext *ic) const {
+        return directInput(ic, activeLang(ic));
     }
 
     imecore::SessionModes activeModes(InputContext *ic, ImeCoreState *state) const {
@@ -1100,10 +1108,16 @@ private:
         if (jaWorker_.joinable()) {
             jaWorker_.join();
         }
+        if (jaPipeRead_.isValid()) {
+            char drainBuf[64];
+            while (::read(jaPipeRead_.fd(), drainBuf, sizeof(drainBuf)) > 0) {
+            }
+        }
         {
             std::lock_guard<std::mutex> lock(jaErrorMutex_);
             jaError_.clear();
         }
+        jaDataDir_ = resolve_ja_data_dir();
         jaState_.store(JaLoadState::Loading);
         const std::string dir = jaDataDir_;
         const int writeFd = jaPipeWrite_.isValid() ? jaPipeWrite_.fd() : -1;
@@ -1145,6 +1159,9 @@ private:
     void onJapaneseLoadDone() {
         char buf[64];
         while (::read(jaPipeRead_.fd(), buf, sizeof(buf)) > 0) {
+        }
+        if (jaState_.load() == JaLoadState::Loading) {
+            return;
         }
         if (jaWorker_.joinable()) {
             jaWorker_.join();
@@ -1214,7 +1231,7 @@ private:
         actionConns_.emplace_back(inputModeAction_.connect<SimpleAction::Activated>(
             [this](InputContext *rawIc) {
                 auto *ic = resolveActionContext(rawIc);
-                if (ic == nullptr || bypass_field(ic)) {
+                if (ic == nullptr || !isActiveOn(ic) || bypass_field(ic)) {
                     return;
                 }
                 auto *state = ic->propertyFor(&factory_);
@@ -1233,7 +1250,7 @@ private:
         actionConns_.emplace_back(tradAction_.connect<SimpleAction::Activated>(
             [this](InputContext *rawIc) {
                 auto *ic = resolveActionContext(rawIc);
-                if (ic == nullptr || bypass_field(ic) ||
+                if (ic == nullptr || !isActiveOn(ic) || bypass_field(ic) ||
                     activeLang(ic) == Lang::Ja) {
                     return;
                 }
@@ -1255,7 +1272,7 @@ private:
         actionConns_.emplace_back(punctAction_.connect<SimpleAction::Activated>(
             [this](InputContext *rawIc) {
                 auto *ic = resolveActionContext(rawIc);
-                if (ic == nullptr || directInput(ic)) {
+                if (ic == nullptr || !isActiveOn(ic) || directInput(ic)) {
                     return;
                 }
                 auto *state = ic->propertyFor(&factory_);
@@ -1281,7 +1298,7 @@ private:
         actionConns_.emplace_back(widthAction_.connect<SimpleAction::Activated>(
             [this](InputContext *rawIc) {
                 auto *ic = resolveActionContext(rawIc);
-                if (ic == nullptr || directInput(ic)) {
+                if (ic == nullptr || !isActiveOn(ic) || directInput(ic)) {
                     return;
                 }
                 auto *state = ic->propertyFor(&factory_);
@@ -1638,6 +1655,7 @@ private:
                     sess->set_private(incognito_field(ic));
                 }
                 if (directInput(ic)) {
+                    state->jaPassthrough = false;
                     if (sess != nullptr) {
                         sess->reset();
                     }
@@ -1784,9 +1802,12 @@ private:
             st->prefGen = prefGen_;
             if (isActiveOn(ic)) {
                 if (activeLang(ic) == Lang::Ja) {
-                    if (jaState_.load() == JaLoadState::Ready) {
-                        if (auto *ja = st->jaSession(); ja != nullptr && directInput(ic)) {
-                            ja->reset();
+                    if (directInput(ic)) {
+                        st->jaPassthrough = false;
+                        if (jaState_.load() == JaLoadState::Ready) {
+                            if (auto *ja = st->jaSession()) {
+                                ja->reset();
+                            }
                         }
                     }
                 } else if (directInput(ic)) {

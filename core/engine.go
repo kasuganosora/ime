@@ -940,40 +940,70 @@ func (e *Engine) associateWithContextLocked(prev2, prevWord string) []Candidate 
 			}
 		}
 	}
+	exactPhraseCount := len(ranked)
 	if e.assoc != nil {
-		prev0 := tryWords[0]
-		addAssocItem := func(word string, triScore, biScore uint16, base float64) {
+		prev2Keys := assocLookupKeys(prev2)
+		addAssocItem := func(key, word string, triScore, biScore uint16, base float64, suffixDiscount bool) {
 			if word == "" {
 				return
 			}
+			calcScore := func(target string) float64 {
+				if suffixDiscount {
+					table := float64(biScore) + 1.35*float64(triScore)
+					bonus := 0.08 * table
+					if bonus > 300 {
+						bonus = 300
+					}
+					return 900 + bonus
+				}
+				return scoreNext(key, target, base, triScore, biScore, false)
+			}
 			rLen := assocRuneLen(word)
-			if word != prev0 && rLen <= 2 && !strings.HasSuffix(word, "了") && !strings.HasSuffix(word, "没") {
+			if word != key && rLen <= 2 && !strings.HasSuffix(word, "了") && !strings.HasSuffix(word, "没") {
 				rc, src, syls, exists := lookupMeta(word)
-				if !exists || !e.dict.assocNextOK(prev0, word, Entry{Word: word, RawCost: rc, Src: src}) {
+				if !exists || !e.dict.assocNextOK(key, word, Entry{Word: word, RawCost: rc, Src: src}) {
 					return
 				}
-				addMeta(word, syls, src, scoreNext(prev0, word, base, triScore, biScore, false))
+				addMeta(word, syls, src, calcScore(word))
 				return
 			}
-			norm, ent, ok := e.dict.normalizeAssocSuffix(prev0, word)
+			norm, ent, ok := e.dict.normalizeAssocSuffix(key, word)
 			if !ok {
 				rc, src, syls, exists := lookupMeta(word)
-				if !exists || !e.dict.assocNextOK(prev0, word, Entry{Word: word, RawCost: rc, Src: src}) {
+				if !exists || !e.dict.assocNextOK(key, word, Entry{Word: word, RawCost: rc, Src: src}) {
 					return
 				}
-				addMeta(word, syls, src, scoreNext(prev0, word, base, triScore, biScore, false))
+				addMeta(word, syls, src, calcScore(word))
 				return
 			}
-			add(norm, ent, scoreNext(prev0, norm, base, triScore, biScore, false))
+			add(norm, ent, calcScore(norm))
 		}
-		e.assoc.ForEachTrigram(prev2, prev0, func(word string, score uint16) bool {
-			addAssocItem(word, score, e.assoc.BigramScore(prev0, word), 1200)
-			return true
-		})
-		e.assoc.ForEachBigram(prev0, func(word string, score uint16) bool {
-			addAssocItem(word, 0, score, 1100)
-			return true
-		})
+		for ki, key := range tryWords {
+			suffixDiscount := ki > 0 && exactPhraseCount > 0
+			keyHits := 0
+			if prev2 != "" {
+				for _, p2 := range prev2Keys {
+					triHits := 0
+					e.assoc.ForEachTrigram(p2, key, func(word string, score uint16) bool {
+						triHits++
+						keyHits++
+						addAssocItem(key, word, score, e.assoc.BigramScore(key, word), 1200, suffixDiscount)
+						return true
+					})
+					if triHits > 0 {
+						break
+					}
+				}
+			}
+			e.assoc.ForEachBigram(key, func(word string, score uint16) bool {
+				keyHits++
+				addAssocItem(key, word, 0, score, 1100, suffixDiscount)
+				return true
+			})
+			if keyHits > 0 {
+				break
+			}
+		}
 	}
 	for _, key := range tryWords {
 		if bg == nil {
@@ -1016,7 +1046,7 @@ func (e *Engine) associateWithContextLocked(prev2, prevWord string) []Candidate 
 				visitRight(curID, cost)
 			}
 		}
-		if added > 0 || len(ranked) > 0 {
+		if added > 0 || len(ranked) >= limit {
 			break
 		}
 	}
@@ -1033,6 +1063,7 @@ func (e *Engine) associateWithContextLocked(prev2, prevWord string) []Candidate 
 		}
 		return ranked[i].word < ranked[j].word
 	})
+	diversifyAssocRanked(ranked, limit)
 	outLen := len(ranked)
 	if limit > 0 && outLen > limit {
 		outLen = limit
@@ -1056,6 +1087,71 @@ func (e *Engine) associateWithContextLocked(prev2, prevWord string) []Candidate 
 		}
 	}
 	return cloneCandidatesToHeap(out)
+}
+
+// diversifyAssocRanked gently caps near-duplicate 3+-rune candidates that share
+// the exact same 2-rune prefix (keeping at most 2 in the primary block and
+// demoting 3rd+ clones behind distinct continuations). Index 0 and 1–2 rune
+// candidates are never reordered.
+func diversifyAssocRanked(ranked []assocScored, limit int) {
+	if len(ranked) <= 3 || limit <= 3 {
+		return
+	}
+	scanEnd := len(ranked)
+	if scanEnd > limit*2 {
+		scanEnd = limit * 2
+	}
+	hasLong := false
+	for i := 0; i < scanEnd; i++ {
+		if assocRuneLen(ranked[i].word) >= 3 {
+			hasLong = true
+			break
+		}
+	}
+	if !hasLong {
+		return
+	}
+	twoRunePrefix := func(w string) (string, bool) {
+		r1, n1 := utf8.DecodeRuneInString(w)
+		if r1 == utf8.RuneError && n1 <= 1 {
+			return "", false
+		}
+		if n1 >= len(w) {
+			return "", false
+		}
+		r2, n2 := utf8.DecodeRuneInString(w[n1:])
+		if r2 == utf8.RuneError && n2 <= 1 {
+			return "", false
+		}
+		if n1+n2 >= len(w) {
+			return "", false
+		}
+		return w[:n1+n2], true
+	}
+
+	prefixCounts := make(map[string]int, 16)
+	if p0, ok := twoRunePrefix(ranked[0].word); ok {
+		prefixCounts[p0] = 1
+	}
+	primary := make([]assocScored, 1, scanEnd)
+	primary[0] = ranked[0]
+	var deferred []assocScored
+	for i := 1; i < scanEnd; i++ {
+		item := ranked[i]
+		if pfx, ok := twoRunePrefix(item.word); ok {
+			if prefixCounts[pfx] >= 2 {
+				deferred = append(deferred, item)
+				continue
+			}
+			prefixCounts[pfx]++
+		}
+		primary = append(primary, item)
+	}
+	if len(deferred) == 0 {
+		return
+	}
+	n := copy(ranked, primary)
+	copy(ranked[n:], deferred)
 }
 
 func assocLookupKeys(prevWord string) []string {

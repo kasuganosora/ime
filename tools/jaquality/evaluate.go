@@ -36,18 +36,21 @@ var DefaultGateThresholds = GateThresholds{
 // ParamOverrides replaces individual decoder fields while evaluating a pack.
 // The manifest is never modified; reports show effective and manifest params.
 type ParamOverrides struct {
-	BaseEdgePenalty   *int64 `json:"base_edge_penalty,omitempty"`
-	RuneLengthPenalty *int64 `json:"rune_length_penalty,omitempty"`
-	UnlistedFixed     *int64 `json:"unlisted_fixed,omitempty"`
-	UnlistedPerRune   *int64 `json:"unlisted_per_rune,omitempty"`
-	ConnUnlistedCost  *int64 `json:"conn_unlisted_cost,omitempty"`
-	ConnScale         *int64 `json:"conn_scale,omitempty"`
-	MaxSegmentRunes   *int   `json:"max_segment_runes,omitempty"`
-	MaxFallbackRunes  *int   `json:"max_fallback_runes,omitempty"`
-	MaxCandidates     *int   `json:"max_candidates,omitempty"`
-	BOSRid            *int   `json:"bos_rid,omitempty"`
-	UseEOS            *bool  `json:"use_eos,omitempty"`
-	EOSLid            *int   `json:"eos_lid,omitempty"`
+	BaseEdgePenalty           *int64 `json:"base_edge_penalty,omitempty"`
+	RuneLengthPenalty         *int64 `json:"rune_length_penalty,omitempty"`
+	UnlistedFixed             *int64 `json:"unlisted_fixed,omitempty"`
+	UnlistedPerRune           *int64 `json:"unlisted_per_rune,omitempty"`
+	ConnUnlistedCost          *int64 `json:"conn_unlisted_cost,omitempty"`
+	ConnScale                 *int64 `json:"conn_scale,omitempty"`
+	SpellingCorrectionPenalty *int64 `json:"spelling_correction_penalty,omitempty"`
+	UseUnlistedProxyClass     *bool  `json:"use_unlisted_proxy_class,omitempty"`
+	UnlistedProxyClass        *int   `json:"unlisted_proxy_class,omitempty"`
+	MaxSegmentRunes           *int   `json:"max_segment_runes,omitempty"`
+	MaxFallbackRunes          *int   `json:"max_fallback_runes,omitempty"`
+	MaxCandidates             *int   `json:"max_candidates,omitempty"`
+	BOSRid                    *int   `json:"bos_rid,omitempty"`
+	UseEOS                    *bool  `json:"use_eos,omitempty"`
+	EOSLid                    *int   `json:"eos_lid,omitempty"`
 }
 
 // ParseParamOverrides parses a JSON object containing only known overrides.
@@ -86,6 +89,15 @@ func (o ParamOverrides) Apply(p *ja.ConverterParams) {
 	}
 	if o.ConnScale != nil {
 		p.ConnScale = *o.ConnScale
+	}
+	if o.SpellingCorrectionPenalty != nil {
+		p.SpellingCorrectionPenalty = *o.SpellingCorrectionPenalty
+	}
+	if o.UseUnlistedProxyClass != nil {
+		p.UseUnlistedProxyClass = *o.UseUnlistedProxyClass
+	}
+	if o.UnlistedProxyClass != nil {
+		p.UnlistedProxyClass = *o.UnlistedProxyClass
 	}
 	if o.MaxSegmentRunes != nil {
 		p.MaxSegmentRunes = *o.MaxSegmentRunes
@@ -131,6 +143,9 @@ func ValidateEffectiveParams(p ja.ConverterParams, rows, cols int) error {
 	if p.EOSLid < 0 || p.EOSLid >= cols {
 		return fmt.Errorf("eos_lid %d outside matrix columns %d", p.EOSLid, cols)
 	}
+	if p.UseUnlistedProxyClass && (p.UnlistedProxyClass < 0 || p.UnlistedProxyClass >= rows || p.UnlistedProxyClass >= cols) {
+		return fmt.Errorf("unlisted_proxy_class %d outside matrix %dx%d", p.UnlistedProxyClass, rows, cols)
+	}
 	return nil
 }
 
@@ -167,29 +182,70 @@ func LoadResources(dir string) (*Resources, error) {
 	if err := m.VerifyFiles(dir); err != nil {
 		return nil, err
 	}
-	d, err := jadict.LoadWithOptions(filepath.Join(dir, "system.jadict"), jadict.Options{
+	if m.Encoding.JadictVersion != jadict.Version || m.Encoding.ConnVersion != conn.Version {
+		return nil, fmt.Errorf("unsupported package encoding %+v", m.Encoding)
+	}
+	var d *jadict.Dict
+	var mat *conn.Matrix
+	keep := false
+	defer func() {
+		if !keep {
+			if mat != nil {
+				_ = mat.Close()
+			}
+			if d != nil {
+				_ = d.Close()
+			}
+		}
+	}()
+	d, err = jadict.LoadWithOptions(filepath.Join(dir, "system.jadict"), jadict.Options{
 		WordCostOffset: m.Costs.WordOffset,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("load system.jadict: %w", err)
 	}
-	mat, err := conn.LoadWithOptions(filepath.Join(dir, "conn.bin"), conn.Options{
+	ds := d.Stats()
+	mat, err = conn.LoadWithOptions(filepath.Join(dir, "conn.bin"), conn.Options{
 		ConnOffset: m.Costs.ConnOffset,
 		ConnScale:  m.Costs.ConnScale,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("load conn.bin: %w", err)
 	}
-	if rows, cols := mat.Size(); rows != m.Connection.Rows || cols != m.Connection.Cols {
+	rows, cols := mat.Size()
+	if rows != m.Connection.Rows || cols != m.Connection.Cols {
 		return nil, fmt.Errorf("matrix dimensions %dx%d != manifest %dx%d", rows, cols, m.Connection.Rows, m.Connection.Cols)
+	}
+	if ds.MaxLid < 0 || ds.MaxLid >= cols || ds.MaxRid < 0 || ds.MaxRid >= rows {
+		return nil, fmt.Errorf("dictionary class ids (%d,%d) outside matrix %dx%d", ds.MaxLid, ds.MaxRid, rows, cols)
 	}
 	lex, err := ja.NewDictLexicon(d)
 	if err != nil {
 		return nil, err
 	}
+	keep = true
 	return &Resources{
 		manifest: m, manifestSHA256: sha256Hex(raw), dictionary: d, matrix: mat, lexicon: lex,
 	}, nil
+}
+
+// Close releases underlying dictionary and matrix memory mappings.
+func (r *Resources) Close() error {
+	if r == nil {
+		return nil
+	}
+	var firstErr error
+	if r.matrix != nil {
+		if err := r.matrix.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if r.dictionary != nil {
+		if err := r.dictionary.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
 
 // BaseParams returns the unmodified converter parameters from the manifest.
@@ -568,7 +624,9 @@ type Report struct {
 func BuildSummary(ds *Dataset, results []CaseResult) Summary {
 	type key struct{ group, split string }
 	acc := make(map[key]*GroupSummary)
+	uniqueReadings := make(map[string]struct{}, len(results))
 	for _, r := range results {
+		uniqueReadings[r.Case.Reading] = struct{}{}
 		k := key{r.Case.Group, r.Case.Split}
 		s := acc[k]
 		if s == nil {
@@ -603,7 +661,7 @@ func BuildSummary(ds *Dataset, results []CaseResult) Summary {
 			s.Boundary.FN += r.BoundaryFN
 		}
 	}
-	out := Summary{TotalCases: len(results), UniqueReadings: len(results)}
+	out := Summary{TotalCases: len(results), UniqueReadings: len(uniqueReadings)}
 	for _, group := range GroupOrder {
 		for _, split := range SplitOrder {
 			s := acc[key{group, split}]
@@ -614,7 +672,7 @@ func BuildSummary(ds *Dataset, results []CaseResult) Summary {
 			s.Decoder.Top5Rate = rate(s.Decoder.Top5Hits, s.Decoder.Total)
 			s.Visible.Top1Rate = rate(s.Visible.Top1Hits, s.Visible.Total)
 			s.Visible.Top5Rate = rate(s.Visible.Top5Hits, s.Visible.Total)
-			if s.Boundary.TP+s.Boundary.FP+s.Boundary.FN > 0 {
+			if s.Boundary.TP+s.Boundary.FP > 0 {
 				s.Boundary.Precision = float64(s.Boundary.TP) / float64(s.Boundary.TP+s.Boundary.FP)
 			}
 			if s.Boundary.TP+s.Boundary.FN > 0 {
@@ -643,13 +701,13 @@ func findSummary(summary Summary, group, split string) *GroupSummary {
 	return nil
 }
 
-func gateCheck(name string, s *GroupSummary, metric string, hits, total int, minimum float64) GateCheck {
+func gateCheck(name, group, split, metric string, hits, total int, minimum float64) GateCheck {
 	observed := 0.0
 	if total > 0 {
 		observed = float64(hits) / float64(total)
 	}
 	return GateCheck{
-		Name: name, Group: "core-word", Split: "holdout", Metric: metric,
+		Name: name, Group: group, Split: split, Metric: metric,
 		Hits: hits, Total: total, Observed: observed, Minimum: minimum,
 		Passed: total > 0 && observed+1e-12 >= minimum,
 	}
@@ -661,28 +719,25 @@ func buildGate(summary Summary, thresholds GateThresholds) GateResult {
 		Note:  "Visible-list metrics include synthesized whole-reading kana guards and are reported separately; they do not replace the decoder gate.",
 	}
 	if s := findSummary(summary, "core-word", "holdout"); s == nil {
-		gate.Checks = append(gate.Checks, GateCheck{
-			Name: "core-word-top1", Group: "core-word", Split: "holdout",
-			Metric: "top1", Minimum: thresholds.CoreWordTop1,
-		})
+		gate.Checks = append(gate.Checks,
+			gateCheck("core-word-top1", "core-word", "holdout", "top1", 0, 0, thresholds.CoreWordTop1),
+			gateCheck("core-word-top5", "core-word", "holdout", "top5", 0, 0, thresholds.CoreWordTop5),
+		)
 	} else {
-		gate.Checks = append(gate.Checks, gateCheck("core-word-top1", s, "top1",
-			s.Decoder.Top1Hits, s.Decoder.Total, thresholds.CoreWordTop1))
-		gate.Checks = append(gate.Checks, gateCheck("core-word-top5", s, "top5",
-			s.Decoder.Top5Hits, s.Decoder.Total, thresholds.CoreWordTop5))
+		gate.Checks = append(gate.Checks,
+			gateCheck("core-word-top1", "core-word", "holdout", "top1", s.Decoder.Top1Hits, s.Decoder.Total, thresholds.CoreWordTop1),
+			gateCheck("core-word-top5", "core-word", "holdout", "top5", s.Decoder.Top5Hits, s.Decoder.Total, thresholds.CoreWordTop5),
+		)
 	}
-	sentence := findSummary(summary, "common-sentence", "holdout")
-	check := GateCheck{
-		Name: "common-sentence-exact-top1", Group: "common-sentence", Split: "holdout",
-		Metric: "exact_match", Minimum: thresholds.SentenceExactTop1,
+	if sentence := findSummary(summary, "common-sentence", "holdout"); sentence == nil {
+		gate.Checks = append(gate.Checks,
+			gateCheck("common-sentence-exact-top1", "common-sentence", "holdout", "exact_match", 0, 0, thresholds.SentenceExactTop1),
+		)
+	} else {
+		gate.Checks = append(gate.Checks,
+			gateCheck("common-sentence-exact-top1", "common-sentence", "holdout", "exact_match", sentence.Decoder.Top1Hits, sentence.Decoder.Total, thresholds.SentenceExactTop1),
+		)
 	}
-	if sentence != nil {
-		check.Hits = sentence.Decoder.Top1Hits
-		check.Total = sentence.Decoder.Total
-		check.Observed = rate(check.Hits, check.Total)
-		check.Passed = check.Total > 0 && check.Observed+1e-12 >= check.Minimum
-	}
-	gate.Checks = append(gate.Checks, check)
 	gate.Passed = len(gate.Checks) > 0
 	for _, c := range gate.Checks {
 		if !c.Passed {

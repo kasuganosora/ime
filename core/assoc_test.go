@@ -453,6 +453,46 @@ func TestAssocTableMalformedHugeCountsNoOOM(t *testing.T) {
 	}
 }
 
+func TestAssociateMultiCharSuffixFallbackAndDiversity(t *testing.T) {
+	eng := loadDictsEngine(t)
+
+	// Multi-character compound phrases whose full string has only a few phrase
+	// suffixes (and 0 direct IMCA hits) should still surface rich suffix-backed
+	// continuations instead of starving at 2 candidates.
+	oss := eng.Associate("开源项目")
+	if len(oss) < 8 {
+		t.Fatalf("Associate(开源项目) returned only %d candidates (%v), want >= 8", len(oss), assocWords(oss, len(oss)))
+	}
+	if !assocHasAny(oss, 10, "的", "建设", "管理", "实施") {
+		t.Errorf("Associate(开源项目) top10=%v, want suffix-backed continuations from 项目", assocWords(oss, 10))
+	}
+
+	// Domain-specific exact phrase suffixes (机器学习 -> 算法/系统/模型) must remain
+	// prioritized over generic suffix fallback continuations.
+	ml := eng.Associate("机器学习")
+	if len(ml) < 8 || !assocHasAny(ml, 5, "算法", "系统", "模型") {
+		t.Fatalf("Associate(机器学习) top8=%v, want domain-specific continuations in top5", assocWords(ml, 8))
+	}
+
+	// Unit-test diversifyAssocRanked: preserves top-1 and caps 3rd+ 3-rune clones
+	// sharing an identical 2-rune prefix behind distinct continuations.
+	ranked := []assocScored{
+		{word: "人民政府", score: 6000, cost: -6000},
+		{word: "人民代表", score: 5900, cost: -5900},
+		{word: "人民群众", score: 5800, cost: -5800},
+		{word: "人民银行", score: 5700, cost: -5700},
+		{word: "发展战略", score: 5600, cost: -5600},
+		{word: "经济建设", score: 5500, cost: -5500},
+	}
+	diversifyAssocRanked(ranked, 6)
+	if ranked[0].word != "人民政府" || ranked[1].word != "人民代表" {
+		t.Fatalf("diversifyAssocRanked altered top-2: %+v", ranked)
+	}
+	if ranked[2].word != "发展战略" || ranked[3].word != "经济建设" {
+		t.Fatalf("diversifyAssocRanked did not demote 3rd/4th 人民* clones: %v", []string{ranked[0].word, ranked[1].word, ranked[2].word, ranked[3].word, ranked[4].word, ranked[5].word})
+	}
+}
+
 
 
 

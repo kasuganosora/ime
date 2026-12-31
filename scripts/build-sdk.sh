@@ -1,26 +1,45 @@
 #!/usr/bin/env bash
-# Build a self-contained prebuilt libimecore dynamic library + dictionaries SDK archive (.tar.gz)
-# for Linux (amd64/arm64) or macOS (arm64/amd64).
+# Build a self-contained prebuilt libimecore dynamic library + Chinese/Japanese
+# dictionaries SDK archive (.tar.gz) for Linux (amd64/arm64) or macOS (arm64/amd64).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DIST_DIR="${DIST_DIR:-$ROOT/dist}"
+WITH_JA="${SORA_WITH_JA:-1}"
+JA_PACK_DIR="${SORA_JA_PACK_DIR:-}"
 
 usage() {
   cat <<'EOF'
-Usage: ./scripts/build-sdk.sh
+Usage: ./scripts/build-sdk.sh [--ja-pack DIR] [--no-ja]
 
 Build dist/libimecore-<version>-<os>-<arch>.tar.gz with the shared library,
-C11/C++17 headers, relocatable CMake & pkg-config files, CLI tool, and prebuilt dicts/*.bin.
+C11/C++17 headers, relocatable CMake & pkg-config files, CLI tool, prebuilt
+Chinese dicts/*.bin, and (by default) the compiled Japanese pack under dicts/ja/.
 
 Environment:
-  VERSION    upstream version override (default: exact git v* tag or Makefile VERSION)
-  DIST_DIR   output directory (default: ./dist)
+  VERSION                upstream version override (default: exact git v* tag or Makefile VERSION)
+  DIST_DIR               output directory (default: ./dist)
+  SORA_WITH_JA           if 0, omit dicts/ja/ from the SDK archive (default: 1)
+  SORA_JA_PACK_DIR       reuse an existing compiled Japanese pack directory
+  SORA_JA_SOURCE_ARCHIVE local pinned azooKey tar.gz passed to build-ja-pack.sh
+
+Options:
+  --ja-pack DIR          reuse an existing compiled Japanese pack directory
+  --no-ja                omit dicts/ja/ from the SDK archive
 EOF
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --ja-pack)
+      [[ $# -ge 2 ]] || { usage >&2; exit 1; }
+      JA_PACK_DIR="$2"
+      shift 2
+      ;;
+    --no-ja)
+      WITH_JA=0
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -111,7 +130,7 @@ libdir=\${exec_prefix}/lib
 includedir=\${prefix}/include
 
 Name: imecore
-Description: Sora Pinyin IME core zero-copy dynamic library
+Description: Sora Pinyin + Japanese IME core zero-copy dynamic library
 Version: ${RAW_VERSION}
 Libs: -L\${libdir} -limecore
 Cflags: -I\${includedir}
@@ -136,6 +155,25 @@ for bin in "${DICT_BINS[@]}"; do
 done
 if [[ -f dicts/SHA256SUMS ]]; then
   install -m 0644 dicts/SHA256SUMS "$STAGE/dicts/SHA256SUMS"
+fi
+
+if [[ "$WITH_JA" != "0" ]]; then
+  if [[ -z "$JA_PACK_DIR" ]]; then
+    if [[ -s "$DIST_DIR/sora-ja-pack/manifest.json" && -s "$DIST_DIR/sora-ja-pack/system.jadict" && -s "$DIST_DIR/sora-ja-pack/conn.bin" ]]; then
+      JA_PACK_DIR="$DIST_DIR/sora-ja-pack"
+    else
+      JA_PACK_DIR="$WORK/ja-pack"
+      "$ROOT/scripts/build-ja-pack.sh" --out "$JA_PACK_DIR"
+    fi
+  fi
+  mkdir -p "$STAGE/dicts/ja"
+  for jf in manifest.json system.jadict conn.bin LICENSE.azookey.txt; do
+    test -s "$JA_PACK_DIR/$jf" || { echo "missing Japanese pack file: $JA_PACK_DIR/$jf" >&2; exit 1; }
+    install -m 0644 "$JA_PACK_DIR/$jf" "$STAGE/dicts/ja/$jf"
+  done
+  if [[ -f packaging/ja/NOTICE ]]; then
+    install -m 0644 packaging/ja/NOTICE "$STAGE/dicts/ja/NOTICE"
+  fi
 fi
 
 OUT_ARCHIVE="$DIST_DIR/${PKG_NAME}.tar.gz"

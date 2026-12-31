@@ -575,6 +575,17 @@ def main():
             "preedit, candidates and commit survived package upgrade with the old pack removed"
         )
         return 0
+
+    def ja_load_settled():
+        if any("読み込めません" in item for item in kim_aux):
+            return True
+        return not kim_aux or kim_aux[-1] == ""
+
+    if not wait_until(ja_load_settled, 60.0):
+        return fail(f"sora-ja pack did not finish loading within 60s: aux={kim_aux!r}")
+    if any("読み込めません" in item for item in kim_aux):
+        return fail(f"sora-ja failed to load Japanese pack: aux={kim_aux!r}")
+
     if kim_props.get("/Fcitx/sora-punct", {}).get("label") != "、。":
         return fail(f"unexpected Japanese punctuation status: {kim_props.get('/Fcitx/sora-punct')!r}")
     if kim_props.get("/Fcitx/sora-width", {}).get("label") != "半":

@@ -11,9 +11,16 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+
+	"github.com/kasuganosora/ime/internal/fileutil"
+	"github.com/kasuganosora/ime/internal/safeint"
 )
 
-const PackSchemaVersion = 1
+const (
+	PackSchemaVersion = 1
+	maxManifestSize   = 16 << 20
+)
 
 // PackManifest is the mandatory metadata sidecar for a Sora Japanese data
 // pack. Its file hashes bind the binary dictionary and connection matrix to
@@ -152,6 +159,9 @@ func (m *PackManifest) Validate() error {
 		d.EOSLid < 0 || d.EOSLid >= c.Cols {
 		return errors.New("decoder parameters invalid or outside matrix bounds")
 	}
+	if d.BOSRid != c.BOSRid || d.EOSLid != c.EOSLid {
+		return errors.New("decoder BOS/EOS classes must match connection metadata")
+	}
 	if len(m.Sources) == 0 {
 		return errors.New("sources provenance is required")
 	}
@@ -202,15 +212,26 @@ func (m *PackManifest) Validate() error {
 
 // ConverterParams projects manifest decoder settings into the public decoder
 // parameters. Connection scaling is applied by conn.LoadWithOptions; the
-// converter therefore uses ConnScale=1 to consult the already-scaled matrix.
+// converter therefore uses ConnScale=1 to consult the already-scaled matrix,
+// and scales ConnUnlistedCost by Costs.ConnScale so unlisted boundaries remain
+// in the same profile cost domain.
 func (m *PackManifest) ConverterParams() ConverterParams {
+	if m == nil {
+		return ConverterParams{}
+	}
+	connUnlisted := m.Decoder.ConnUnlistedCost
+	if m.Costs.ConnScale > 1 {
+		if scaled, ok := safeint.Mul64(connUnlisted, m.Costs.ConnScale); ok {
+			connUnlisted = scaled
+		}
+	}
 	return ConverterParams{
 		BaseEdgePenalty:   m.Decoder.BaseEdgePenalty,
 		RuneLengthPenalty: m.Decoder.RuneLengthPenalty,
 		UnlistedFixed:     m.Decoder.UnlistedFixed,
 		UnlistedPerRune:   m.Decoder.UnlistedPerRune,
 		ConnScale:         1,
-		ConnUnlistedCost:  m.Decoder.ConnUnlistedCost,
+		ConnUnlistedCost:  connUnlisted,
 		MaxSegmentRunes:   m.Decoder.MaxSegmentRunes,
 		MaxFallbackRunes:  m.Decoder.MaxFallbackRunes,
 		MaxCandidates:     m.Decoder.MaxCandidates,
@@ -226,6 +247,13 @@ func fileDigest(path string) (string, int64, error) {
 		return "", 0, err
 	}
 	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return "", 0, err
+	}
+	if !st.Mode().IsRegular() {
+		return "", 0, errors.New("not a regular file")
+	}
 	h := sha256.New()
 	n, err := io.Copy(h, f)
 	if err != nil {
@@ -234,18 +262,68 @@ func fileDigest(path string) (string, int64, error) {
 	return hex.EncodeToString(h.Sum(nil)), n, nil
 }
 
-// VerifyFiles checks each declared pack file's size and SHA-256.
+func fileDigestExpected(path string, expectedBytes int64) (string, int64, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", 0, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return "", 0, err
+	}
+	if !st.Mode().IsRegular() {
+		return "", 0, errors.New("not a regular file")
+	}
+	if st.Size() != expectedBytes {
+		return "", st.Size(), fmt.Errorf("size %d != expected %d", st.Size(), expectedBytes)
+	}
+	h := sha256.New()
+	buf := make([]byte, 256*1024)
+	n, err := io.CopyBuffer(h, io.LimitReader(f, expectedBytes+1), buf)
+	if err != nil {
+		return "", 0, err
+	}
+	return hex.EncodeToString(h.Sum(nil)), n, nil
+}
+
+// VerifyFiles checks each declared pack file's size and SHA-256 in parallel.
 func (m *PackManifest) VerifyFiles(dir string) error {
 	if err := m.Validate(); err != nil {
 		return err
 	}
-	for _, f := range m.Files {
-		sha, size, err := fileDigest(filepath.Join(dir, f.Name))
-		if err != nil {
-			return fmt.Errorf("pack file %q: %w", f.Name, err)
+	if len(m.Files) <= 1 {
+		for _, f := range m.Files {
+			sha, size, err := fileDigestExpected(filepath.Join(dir, f.Name), f.Bytes)
+			if err != nil {
+				return fmt.Errorf("pack file %q: %w", f.Name, err)
+			}
+			if size != f.Bytes || sha != f.SHA256 {
+				return fmt.Errorf("pack file %q size/hash mismatch", f.Name)
+			}
 		}
-		if size != f.Bytes || sha != f.SHA256 {
-			return fmt.Errorf("pack file %q size/hash mismatch", f.Name)
+		return nil
+	}
+	errs := make([]error, len(m.Files))
+	var wg sync.WaitGroup
+	wg.Add(len(m.Files))
+	for i, f := range m.Files {
+		go func(idx int, pf PackFile) {
+			defer wg.Done()
+			sha, size, err := fileDigestExpected(filepath.Join(dir, pf.Name), pf.Bytes)
+			if err != nil {
+				errs[idx] = fmt.Errorf("pack file %q: %w", pf.Name, err)
+				return
+			}
+			if size != pf.Bytes || sha != pf.SHA256 {
+				errs[idx] = fmt.Errorf("pack file %q size/hash mismatch", pf.Name)
+			}
+		}(i, f)
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return err
 		}
 	}
 	return nil
@@ -263,50 +341,46 @@ func WriteManifest(path string, m *PackManifest) error {
 	if err := enc.Encode(m); err != nil {
 		return err
 	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
-	if err != nil {
-		return err
-	}
-	name := tmp.Name()
-	cleanup := func() {
-		_ = tmp.Close()
-		_ = os.Remove(name)
-	}
-	if _, err := tmp.WriteString(buf.String()); err != nil {
-		cleanup()
-		return err
-	}
-	if err := tmp.Chmod(0o644); err != nil {
-		cleanup()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(name)
-		return err
-	}
-	if err := os.Rename(name, path); err != nil {
-		_ = os.Remove(name)
-		return err
-	}
-	return nil
+	return fileutil.WriteAtomic(path, []byte(buf.String()), 0o644, 0o755, false)
 }
 
 // ReadManifest decodes and validates a manifest without reading the pack
-// binaries. Unknown fields are rejected so a schema change needs a version
-// bump instead of silently dropping semantics.
+// binaries. Unknown fields and trailing JSON tokens are rejected so a schema
+// change needs a version bump instead of silently dropping semantics.
 func ReadManifest(path string) (*PackManifest, error) {
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, errors.New("manifest is not a regular file")
+	}
+	if st.Size() > maxManifestSize {
+		return nil, fmt.Errorf("manifest size %d exceeds limit %d", st.Size(), maxManifestSize)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxManifestSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxManifestSize {
+		return nil, fmt.Errorf("manifest size exceeds limit %d", maxManifestSize)
 	}
 	var m PackManifest
 	dec := json.NewDecoder(strings.NewReader(string(data)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&m); err != nil {
+		return nil, err
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return nil, errors.New("manifest contains trailing JSON data")
+		}
 		return nil, err
 	}
 	if err := m.Validate(); err != nil {

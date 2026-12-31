@@ -610,16 +610,22 @@ func refEnumerate(lex Lexicon, con Connection, params ConverterParams, input str
 			out = append(out, refPath{surface: surface, cost: cost + eos, segCos: finalSegs})
 			return
 		}
-		for l := 1; l <= p.MaxSegmentRunes && pos+l <= n; l++ {
+		maxSpan := p.MaxSegmentRunes
+		if p.MaxFallbackRunes > maxSpan {
+			maxSpan = p.MaxFallbackRunes
+		}
+		for l := 1; l <= maxSpan && pos+l <= n; l++ {
 			reading := string(runes[pos : pos+l])
-			if entries := lex.Lookup(reading); entries != nil {
-				for _, e := range entries {
-					tr, ok := refTransition(con, p, prevKnown, prevRid, true, e.Lid)
-					if !ok {
-						continue
+			if l <= p.MaxSegmentRunes {
+				if entries := lex.Lookup(reading); entries != nil {
+					for _, e := range entries {
+						tr, ok := refTransition(con, p, prevKnown, prevRid, true, e.Lid)
+						if !ok {
+							continue
+						}
+						sc := e.Cost + p.BaseEdgePenalty + int64(l)*p.RuneLengthPenalty + tr
+						rec(pos+l, true, e.Rid, surface+e.Surface, cost+sc, append(segs, sc))
 					}
-					sc := e.Cost + p.BaseEdgePenalty + int64(l)*p.RuneLengthPenalty + tr
-					rec(pos+l, true, e.Rid, surface+e.Surface, cost+sc, append(segs, sc))
 				}
 			}
 			if l <= p.MaxFallbackRunes {
@@ -821,5 +827,62 @@ func TestCheckInvariantsDetectsTampering(t *testing.T) {
 	bad.Reading = "にっぽん"
 	if err := CheckInvariants(bad); err == nil {
 		t.Fatal("reading mismatch accepted")
+	}
+}
+
+func TestConvertFallbackExceedsMaxSegmentRunes(t *testing.T) {
+	// MaxFallbackRunes > MaxSegmentRunes must allow single unlisted fallback
+	// segments longer than MaxSegmentRunes (e.g. default 32 > 24).
+	c := fixtureConverter(t, MemoryLexicon{}, nil, ConverterParams{
+		UnlistedFixed:    100,
+		UnlistedPerRune:  1,
+		MaxSegmentRunes:  2,
+		MaxFallbackRunes: 4,
+		MaxCandidates:    8,
+	})
+	got := c.Convert("あいうえ")
+	if len(got) == 0 {
+		t.Fatal("no candidates")
+	}
+	// Single 4-rune fallback costs 104, whereas two 2-rune fallbacks cost 204.
+	if got[0].Surface != "アイウエ" || got[0].Cost != 104 || len(got[0].Segments) != 1 {
+		t.Fatalf("top = %+v, want single 4-rune segment cost 104", got[0])
+	}
+	requireCandidate(t, got[0])
+}
+
+func TestConvertDuplicateSurfaceDoesNotEvictDistinctCandidates(t *testing.T) {
+	// Multiple segmentations of the same prefix surface ("XX") with the same
+	// right class must deduplicate before truncating to MaxCandidates=2, so
+	// the distinct surface "YY" is not evicted.
+	lex := MemoryLexicon{
+		"あ": {{Surface: "X", Cost: 1, Lid: 0, Rid: 0}},
+		"ああ": {
+			{Surface: "XX", Cost: 1, Lid: 0, Rid: 0},
+			{Surface: "XX", Cost: 2, Lid: 0, Rid: 0},
+			{Surface: "XX", Cost: 3, Lid: 0, Rid: 0},
+			{Surface: "YY", Cost: 5, Lid: 0, Rid: 0},
+		},
+		"い": {{Surface: "Z", Cost: 1, Lid: 0, Rid: 0}},
+	}
+	c := fixtureConverter(t, lex, nil, ConverterParams{
+		UnlistedFixed: 10000,
+		MaxCandidates: 2,
+	})
+	got := c.Convert("ああい")
+	surfaces := candidateSurfaces(got)
+	if len(got) != 2 || surfaces[0] != "XXZ" || surfaces[1] != "YYZ" {
+		t.Fatalf("got = %v, want [XXZ YYZ]", surfaces)
+	}
+}
+
+func TestNewConverterRejectsNegativeBOSRidWithConnScale(t *testing.T) {
+	m := fixtureMatrix(t, 2, 2)
+	if _, err := NewConverter(MemoryLexicon{}, m, ConverterParams{
+		ConnScale: 1,
+		UseEOS:    false,
+		BOSRid:    -1,
+	}); err == nil {
+		t.Fatal("negative BOSRid with ConnScale>0 and UseEOS=false accepted")
 	}
 }

@@ -315,9 +315,9 @@ func TestCompileAzooKeyRequiresValidTrie(t *testing.T) {
 	}
 	d := m.Decoder
 	if d.BaseEdgePenalty != 0 || d.RuneLengthPenalty != 0 ||
-		d.UnlistedFixed != aUnlistedFixed || d.UnlistedPerRune != 500 ||
+		d.UnlistedFixed != aUnlistedFixed || d.UnlistedPerRune != aUnlistedPerRune ||
 		d.ConnUnlistedCost != 5000 || d.MaxSegmentRunes != 24 ||
-		d.MaxFallbackRunes != 32 || d.MaxCandidates != 32 ||
+		d.MaxFallbackRunes != aMaxFallbackRunes || d.MaxCandidates != 32 ||
 		d.BOSRid != 0 || d.UseEOS || d.EOSLid != 1316 || !d.Calibrated {
 		t.Errorf("A decoder profile changed unexpectedly: %+v", d)
 	}
@@ -352,5 +352,35 @@ func TestCompileAzooKeyRequiresValidTrie(t *testing.T) {
 	}
 	if _, statErr := os.Stat(filepath.Join(badOut, "manifest.json")); !os.IsNotExist(statErr) {
 		t.Fatalf("corrupted trie still wrote a manifest: %v", statErr)
+	}
+}
+
+func TestValidateAzooKeyTrieRejectsMissingTrailingShard(t *testing.T) {
+	// Build a valid 2048-node chain trie (nodes 1..2048 -> requires 2 shards:
+	// shard 0 covering 0..2047 and shard 1 covering 2048..4095).
+	dir := t.TempDir()
+	writeTestFile(t, filepath.Join(dir, "charID.chid"), []byte("あい"))
+	const nodes = azooKeyEntriesPerShard // 2048
+	bits := "10" + strings.Repeat("10", nodes-1) + "0"
+	chars := make([]byte, nodes+1) // sentinel 0 + root 0 + 2047 edges of charID 0 ('あ')
+	writeTestFile(t, filepath.Join(dir, "[3042].louds"), packLouds(bits))
+	writeTestFile(t, filepath.Join(dir, "[3042].loudschars2"), chars)
+	writeTestFile(t, filepath.Join(dir, "[3042]0.loudstxt3"), syntheticLoudsTxt3(map[int][]byte{
+		2: syntheticSlotA(),
+	}))
+
+	// Missing shard 1 must be rejected.
+	if _, err := validateAzooKeyTrie(dir); err == nil || !strings.Contains(err.Error(), ".loudstxt3 shards") {
+		t.Fatalf("missing trailing shard error = %v", err)
+	}
+
+	// Adding shard 1 satisfies the expected shard count.
+	writeTestFile(t, filepath.Join(dir, "[3042]1.loudstxt3"), syntheticLoudsTxt3(nil))
+	st, err := validateAzooKeyTrie(dir)
+	if err != nil {
+		t.Fatalf("complete two-shard trie rejected: %v", err)
+	}
+	if st.LoudsTxtShards != 2 || st.TrieNodes != nodes {
+		t.Fatalf("two-shard stats = %+v", st)
 	}
 }

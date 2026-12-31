@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "groups": [
+    {
+      "name": "short",
+      "min_kana": 1,
+      "max_kana": 8,
+      "queries": [
+        {"raw": "a", "reading": "あ"},
+        {"raw": "hon", "reading": "ほん"},
+        {"raw": "nihon", "reading": "にほん"},
+        {"raw": "shinbun", "reading": "しんぶん"},
+        {"raw": "nihongo", "reading": "にほんご"},
+        {"raw": "toukyou", "reading": "とうきょう"},
+        {"raw": "nyuuryoku", "reading": "にゅうりょく"},
+        {"raw": "kanjihenkan", "reading": "かんじへんかん"}
+      ]
+    },
+    {
+      "name": "long",
+      "min_kana": 9,
+      "max_kana": 20,
+      "queries": [
+        {"raw": "kyouhaiitenki", "reading": "きょうはいいてんき"},
+        {"raw": "pasokonnocchoushigayokunai", "reading": "ぱそこんのちょうしがよくない"},
+        {"raw": "ashitahatoukyouniikimasu", "reading": "あしたはとうきょうにいきます"},
+        {"raw": "nihongonyuuryokunobenkyou", "reading": "にほんごにゅうりょくのべんきょう"},
+        {"raw": "chiisanakoedeyukkurihanashimasu", "reading": "ちいさなこえでゆっくりはなします"},
+        {"raw": "watashihamainichinihongonobenkyou", "reading": "わたしはまいにちにほんごのべんきょう"}
+      ]
+    }
+  ]
+}

@@ -48,19 +48,26 @@ import "C"
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 	"unsafe"
 
 	imecore "github.com/kasuganosora/ime/core"
+	"github.com/kasuganosora/ime/core/japanese"
 )
+
+type sessionEntry struct {
+	zh *imecore.Session
+	ja *japanese.Session
+}
 
 var (
 	handleMu   sync.RWMutex
 	nextHandle uint64 = 1
 	engines           = make(map[uint64]*imecore.Engine)
-	sessions          = make(map[uint64]*imecore.Session)
+	sessions          = make(map[uint64]sessionEntry)
 
 	errMu   sync.RWMutex
 	lastErr string
@@ -119,11 +126,37 @@ func getEngine(h C.ime_engine_t) *imecore.Engine {
 	return e
 }
 
-func getSession(h C.ime_session_t) *imecore.Session {
+func lookupSession(h C.ime_session_t) sessionEntry {
 	handleMu.RLock()
-	s := sessions[uint64(h)]
+	ent := sessions[uint64(h)]
 	handleMu.RUnlock()
-	return s
+	return ent
+}
+
+func getSession(h C.ime_session_t) *imecore.Session {
+	return lookupSession(h).zh
+}
+
+func allocCandArray(n int) *C.ime_candidate_t {
+	return C.imecore_alloc_cand_array(C.size_t(n))
+}
+
+func setCandItem(arr *C.ime_candidate_t, idx int, word, pinyin string, score float64, src, consumedChars int32, full, aligned bool) {
+	C.imecore_set_cand(
+		arr,
+		C.size_t(idx),
+		C.CString(word),
+		C.CString(pinyin),
+		C.double(score),
+		C.int32_t(src),
+		C.int32_t(consumedChars),
+		boolToInt32(full),
+		boolToInt32(aligned),
+	)
+}
+
+func freeCandArray(items *C.ime_candidate_t, count C.size_t) {
+	C.imecore_free_cand_array(items, count)
 }
 
 func boolToInt32(b bool) C.int32_t {
@@ -250,9 +283,13 @@ func ime_engine_free(eng C.ime_engine_t) C.ime_status_t {
 	if jaSt != nil {
 		jaSt.mu.Lock()
 		jaSt.closed = true
+		oldRT := jaSt.runtime
 		jaSt.runtime = nil
 		jaSt.loading = false
 		jaSt.mu.Unlock()
+		if oldRT != nil {
+			_ = oldRT.Release()
+		}
 	}
 	if err := e.Close(); err != nil {
 		setLastError(err)
@@ -407,10 +444,26 @@ func ime_engine_open_user_dict(eng C.ime_engine_t, path *C.char, seconds C.int32
 		setLastErrorMsg("invalid engine handle")
 		return C.IME_ERR_INVALID_HANDLE
 	}
-	if err := e.UserDict().OpenUserDict(C.GoString(path), time.Duration(seconds)*time.Second); err != nil {
+	userPath := C.GoString(path)
+	if err := e.UserDict().OpenUserDict(userPath, time.Duration(seconds)*time.Second); err != nil {
 		setLastError(err)
 		return C.IME_ERR_IO
 	}
+	// Remember sibling ja_user.dict path so Japanese mode learns independently
+	// without ever contending with Chinese user.dict.
+	jaUserPath := filepath.Join(filepath.Dir(userPath), "ja_user.dict")
+	handleMu.Lock()
+	if _, ok := engines[uint64(eng)]; ok {
+		st := jaEngines[uint64(eng)]
+		if st == nil {
+			st = &jaEngineLoadState{}
+			jaEngines[uint64(eng)] = st
+		}
+		st.mu.Lock()
+		st.userDictPath = jaUserPath
+		st.mu.Unlock()
+	}
+	handleMu.Unlock()
 	setLastError(nil)
 	return C.IME_OK
 }
@@ -541,6 +594,22 @@ func ime_engine_reload_custom_dict(eng C.ime_engine_t, outCount *C.int32_t) C.im
 		setLastError(err)
 		return C.IME_ERR_IO
 	}
+	// Also reload custom_ja.dict.yaml if a Japanese runtime is loaded on this engine.
+	handleMu.RLock()
+	jaSt := jaEngines[uint64(eng)]
+	handleMu.RUnlock()
+	if jaSt != nil {
+		jaSt.mu.Lock()
+		rt := jaSt.runtime
+		if rt != nil && !rt.Retain() {
+			rt = nil
+		}
+		jaSt.mu.Unlock()
+		if rt != nil {
+			_ = rt.ReloadCustomDict()
+			_ = rt.Release()
+		}
+	}
 	if outCount != nil {
 		*outCount = C.int32_t(n)
 	}
@@ -618,42 +687,42 @@ func ime_session_new(eng C.ime_engine_t) C.ime_session_t {
 	handleMu.Lock()
 	h := nextHandle
 	nextHandle++
-	sessions[h] = sess
+	sessions[h] = sessionEntry{zh: sess}
 	handleMu.Unlock()
-	setLastError(nil)
 	return C.ime_session_t(h)
 }
 
 //export ime_session_free
 func ime_session_free(sess C.ime_session_t) C.ime_status_t {
 	handleMu.Lock()
-	_, okChinese := sessions[uint64(sess)]
-	if okChinese {
+	ent, ok := sessions[uint64(sess)]
+	if ok {
 		delete(sessions, uint64(sess))
 	}
-	_, okJapanese := jaSessions[uint64(sess)]
-	if okJapanese {
-		delete(jaSessions, uint64(sess))
-	}
 	handleMu.Unlock()
-	if !okChinese && !okJapanese {
+	if !ok {
 		setLastErrorMsg("invalid session handle")
 		return C.IME_ERR_INVALID_HANDLE
+	}
+	if ent.ja != nil {
+		if rt := ent.ja.Runtime(); rt != nil {
+			_ = rt.Release()
+		}
 	}
 	return C.IME_OK
 }
 
 //export ime_session_push_key
 func ime_session_push_key(sess C.ime_session_t, ch C.char) C.int32_t {
-	s := getSession(sess)
-	if s == nil {
-		if js := getJaSession(sess); js != nil {
-			return boolToInt32(js.PushKey(byte(ch)))
-		}
-		setLastErrorMsg("invalid session handle")
-		return 0
+	ent := lookupSession(sess)
+	if ent.zh != nil {
+		return boolToInt32(ent.zh.PushKey(byte(ch)))
 	}
-	return boolToInt32(s.PushKey(byte(ch)))
+	if ent.ja != nil {
+		return boolToInt32(ent.ja.PushKey(byte(ch)))
+	}
+	setLastErrorMsg("invalid session handle")
+	return 0
 }
 
 //export ime_session_set_input
@@ -662,50 +731,48 @@ func ime_session_set_input(sess C.ime_session_t, keys *C.char) C.ime_status_t {
 		setLastErrorMsg("keys must not be NULL")
 		return C.IME_ERR_INVALID_ARG
 	}
-	s := getSession(sess)
-	if s == nil {
-		if js := getJaSession(sess); js != nil {
-			if err := js.SetInput(C.GoString(keys)); err != nil {
-				setLastError(err)
-				return C.IME_ERR_INVALID_ARG
-			}
-			setLastError(nil)
-			return C.IME_OK
-		}
-		setLastErrorMsg("invalid session handle")
-		return C.IME_ERR_INVALID_HANDLE
+	ent := lookupSession(sess)
+	if ent.zh != nil {
+		ent.zh.SetInput(C.GoString(keys))
+		return C.IME_OK
 	}
-	s.SetInput(C.GoString(keys))
-	return C.IME_OK
+	if ent.ja != nil {
+		if err := ent.ja.SetInput(C.GoString(keys)); err != nil {
+			setLastError(err)
+			return C.IME_ERR_INVALID_ARG
+		}
+		return C.IME_OK
+	}
+	setLastErrorMsg("invalid session handle")
+	return C.IME_ERR_INVALID_HANDLE
 }
 
 //export ime_session_backspace
 func ime_session_backspace(sess C.ime_session_t) C.int32_t {
-	s := getSession(sess)
-	if s == nil {
-		if js := getJaSession(sess); js != nil {
-			return boolToInt32(js.Backspace())
-		}
-		setLastErrorMsg("invalid session handle")
-		return 0
+	ent := lookupSession(sess)
+	if ent.zh != nil {
+		return boolToInt32(ent.zh.Backspace())
 	}
-	return boolToInt32(s.Backspace())
+	if ent.ja != nil {
+		return boolToInt32(ent.ja.Backspace())
+	}
+	setLastErrorMsg("invalid session handle")
+	return 0
 }
 
 //export ime_session_reset
 func ime_session_reset(sess C.ime_session_t) C.ime_status_t {
-	s := getSession(sess)
-	if s == nil {
-		if js := getJaSession(sess); js != nil {
-			js.Reset()
-			setLastError(nil)
-			return C.IME_OK
-		}
-		setLastErrorMsg("invalid session handle")
-		return C.IME_ERR_INVALID_HANDLE
+	ent := lookupSession(sess)
+	if ent.zh != nil {
+		ent.zh.Reset()
+		return C.IME_OK
 	}
-	s.Reset()
-	return C.IME_OK
+	if ent.ja != nil {
+		ent.ja.Reset()
+		return C.IME_OK
+	}
+	setLastErrorMsg("invalid session handle")
+	return C.IME_ERR_INVALID_HANDLE
 }
 
 //export ime_session_commit_raw
@@ -713,24 +780,23 @@ func ime_session_commit_raw(sess C.ime_session_t, outText **C.char) C.ime_status
 	if outText != nil {
 		*outText = nil
 	}
-	s := getSession(sess)
-	if s == nil {
-		if js := getJaSession(sess); js != nil {
-			raw := js.CommitRaw()
-			if outText != nil {
-				*outText = C.CString(raw)
-			}
-			setLastError(nil)
-			return C.IME_OK
+	ent := lookupSession(sess)
+	if ent.zh != nil {
+		raw := ent.zh.CommitRaw()
+		if outText != nil {
+			*outText = C.CString(raw)
 		}
-		setLastErrorMsg("invalid session handle")
-		return C.IME_ERR_INVALID_HANDLE
+		return C.IME_OK
 	}
-	raw := s.CommitRaw()
-	if outText != nil {
-		*outText = C.CString(raw)
+	if ent.ja != nil {
+		raw := ent.ja.CommitRaw()
+		if outText != nil {
+			*outText = C.CString(raw)
+		}
+		return C.IME_OK
 	}
-	return C.IME_OK
+	setLastErrorMsg("invalid session handle")
+	return C.IME_ERR_INVALID_HANDLE
 }
 
 func writeResult(outRes *C.ime_select_result_t, res imecore.SelectResult) C.ime_status_t {
@@ -763,24 +829,22 @@ func ime_session_get_aux_hint(sess C.ime_session_t, outHint **C.char) C.ime_stat
 		return C.IME_ERR_INVALID_ARG
 	}
 	*outHint = nil
-	s := getSession(sess)
-	if s == nil {
-		if js := getJaSession(sess); js != nil {
-			if hint := js.Snapshot().Hint; hint != "" {
-				*outHint = C.CString(hint)
-			}
-			setLastError(nil)
-			return C.IME_OK
+	ent := lookupSession(sess)
+	if ent.zh != nil {
+		hint := ent.zh.State().CorrectionHint
+		if hint != "" {
+			*outHint = C.CString(hint)
 		}
-		setLastErrorMsg("invalid session handle")
-		return C.IME_ERR_INVALID_HANDLE
+		return C.IME_OK
 	}
-	hint := s.State().CorrectionHint
-	if hint != "" {
-		*outHint = C.CString(hint)
+	if ent.ja != nil {
+		if hint := ent.ja.Hint(); hint != "" {
+			*outHint = C.CString(hint)
+		}
+		return C.IME_OK
 	}
-	setLastError(nil)
-	return C.IME_OK
+	setLastErrorMsg("invalid session handle")
+	return C.IME_ERR_INVALID_HANDLE
 }
 
 //export ime_session_candidate_reading
@@ -790,23 +854,21 @@ func ime_session_candidate_reading(sess C.ime_session_t, pageIndex C.int32_t, ou
 		return C.IME_ERR_INVALID_ARG
 	}
 	*outReading = nil
-	s := getSession(sess)
-	if s == nil {
-		if js := getJaSession(sess); js != nil {
-			// Japanese readings and costs are exposed by the versioned
-			// ja_page API; keep the legacy per-candidate query as a no-op.
-			setLastError(nil)
-			return C.IME_OK
+	ent := lookupSession(sess)
+	if ent.zh != nil {
+		reading := ent.zh.CandidateReading(int(pageIndex))
+		if reading != "" {
+			*outReading = C.CString(reading)
 		}
-		setLastErrorMsg("invalid session handle")
-		return C.IME_ERR_INVALID_HANDLE
+		return C.IME_OK
 	}
-	reading := s.CandidateReading(int(pageIndex))
-	if reading != "" {
-		*outReading = C.CString(reading)
+	if ent.ja != nil {
+		// Japanese readings and costs are exposed by the versioned
+		// ja_page API; keep the legacy per-candidate query as a no-op.
+		return C.IME_OK
 	}
-	setLastError(nil)
-	return C.IME_OK
+	setLastErrorMsg("invalid session handle")
+	return C.IME_ERR_INVALID_HANDLE
 }
 
 //export ime_session_get_modes
@@ -820,70 +882,63 @@ func ime_session_get_modes(sess C.ime_session_t, outFullWidth, outASCIIPunct, ou
 	if outTraditional != nil {
 		*outTraditional = 0
 	}
-	s := getSession(sess)
-	if s == nil {
-		if js := getJaSession(sess); js != nil {
-			snap := js.Snapshot()
-			if outFullWidth != nil {
-				*outFullWidth = boolToInt32(snap.FullWidth)
-			}
-			if outASCIIPunct != nil {
-				*outASCIIPunct = boolToInt32(snap.ASCIIPunct)
-			}
-			if outTraditional != nil {
-				*outTraditional = 0
-			}
-			setLastError(nil)
-			return C.IME_OK
+	ent := lookupSession(sess)
+	if ent.zh != nil {
+		fw, ap, trad := ent.zh.Modes()
+		if outFullWidth != nil {
+			*outFullWidth = boolToInt32(fw)
 		}
-		setLastErrorMsg("invalid session handle")
-		return C.IME_ERR_INVALID_HANDLE
+		if outASCIIPunct != nil {
+			*outASCIIPunct = boolToInt32(ap)
+		}
+		if outTraditional != nil {
+			*outTraditional = boolToInt32(trad)
+		}
+		return C.IME_OK
 	}
-	fw, ap, trad := s.Modes()
-	if outFullWidth != nil {
-		*outFullWidth = boolToInt32(fw)
+	if ent.ja != nil {
+		fw, ap := ent.ja.Modes()
+		if outFullWidth != nil {
+			*outFullWidth = boolToInt32(fw)
+		}
+		if outASCIIPunct != nil {
+			*outASCIIPunct = boolToInt32(ap)
+		}
+		return C.IME_OK
 	}
-	if outASCIIPunct != nil {
-		*outASCIIPunct = boolToInt32(ap)
-	}
-	if outTraditional != nil {
-		*outTraditional = boolToInt32(trad)
-	}
-	return C.IME_OK
+	setLastErrorMsg("invalid session handle")
+	return C.IME_ERR_INVALID_HANDLE
 }
 
 //export ime_session_set_modes
 func ime_session_set_modes(sess C.ime_session_t, fullWidth, asciiPunct, traditional C.int32_t) C.ime_status_t {
-	s := getSession(sess)
-	if s == nil {
-		if js := getJaSession(sess); js != nil {
-			js.SetFullWidth(fullWidth != 0)
-			js.SetASCIIPunct(asciiPunct != 0)
-			// Japanese has no simplified/traditional mode; ignore that bit.
-			setLastError(nil)
-			return C.IME_OK
-		}
-		setLastErrorMsg("invalid session handle")
-		return C.IME_ERR_INVALID_HANDLE
+	ent := lookupSession(sess)
+	if ent.zh != nil {
+		ent.zh.SetModes(fullWidth != 0, asciiPunct != 0, traditional != 0)
+		return C.IME_OK
 	}
-	s.SetModes(fullWidth != 0, asciiPunct != 0, traditional != 0)
-	return C.IME_OK
+	if ent.ja != nil {
+		// Japanese has no simplified/traditional mode; ignore that bit.
+		ent.ja.SetModes(fullWidth != 0, asciiPunct != 0)
+		return C.IME_OK
+	}
+	setLastErrorMsg("invalid session handle")
+	return C.IME_ERR_INVALID_HANDLE
 }
 
 //export ime_session_set_private
 func ime_session_set_private(sess C.ime_session_t, isPrivate C.int32_t) C.ime_status_t {
-	s := getSession(sess)
-	if s == nil {
-		if js := getJaSession(sess); js != nil {
-			js.SetPrivate(isPrivate != 0)
-			setLastError(nil)
-			return C.IME_OK
-		}
-		setLastErrorMsg("invalid session handle")
-		return C.IME_ERR_INVALID_HANDLE
+	ent := lookupSession(sess)
+	if ent.zh != nil {
+		ent.zh.SetPrivate(isPrivate != 0)
+		return C.IME_OK
 	}
-	s.SetPrivate(isPrivate != 0)
-	return C.IME_OK
+	if ent.ja != nil {
+		ent.ja.SetPrivate(isPrivate != 0)
+		return C.IME_OK
+	}
+	setLastErrorMsg("invalid session handle")
+	return C.IME_ERR_INVALID_HANDLE
 }
 
 //export ime_session_process_key
@@ -893,15 +948,15 @@ func ime_session_process_key(sess C.ime_session_t, keysym C.uint32_t, shift, ctr
 		return C.IME_ERR_INVALID_ARG
 	}
 	*outRes = C.ime_select_result_t{}
-	s := getSession(sess)
-	if s == nil {
-		if js := getJaSession(sess); js != nil {
-			return writeJaResult(outRes, js.ProcessKey(uint32(keysym), shift != 0, ctrl != 0))
-		}
-		setLastErrorMsg("invalid session handle")
-		return C.IME_ERR_INVALID_HANDLE
+	ent := lookupSession(sess)
+	if ent.zh != nil {
+		return writeResult(outRes, ent.zh.ProcessKey(uint32(keysym), shift != 0, ctrl != 0))
 	}
-	return writeResult(outRes, s.ProcessKey(uint32(keysym), shift != 0, ctrl != 0))
+	if ent.ja != nil {
+		return writeJaResult(outRes, ent.ja.ProcessKey(uint32(keysym), shift != 0, ctrl != 0))
+	}
+	setLastErrorMsg("invalid session handle")
+	return C.IME_ERR_INVALID_HANDLE
 }
 
 //export ime_session_select
@@ -911,16 +966,15 @@ func ime_session_select(sess C.ime_session_t, index C.int32_t, outRes *C.ime_sel
 		return C.IME_ERR_INVALID_ARG
 	}
 	*outRes = C.ime_select_result_t{}
-	s := getSession(sess)
-	if s == nil {
-		if js := getJaSession(sess); js != nil {
-			return writeJaResult(outRes, js.Select(int(index)))
-		}
-		setLastErrorMsg("invalid session handle")
-		return C.IME_ERR_INVALID_HANDLE
+	ent := lookupSession(sess)
+	if ent.zh != nil {
+		return writeResult(outRes, ent.zh.Select(int(index)))
 	}
-	res := s.Select(int(index))
-	return writeResult(outRes, res)
+	if ent.ja != nil {
+		return writeJaResult(outRes, ent.ja.Select(int(index)))
+	}
+	setLastErrorMsg("invalid session handle")
+	return C.IME_ERR_INVALID_HANDLE
 }
 
 //export ime_session_select_on_page
@@ -930,51 +984,50 @@ func ime_session_select_on_page(sess C.ime_session_t, pageIndex C.int32_t, outRe
 		return C.IME_ERR_INVALID_ARG
 	}
 	*outRes = C.ime_select_result_t{}
-	s := getSession(sess)
-	if s == nil {
-		if js := getJaSession(sess); js != nil {
-			return writeJaResult(outRes, js.SelectOnPage(int(pageIndex)))
-		}
-		setLastErrorMsg("invalid session handle")
-		return C.IME_ERR_INVALID_HANDLE
+	ent := lookupSession(sess)
+	if ent.zh != nil {
+		return writeResult(outRes, ent.zh.SelectOnPage(int(pageIndex)))
 	}
-	res := s.SelectOnPage(int(pageIndex))
-	return writeResult(outRes, res)
+	if ent.ja != nil {
+		return writeJaResult(outRes, ent.ja.SelectOnPage(int(pageIndex)))
+	}
+	setLastErrorMsg("invalid session handle")
+	return C.IME_ERR_INVALID_HANDLE
 }
 
 //export ime_session_page_next
 func ime_session_page_next(sess C.ime_session_t) C.int32_t {
-	s := getSession(sess)
-	if s == nil {
-		if js := getJaSession(sess); js != nil {
-			return boolToInt32(js.PageNext())
-		}
-		setLastErrorMsg("invalid session handle")
-		return 0
+	ent := lookupSession(sess)
+	if ent.zh != nil {
+		return boolToInt32(ent.zh.PageNext())
 	}
-	return boolToInt32(s.PageNext())
+	if ent.ja != nil {
+		return boolToInt32(ent.ja.PageNext())
+	}
+	setLastErrorMsg("invalid session handle")
+	return 0
 }
 
 //export ime_session_page_prev
 func ime_session_page_prev(sess C.ime_session_t) C.int32_t {
-	s := getSession(sess)
-	if s == nil {
-		if js := getJaSession(sess); js != nil {
-			return boolToInt32(js.PagePrev())
-		}
-		setLastErrorMsg("invalid session handle")
-		return 0
+	ent := lookupSession(sess)
+	if ent.zh != nil {
+		return boolToInt32(ent.zh.PagePrev())
 	}
-	return boolToInt32(s.PagePrev())
+	if ent.ja != nil {
+		return boolToInt32(ent.ja.PagePrev())
+	}
+	setLastErrorMsg("invalid session handle")
+	return 0
 }
 
 //export ime_session_load_preferences
 func ime_session_load_preferences(sess C.ime_session_t, out *C.ime_desktop_options_t) C.ime_status_t {
-	s := getSession(sess)
-	if s == nil {
-		if js := getJaSession(sess); js != nil {
-			return jaLoadPreferences(js, out)
-		}
+	ent := lookupSession(sess)
+	if ent.ja != nil {
+		return jaLoadPreferences(ent.ja, out)
+	}
+	if ent.zh == nil {
 		setLastErrorMsg("invalid session handle")
 		return C.IME_ERR_INVALID_HANDLE
 	}
@@ -988,7 +1041,7 @@ func ime_session_load_preferences(sess C.ime_session_t, out *C.ime_desktop_optio
 		setLastError(err)
 		return C.IME_ERR_IO
 	}
-	s.ApplyPreferences(p)
+	ent.zh.ApplyPreferences(p)
 	*out = C.ime_desktop_options_t{
 		english:           boolToInt32(p.English),
 		vertical:          boolToInt32(p.Vertical),
@@ -1002,45 +1055,45 @@ func ime_session_load_preferences(sess C.ime_session_t, out *C.ime_desktop_optio
 
 //export ime_session_set_page_size
 func ime_session_set_page_size(sess C.ime_session_t, pageSize C.int32_t) C.ime_status_t {
-	s := getSession(sess)
-	if s == nil {
-		if js := getJaSession(sess); js != nil {
-			if err := js.SetPageSize(int(pageSize)); err != nil {
-				setLastError(err)
-				return C.IME_ERR_INVALID_ARG
-			}
-			setLastError(nil)
-			return C.IME_OK
-		}
-		setLastErrorMsg("invalid session handle")
-		return C.IME_ERR_INVALID_HANDLE
+	ent := lookupSession(sess)
+	if ent.zh != nil {
+		ent.zh.SetPageSize(int(pageSize))
+		return C.IME_OK
 	}
-	s.SetPageSize(int(pageSize))
-	return C.IME_OK
+	if ent.ja != nil {
+		if err := ent.ja.SetPageSize(int(pageSize)); err != nil {
+			setLastError(err)
+			return C.IME_ERR_INVALID_ARG
+		}
+		return C.IME_OK
+	}
+	setLastErrorMsg("invalid session handle")
+	return C.IME_ERR_INVALID_HANDLE
 }
 
 //export ime_session_set_context
 func ime_session_set_context(sess C.ime_session_t, appID *C.char, precedingText *C.char) C.ime_status_t {
-	s := getSession(sess)
-	if s == nil {
-		if js := getJaSession(sess); js != nil {
-			// Japanese does not retain preceding text or learn from it.
-			setLastError(nil)
+	ent := lookupSession(sess)
+	if ent.zh != nil {
+		app := ""
+		if appID != nil {
+			app = C.GoString(appID)
+		}
+		if precedingText == nil {
+			ent.zh.SetAppID(app)
 			return C.IME_OK
 		}
-		setLastErrorMsg("invalid session handle")
-		return C.IME_ERR_INVALID_HANDLE
-	}
-	app := ""
-	if appID != nil {
-		app = C.GoString(appID)
-	}
-	if precedingText == nil {
-		s.SetAppID(app)
+		ent.zh.SetContext(app, C.GoString(precedingText))
 		return C.IME_OK
 	}
-	s.SetContext(app, C.GoString(precedingText))
-	return C.IME_OK
+	if ent.ja != nil {
+		if precedingText != nil {
+			ent.ja.SetContext(C.GoString(precedingText))
+		}
+		return C.IME_OK
+	}
+	setLastErrorMsg("invalid session handle")
+	return C.IME_ERR_INVALID_HANDLE
 }
 
 //export ime_session_get_state
@@ -1061,15 +1114,15 @@ func ime_session_get_state_with_cursor(sess C.ime_session_t, outState *C.ime_ses
 		return C.IME_ERR_INVALID_ARG
 	}
 	*outState = C.ime_session_state_t{}
-	s := getSession(sess)
-	if s == nil {
-		if js := getJaSession(sess); js != nil {
-			return jaFillStateWithCursor(js, outState, cursorBytes, highlighted)
-		}
+	ent := lookupSession(sess)
+	if ent.ja != nil {
+		return jaFillStateWithCursor(ent.ja, outState, cursorBytes, highlighted)
+	}
+	if ent.zh == nil {
 		setLastErrorMsg("invalid session handle")
 		return C.IME_ERR_INVALID_HANDLE
 	}
-	st := s.State()
+	st := ent.zh.State()
 	if cursorBytes != nil {
 		*cursorBytes = C.int32_t(st.PreeditCursor)
 	}

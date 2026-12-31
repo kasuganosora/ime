@@ -1,6 +1,6 @@
 //go:build linux || darwin
 
-package imecore
+package mmap
 
 import (
 	"fmt"
@@ -10,7 +10,9 @@ import (
 	"unsafe"
 )
 
-func mmapReadOnly(path string) (data []byte, mapped bool, err error) {
+// ReadOnly maps a regular file read-only into the process address space using
+// OS virtual memory with random-access hinting. Empty files return (nil, false, nil).
+func ReadOnly(path string) (data []byte, mapped bool, err error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, false, err
@@ -23,6 +25,9 @@ func mmapReadOnly(path string) (data []byte, mapped bool, err error) {
 	}
 	if fi.IsDir() {
 		return nil, false, fmt.Errorf("mmap: %s is a directory", path)
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, false, fmt.Errorf("mmap: %s is not a regular file", path)
 	}
 	sz := fi.Size()
 	if sz <= 0 {
@@ -47,7 +52,8 @@ func mmapReadOnly(path string) (data []byte, mapped bool, err error) {
 	return b, true, nil
 }
 
-func munmapReadOnly(data []byte, mapped bool) error {
+// Unmap releases a mapping returned by ReadOnly. Safe to call with mapped=false or nil data.
+func Unmap(data []byte, mapped bool) error {
 	if !mapped || len(data) == 0 {
 		return nil
 	}

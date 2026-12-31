@@ -84,3 +84,62 @@ func TestPreferencesSaveRejectsInvalidJapaneseGroup(t *testing.T) {
 		t.Fatalf("valid Japanese preferences rejected: %v", err)
 	}
 }
+
+func TestDecodePreferencesCaseInsensitiveJAPrefix(t *testing.T) {
+	// Uppercase/mixed-case ja_* keys must route to the isolated Japanese decoder
+	// rather than leaking into Chinese base decoding or bypassing validateJapanese.
+	got, err := decodePreferences([]byte(`{"page_size": 5, "JA_page_size": "oops"}`))
+	if err != nil {
+		t.Fatalf("bad JA_page_size broke Chinese decode: %v", err)
+	}
+	if got.PageSize != 5 || got.JAPageSize != DefaultPreferences().JAPageSize {
+		t.Fatalf("got = %+v, want PageSize=5 JAPageSize=9", got)
+	}
+
+	got, err = decodePreferences([]byte(`{"page_size": 5, "Ja_Page_Size": 99}`))
+	if err != nil {
+		t.Fatalf("out-of-range Ja_Page_Size returned error: %v", err)
+	}
+	if got.PageSize != 5 || got.JAPageSize != DefaultPreferences().JAPageSize {
+		t.Fatalf("out-of-range Ja_Page_Size bypassed validation: %+v", got)
+	}
+
+	got, err = decodePreferences([]byte(`{"page_size": 5, "JA_page_size": 4, "JA_show_reading": true}`))
+	if err != nil {
+		t.Fatalf("valid mixed-case JA fields failed: %v", err)
+	}
+	if got.PageSize != 5 || got.JAPageSize != 4 || !got.JAShowReading {
+		t.Fatalf("got = %+v, want PageSize=5 JAPageSize=4 JAShowReading=true", got)
+	}
+}
+
+func TestChineseSessionIgnoresJapanesePreferenceChanges(t *testing.T) {
+	e := NewEngine(DefaultConfig())
+	e.dict = testDict()
+	s := e.NewSession()
+
+	p := DefaultPreferences()
+	s.ApplyPreferences(p)
+	s.SetPageSize(3)
+	s.SetInput("nihao")
+	if !s.PageNext() && s.State().TotalPages > 1 {
+		t.Fatal("expected PageNext to advance")
+	}
+	before := s.State()
+
+	// Updating only Japanese preferences must not disturb Chinese pageSize or page.
+	p.JAPageSize = 4
+	p.JAEnglish = true
+	p.JAFullWidth = true
+	p.JAASCIIPunctuation = true
+	p.JAShowReading = true
+	s.ApplyPreferences(p)
+
+	after := s.State()
+	if after.PageSize != 3 {
+		t.Fatalf("Chinese page size reset from 3 to %d after Japanese-only preference change", after.PageSize)
+	}
+	if after.Page != before.Page || after.Highlighted != before.Highlighted {
+		t.Fatalf("Chinese session page/highlight reset: %+v -> %+v", before, after)
+	}
+}

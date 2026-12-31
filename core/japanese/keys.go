@@ -1,95 +1,59 @@
 package japanese
 
-// XKB keysyms shared by the Linux frontends. Printable keys use their ASCII
-// values after the wrapper's keyboard-layout translation.
+import "github.com/kasuganosora/ime/internal/xkb"
+
+// XKB keysyms shared with core/keys.go via internal/xkb.
 const (
-	keyBackspace  = 0xff08
-	keyTab        = 0xff09
-	keyReturn     = 0xff0d
-	keyEscape     = 0xff1b
-	keyHome       = 0xff50
-	keyLeft       = 0xff51
-	keyUp         = 0xff52
-	keyRight      = 0xff53
-	keyDown       = 0xff54
-	keyPageUp     = 0xff55
-	keyPageDown   = 0xff56
-	keyEnd        = 0xff57
-	keyKPSpace    = 0xff80
-	keyKPTab      = 0xff89
-	keyKPEnter    = 0xff8d
-	keyKPHome     = 0xff95
-	keyKPLeft     = 0xff96
-	keyKPUp       = 0xff97
-	keyKPRight    = 0xff98
-	keyKPDown     = 0xff99
-	keyKPPageUp   = 0xff9a
-	keyKPPageDown = 0xff9b
-	keyKPEnd      = 0xff9c
-	keyKPDelete   = 0xff9f
-	keyKPMultiply = 0xffaa
-	keyKPAdd      = 0xffab
-	keyKPSeparate = 0xffac
-	keyKPSubtract = 0xffad
-	keyKPDecimal  = 0xffae
-	keyKPDivide   = 0xffaf
-	keyKP0        = 0xffb0
-	keyKP9        = 0xffb9
-	keyKPEqual    = 0xffbd
-	keyBackTab    = 0xfe20
-	keyDelete     = 0xffff
-	keyF6         = 0xffc3
-	keyF7         = 0xffc4
-	keyF8         = 0xffc5
-	keyF9         = 0xffc6
-	keyF10        = 0xffc7
+	keyBackspace  = xkb.KeyBackspace
+	keyTab        = xkb.KeyTab
+	keyReturn     = xkb.KeyReturn
+	keyEscape     = xkb.KeyEscape
+	keyHome       = xkb.KeyHome
+	keyLeft       = xkb.KeyLeft
+	keyUp         = xkb.KeyUp
+	keyRight      = xkb.KeyRight
+	keyDown       = xkb.KeyDown
+	keyPageUp     = xkb.KeyPageUp
+	keyPageDown   = xkb.KeyPageDown
+	keyEnd        = xkb.KeyEnd
+	keyKPSpace    = xkb.KeyKPSpace
+	keyKPTab      = xkb.KeyKPTab
+	keyKPEnter    = xkb.KeyKPEnter
+	keyKPHome     = xkb.KeyKPHome
+	keyKPLeft     = xkb.KeyKPLeft
+	keyKPUp       = xkb.KeyKPUp
+	keyKPRight    = xkb.KeyKPRight
+	keyKPDown     = xkb.KeyKPDown
+	keyKPPageUp   = xkb.KeyKPPageUp
+	keyKPPageDown = xkb.KeyKPPageDown
+	keyKPEnd      = xkb.KeyKPEnd
+	keyKPDelete   = xkb.KeyKPDelete
+	keyKPMultiply = xkb.KeyKPMultiply
+	keyKPAdd      = xkb.KeyKPAdd
+	keyKPSeparate = xkb.KeyKPSeparator
+	keyKPSubtract = xkb.KeyKPSubtract
+	keyKPDecimal  = xkb.KeyKPDecimal
+	keyKPDivide   = xkb.KeyKPDivide
+	keyKP0        = xkb.KeyKP0
+	keyKP9        = xkb.KeyKP9
+	keyKPEqual    = xkb.KeyKPEqual
+	keyBackTab    = xkb.KeyBackTab
+	keyDelete     = xkb.KeyDelete
+	keyF6         = xkb.KeyF6
+	keyF7         = xkb.KeyF7
+	keyF8         = xkb.KeyF8
+	keyF9         = xkb.KeyF9
+	keyF10        = xkb.KeyF10
 )
 
 // normalizeKey folds keypad navigation and digits into their main-key
-// equivalents, matching what the Linux wrappers present to the engine.
+// equivalents. Keypad operators (KP_Multiply..KP_Equal) are handled separately
+// via xkb.KeypadOperatorASCII so numeric keypad input never gets rewritten to
+// Japanese punctuation (e.g. KP_Decimal -> "。" or KP_Divide -> "・").
 func normalizeKey(key uint32) uint32 {
-	switch key {
-	case keyKPSpace:
-		return ' '
-	case keyKPTab:
-		return keyTab
-	case keyKPEnter:
-		return keyReturn
-	case keyKPHome:
-		return keyHome
-	case keyKPLeft:
-		return keyLeft
-	case keyKPUp:
-		return keyUp
-	case keyKPRight:
-		return keyRight
-	case keyKPDown:
-		return keyDown
-	case keyKPPageUp:
-		return keyPageUp
-	case keyKPPageDown:
-		return keyPageDown
-	case keyKPEnd:
-		return keyEnd
-	case keyKPDelete:
-		return keyDelete
-	case keyKPMultiply:
-		return '*'
-	case keyKPAdd:
-		return '+'
-	case keyKPSeparate:
-		return ','
-	case keyKPSubtract:
-		return '-'
-	case keyKPDecimal:
-		return '.'
-	case keyKPDivide:
-		return '/'
-	case keyKPEqual:
-		return '='
-	}
-	if key >= keyKP0 && key <= keyKP9 {
-		return uint32('0' + (key - keyKP0))
+	key = xkb.NormalizeKeypadNavigation(key)
+	if d, ok := xkb.KeypadDigit(key); ok {
+		return uint32(d)
 	}
 	return key
 }
@@ -151,20 +115,13 @@ func widthDigit(key uint32, fullWidth bool) string {
 func directASCII(key uint32, fullWidth bool) string {
 	ch := string(rune(key))
 	if fullWidth {
-		return asciiToFullWidth(ch)
+		return xkb.ASCIIToFullWidth(ch)
 	}
 	return ch
 }
 
 func asciiToFullWidth(s string) string {
-	out := make([]rune, 0, len(s))
-	for _, r := range s {
-		if r >= 0x21 && r <= 0x7e {
-			r += 0xfee0
-		}
-		out = append(out, r)
-	}
-	return string(out)
+	return xkb.ASCIIToFullWidth(s)
 }
 
 func isASCIILetters(s string) bool {

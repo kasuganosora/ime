@@ -6,6 +6,8 @@ package ja
 import (
 	"strings"
 	"unicode/utf8"
+
+	"github.com/kasuganosora/ime/internal/kana"
 )
 
 // SpanKind describes how a piece of the raw romaji buffer is displayed.
@@ -72,15 +74,21 @@ var romajiKana = map[string]string{
 	"jya": "じゃ", "zya": "じゃ", "ja": "じゃ",
 	"jyu": "じゅ", "zyu": "じゅ", "ju": "じゅ",
 	"jyo": "じょ", "zyo": "じょ", "jo": "じょ",
-	"she": "しぇ", "je": "じぇ", "che": "ちぇ",
+	"she": "しぇ", "sye": "しぇ",
+	"je": "じぇ", "jye": "じぇ", "zye": "じぇ",
+	"che": "ちぇ", "tye": "ちぇ", "cye": "ちぇ",
 
 	// Extended kana used by modern loanwords and small-kana input.
-	"fa": "ふぁ", "fi": "ふぃ", "fe": "ふぇ", "fo": "ふぉ", "fyu": "ふゅ",
+	"fa": "ふぁ", "fi": "ふぃ", "fe": "ふぇ", "fo": "ふぉ",
+	"fya": "ふゃ", "fyu": "ふゅ", "fyo": "ふょ",
 	"va": "ゔぁ", "vi": "ゔぃ", "vu": "ゔ", "ve": "ゔぇ", "vo": "ゔぉ",
 	"vya": "ゔゃ", "vyu": "ゔゅ", "vyo": "ゔょ",
 	"tha": "てゃ", "thi": "てぃ", "thu": "てゅ", "the": "てぇ", "tho": "てょ",
 	"dha": "でゃ", "dhi": "でぃ", "dhu": "でゅ", "dhe": "でぇ", "dho": "でょ",
-	"twu": "とぅ", "dwu": "どぅ", "who": "うぉ", "ye": "いぇ",
+	"twa": "とぁ", "twi": "とぃ", "twu": "とぅ", "twe": "とぇ", "two": "とぉ",
+	"dwa": "どぁ", "dwi": "どぃ", "dwu": "どぅ", "dwe": "どぇ", "dwo": "どぉ",
+	"wha": "うぁ", "whi": "うぃ", "whu": "う", "whe": "うぇ", "who": "うぉ",
+	"ye":  "いぇ",
 	"tsa": "つぁ", "tsi": "つぃ", "tse": "つぇ", "tso": "つぉ",
 	"kwa": "くぁ", "kwi": "くぃ", "kwu": "くぅ", "kwe": "くぇ", "kwo": "くぉ",
 	"gwa": "ぐぁ", "gwi": "ぐぃ", "gwu": "ぐぅ", "gwe": "ぐぇ", "gwo": "ぐぉ",
@@ -92,8 +100,11 @@ var romajiKana = map[string]string{
 	"xya": "ゃ", "xyu": "ゅ", "xyo": "ょ",
 	"lya": "ゃ", "lyu": "ゅ", "lyo": "ょ",
 	"xwa": "ゎ", "lwa": "ゎ",
+	"xka": "ヵ", "lka": "ヵ",
+	"xke": "ヶ", "lke": "ヶ",
 	"xtu": "っ", "xtsu": "っ", "ltu": "っ", "ltsu": "っ",
-	"-": "ー",
+	"xn": "ん",
+	"-":  "ー",
 }
 
 var (
@@ -114,6 +125,8 @@ func init() {
 			romajiPrefixes[key[:i]] = true
 		}
 	}
+	// Allow Hepburn "tc" as a live pending prefix for "tch" (matcha -> まっちゃ).
+	romajiPrefixes["tc"] = true
 }
 
 func isVowelByte(b byte) bool {
@@ -163,14 +176,16 @@ func Compose(raw string, caret int) ComposeResult {
 		mapping[rawEnd] = outEnd
 	}
 
+	lowerBytes := make([]byte, len(raw))
+	for k := 0; k < len(raw); k++ {
+		lowerBytes[k] = asciiLower(raw[k])
+	}
+	lower := string(lowerBytes)
+
 	i := 0
 	for i < len(raw) {
-		ch := asciiLower(raw[i])
-		restLower := make([]byte, len(raw)-i)
-		for k := i; k < len(raw); k++ {
-			restLower[k-i] = asciiLower(raw[k])
-		}
-		rest := string(restLower)
+		ch := lower[i]
+		rest := lower[i:]
 
 		if ch == 'n' {
 			if i+1 < len(raw) && raw[i+1] == '\'' {
@@ -198,18 +213,21 @@ func Compose(raw string, caret int) ComposeResult {
 			}
 		}
 
+		// Hepburn "tch" -> sokuon "っ" followed by "ch..." (e.g. matcha -> まっちゃ).
+		if strings.HasPrefix(rest, "tch") {
+			emit(i, i+1, "っ", SpanKana)
+			i++
+			continue
+		}
+
 		matched := false
 		for n := romajiMaxKeyLen; n >= 1; n-- {
 			if n > len(rest) {
 				continue
 			}
 			key := rest[:n]
-			// Do not let a shorter exact entry consume the start of a longer
-			// possible syllable when more raw characters are still pending
-			// only because the user has not typed the final vowel yet.
-			if kana, ok := romajiKana[key]; ok {
-				// The n cases were handled above. A regular match is final.
-				emit(i, i+n, kana, SpanKana)
+			if k, ok := romajiKana[key]; ok {
+				emit(i, i+n, k, SpanKana)
 				i += n
 				matched = true
 				break
@@ -269,6 +287,30 @@ func Compose(raw string, caret int) ComposeResult {
 	}
 }
 
+// CursorBytesForCaret computes the preedit UTF-8 byte cursor for a raw byte
+// caret position using an existing ComposeResult's spans in O(len(spans)) with
+// zero allocations.
+func (r ComposeResult) CursorBytesForCaret(caret int) int {
+	if caret <= 0 || len(r.Spans) == 0 {
+		return 0
+	}
+	for _, sp := range r.Spans {
+		if caret <= sp.RawStart {
+			return sp.PreeditStart
+		}
+		if caret < sp.RawEnd {
+			if sp.Kind == SpanKana {
+				return sp.PreeditStart
+			}
+			return sp.PreeditStart + (caret - sp.RawStart)
+		}
+		if caret == sp.RawEnd {
+			return sp.PreeditEnd
+		}
+	}
+	return len(r.Preedit)
+}
+
 // ToHiragana converts a complete romaji string to hiragana using the same
 // table and pending rules as Compose. Incomplete trailing consonants remain
 // literal, matching what the interactive buffer displays before commit.
@@ -276,18 +318,26 @@ func ToHiragana(s string) string {
 	return Compose(s, len(s)).FinalText
 }
 
-// ToKatakana returns the katakana form of ToHiragana(s).
+// ToKatakana converts romaji to hiragana and then maps hiragana to katakana.
+// For text that is already hiragana, prefer HiraganaToKatakana to avoid
+// re-running romaji composition on embedded ASCII or hyphen characters.
 func ToKatakana(s string) string {
-	return kanaToKatakana(ToHiragana(s))
+	return kana.HiraganaToKatakana(ToHiragana(s))
+}
+
+// HiraganaToKatakana maps hiragana runes directly to full-width katakana
+// without re-running romaji composition.
+func HiraganaToKatakana(s string) string {
+	return kana.HiraganaToKatakana(s)
+}
+
+// ToHalfWidthKatakana converts hiragana and full-width katakana (plus common
+// Japanese punctuation and full-width ASCII) into JIS X 0201 half-width
+// katakana (used by F8 conversion).
+func ToHalfWidthKatakana(s string) string {
+	return kana.ToHalfWidthKatakana(s)
 }
 
 func kanaToKatakana(s string) string {
-	var b strings.Builder
-	for _, r := range s {
-		if r >= 0x3041 && r <= 0x3096 {
-			r += 0x60
-		}
-		b.WriteRune(r)
-	}
-	return b.String()
+	return kana.HiraganaToKatakana(s)
 }

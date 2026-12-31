@@ -60,7 +60,7 @@ func buildCandidates(decoded []ja.Candidate, reading, katakana string, max int) 
 				item.SpellingCorrection = true
 			}
 		}
-		base = append(base, cloneCandidate(item))
+		base = append(base, item)
 	}
 	chosen := make([]bool, len(base))
 	used := 0
@@ -121,11 +121,9 @@ func buildCandidates(decoded []ja.Candidate, reading, katakana string, max int) 
 	out := make([]JapaneseCandidate, 0, used)
 	for i, c := range base {
 		if chosen[i] {
-			out = append(out, cloneCandidate(c))
+			out = append(out, c)
 		}
 	}
-	for _, c := range inserted {
-		out = append(out, cloneCandidate(c))
-	}
+	out = append(out, inserted...)
 	return out
 }

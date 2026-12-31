@@ -1,95 +1,60 @@
 package imecore
 
-import "unicode/utf8"
+import (
+	"unicode/utf8"
 
-// XKB keysyms are shared by the two Linux frontends. Printable keys use
-// their ASCII values, after keyboard layout and Shift translation.
+	"github.com/kasuganosora/ime/internal/xkb"
+)
+
+// XKB keysyms are shared via internal/xkb across Pinyin, Japanese, and Linux wrappers.
 const (
-	keyBackspace   = 0xff08
-	keyTab         = 0xff09
-	keyReturn      = 0xff0d
-	keyEscape      = 0xff1b
-	keyHome        = 0xff50
-	keyLeft        = 0xff51
-	keyUp          = 0xff52
-	keyRight       = 0xff53
-	keyDown        = 0xff54
-	keyPageUp      = 0xff55
-	keyPageDown    = 0xff56
-	keyEnd         = 0xff57
-	keyKPSpace     = 0xff80
-	keyKPTab       = 0xff89
-	keyKPEnter     = 0xff8d
-	keyKPHome      = 0xff95
-	keyKPLeft      = 0xff96
-	keyKPUp        = 0xff97
-	keyKPRight     = 0xff98
-	keyKPDown      = 0xff99
-	keyKPPageUp    = 0xff9a
-	keyKPPageDown  = 0xff9b
-	keyKPEnd       = 0xff9c
-	keyKPDelete    = 0xff9f
-	keyKPMultiply  = 0xffaa
-	keyKPAdd       = 0xffab
-	keyKPSeparator = 0xffac
-	keyKPSubtract  = 0xffad
-	keyKPDecimal   = 0xffae
-	keyKPDivide    = 0xffaf
-	keyKP0         = 0xffb0
-	keyKP9         = 0xffb9
-	keyKPEqual     = 0xffbd
-	keyBackTab     = 0xfe20
-	keyDelete      = 0xffff
+	keyBackspace   = xkb.KeyBackspace
+	keyTab         = xkb.KeyTab
+	keyReturn      = xkb.KeyReturn
+	keyEscape      = xkb.KeyEscape
+	keyHome        = xkb.KeyHome
+	keyLeft        = xkb.KeyLeft
+	keyUp          = xkb.KeyUp
+	keyRight       = xkb.KeyRight
+	keyDown        = xkb.KeyDown
+	keyPageUp      = xkb.KeyPageUp
+	keyPageDown    = xkb.KeyPageDown
+	keyEnd         = xkb.KeyEnd
+	keyKPSpace     = xkb.KeyKPSpace
+	keyKPTab       = xkb.KeyKPTab
+	keyKPEnter     = xkb.KeyKPEnter
+	keyKPHome      = xkb.KeyKPHome
+	keyKPLeft      = xkb.KeyKPLeft
+	keyKPUp        = xkb.KeyKPUp
+	keyKPRight     = xkb.KeyKPRight
+	keyKPDown      = xkb.KeyKPDown
+	keyKPPageUp    = xkb.KeyKPPageUp
+	keyKPPageDown  = xkb.KeyKPPageDown
+	keyKPEnd       = xkb.KeyKPEnd
+	keyKPDelete    = xkb.KeyKPDelete
+	keyKPMultiply  = xkb.KeyKPMultiply
+	keyKPAdd       = xkb.KeyKPAdd
+	keyKPSeparator = xkb.KeyKPSeparator
+	keyKPSubtract  = xkb.KeyKPSubtract
+	keyKPDecimal   = xkb.KeyKPDecimal
+	keyKPDivide    = xkb.KeyKPDivide
+	keyKP0         = xkb.KeyKP0
+	keyKP9         = xkb.KeyKP9
+	keyKPEqual     = xkb.KeyKPEqual
+	keyBackTab     = xkb.KeyBackTab
+	keyDelete      = xkb.KeyDelete
 )
 
 func normalizeKeypadNavigation(key uint32) uint32 {
-	switch key {
-	case keyKPSpace:
-		return ' '
-	case keyKPTab:
-		return keyTab
-	case keyKPHome:
-		return keyHome
-	case keyKPLeft:
-		return keyLeft
-	case keyKPUp:
-		return keyUp
-	case keyKPRight:
-		return keyRight
-	case keyKPDown:
-		return keyDown
-	case keyKPPageUp:
-		return keyPageUp
-	case keyKPPageDown:
-		return keyPageDown
-	case keyKPEnd:
-		return keyEnd
-	case keyKPDelete:
-		return keyDelete
-	default:
+	if key == keyKPEnter {
+		// Keep keyKPEnter distinct for Pinyin editing vs idle checks below.
 		return key
 	}
+	return xkb.NormalizeKeypadNavigation(key)
 }
 
 func keypadOperatorASCII(key uint32) (byte, bool) {
-	switch key {
-	case keyKPMultiply:
-		return '*', true
-	case keyKPAdd:
-		return '+', true
-	case keyKPSeparator:
-		return ',', true
-	case keyKPSubtract:
-		return '-', true
-	case keyKPDecimal:
-		return '.', true
-	case keyKPDivide:
-		return '/', true
-	case keyKPEqual:
-		return '=', true
-	default:
-		return 0, false
-	}
+	return xkb.KeypadOperatorASCII(key)
 }
 
 // ProcessKey handles one key press atomically. The host filters releases,
@@ -380,12 +345,7 @@ const (
 )
 
 func isAddressScheme(raw string) bool {
-	switch raw {
-	case "http", "https", "ftp", "ftps", "file", "ssh", "mailto":
-		return true
-	default:
-		return false
-	}
+	return xkb.IsAddressScheme(raw)
 }
 
 func isWordKey(key uint32) bool {
@@ -398,8 +358,7 @@ func endsInDigit(text string) bool {
 }
 
 func isPunctuation(key uint32) bool {
-	return key >= '!' && key <= '/' || key >= ':' && key <= '@' ||
-		key >= '[' && key <= '`' || key >= '{' && key <= '~'
+	return xkb.IsASCIIPunctuation(key)
 }
 
 var chinesePunctuation = map[rune]string{

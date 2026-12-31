@@ -6,44 +6,6 @@ package main
 #include <stdlib.h>
 #include <string.h>
 
-static ime_candidate_t *ja_alloc_cand_array(size_t count) {
-	if (count == 0) {
-		return NULL;
-	}
-	return (ime_candidate_t *)calloc(count, sizeof(ime_candidate_t));
-}
-
-static void ja_set_cand(
-	ime_candidate_t *items,
-	size_t idx,
-	char *word,
-	char *pinyin,
-	double score,
-	int32_t src,
-	int32_t consumed_chars,
-	int32_t is_full,
-	int32_t is_aligned
-) {
-	items[idx].word = word;
-	items[idx].pinyin = pinyin;
-	items[idx].score = score;
-	items[idx].src = src;
-	items[idx].consumed_chars = consumed_chars;
-	items[idx].is_full = is_full;
-	items[idx].is_aligned = is_aligned;
-}
-
-static void ja_free_cand_array(ime_candidate_t *items, size_t count) {
-	if (!items) {
-		return;
-	}
-	for (size_t i = 0; i < count; i++) {
-		free(items[i].word);
-		free(items[i].pinyin);
-	}
-	free(items);
-}
-
 static ime_ja_detail_v1_t *ja_alloc_details(size_t count) {
 	if (count == 0) {
 		return NULL;
@@ -69,28 +31,22 @@ static void ja_set_detail(
 	items[idx].spelling_corrected = spelling_corrected;
 }
 
-static void ja_free_ja_page_v1(ime_ja_page_v1_t *page) {
-	if (!page) {
+static void ja_free_details(ime_ja_detail_v1_t *details, size_t count) {
+	if (!details) {
 		return;
 	}
-	free(page->state.raw_keys);
-	free(page->state.preedit);
-	free(page->state.committed_prefix);
-	ja_free_cand_array(page->state.candidates, page->state.candidate_count);
-	free(page->aux_hint);
-	if (page->details) {
-		for (size_t i = 0; i < page->detail_count; i++) {
-			free(page->details[i].reading);
-		}
-		free(page->details);
+	for (size_t i = 0; i < count; i++) {
+		free(details[i].reading);
 	}
-	memset(page, 0, sizeof(*page));
+	free(details);
 }
 */
 import "C"
 
 import (
+	"path/filepath"
 	"sync"
+	"unsafe"
 
 	imecore "github.com/kasuganosora/ime/core"
 	"github.com/kasuganosora/ime/core/japanese"
@@ -107,34 +63,21 @@ const (
 // blocking loads for one engine without ever being held while a session is
 // queried.
 type jaEngineLoadState struct {
-	mu      sync.Mutex
-	loadMu  sync.Mutex
-	runtime *japanese.Runtime
-	loading bool
-	closed  bool
+	mu           sync.Mutex
+	loadMu       sync.Mutex
+	runtime      *japanese.Runtime
+	userDictPath string
+	loading      bool
+	closed       bool
 }
 
-var (
-	jaSessions = make(map[uint64]*japanese.Session)
-	jaEngines  = make(map[uint64]*jaEngineLoadState)
-)
+var jaEngines = make(map[uint64]*jaEngineLoadState)
 
-func getJaSession(h C.ime_session_t) *japanese.Session {
-	handleMu.RLock()
-	s := jaSessions[uint64(h)]
-	handleMu.RUnlock()
-	return s
-}
-
-func jaIsChineseSession(sess C.ime_session_t) bool {
-	return getSession(sess) != nil
-}
-
-// jaFillStateFromSnapshot projects one Japanese snapshot to the legacy
-// ime_session_state_t contract. The candidate pinyin field is an allocated
-// empty string (never NULL); score only mirrors display order and is not a
-// dictionary cost.
-func jaFillStateFromSnapshot(snap japanese.Snapshot) C.ime_session_state_t {
+// jaFillStateFromSnapshot projects one Japanese page snapshot and its already-
+// computed page candidates to the legacy ime_session_state_t contract.
+// The candidate pinyin field is an allocated empty string (never NULL); score
+// only mirrors display order and is not a dictionary cost.
+func jaFillStateFromSnapshot(snap japanese.Snapshot, pageCandidates []japanese.JapaneseCandidate) C.ime_session_state_t {
 	var st C.ime_session_state_t
 	st.raw_keys = C.CString(snap.Raw)
 	st.preedit = C.CString(snap.Preedit)
@@ -145,26 +88,25 @@ func jaFillStateFromSnapshot(snap japanese.Snapshot) C.ime_session_state_t {
 	st.total_pages = C.int32_t(snap.TotalPages)
 	st.total_candidates = C.int32_t(snap.TotalCandidates)
 	st.associating = 0
-	pageCandidates := snap.PageCandidates()
 	if len(pageCandidates) > 0 {
-		arr := C.ja_alloc_cand_array(C.size_t(len(pageCandidates)))
+		arr := allocCandArray(len(pageCandidates))
 		if arr != nil {
 			for i, c := range pageCandidates {
-				src := C.int32_t(0) // IME_SRC_SYS
+				src := int32(0) // IME_SRC_SYS
 				if c.Unlisted {
-					src = C.int32_t(-1) // IME_SRC_RAW
+					src = -1 // IME_SRC_RAW
 				}
 				globalIndex := snap.Page*snap.PageSize + i
-				C.ja_set_cand(
+				setCandItem(
 					arr,
-					C.size_t(i),
-					C.CString(c.Surface),
-					C.CString(""),
-					C.double(-float64(globalIndex)),
+					i,
+					c.Surface,
+					"",
+					-float64(globalIndex),
 					src,
-					C.int32_t(len(snap.Raw)),
-					1,
-					boolToInt32(snap.CanConvert),
+					int32(len(snap.Raw)),
+					true,
+					snap.CanConvert,
 				)
 			}
 			st.candidates = arr
@@ -175,14 +117,14 @@ func jaFillStateFromSnapshot(snap japanese.Snapshot) C.ime_session_state_t {
 }
 
 func jaFillStateWithCursor(js *japanese.Session, outState *C.ime_session_state_t, cursorBytes, highlighted *C.int32_t) C.ime_status_t {
-	snap := js.Snapshot()
+	snap := js.PageSnapshot()
 	if cursorBytes != nil {
 		*cursorBytes = C.int32_t(snap.PreeditCursorBytes)
 	}
 	if highlighted != nil {
 		*highlighted = C.int32_t(snap.Highlighted)
 	}
-	*outState = jaFillStateFromSnapshot(snap)
+	*outState = jaFillStateFromSnapshot(snap, snap.PageCandidates())
 	return C.IME_OK
 }
 
@@ -221,8 +163,15 @@ func jaLoadPreferences(js *japanese.Session, out *C.ime_desktop_options_t) C.ime
 		shift_switch:      boolToInt32(p.ShiftSwitch),
 		ctrl_space_switch: boolToInt32(p.CtrlSpaceSwitch),
 	}
-	setLastError(nil)
 	return C.IME_OK
+}
+
+func jaCustomDictPath() string {
+	p, err := imecore.CustomDictPath()
+	if err != nil || p == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(p), "custom_ja.dict.yaml")
 }
 
 //export ime_engine_load_japanese
@@ -257,27 +206,43 @@ func ime_engine_load_japanese(eng C.ime_engine_t, dataDir *C.char) C.ime_status_
 		setLastErrorMsg("engine handle closed")
 		return C.IME_ERR_INVALID_HANDLE
 	}
+	userDictPath := st.userDictPath
 	st.loading = true
 	st.mu.Unlock()
 
-	rt, err := japanese.LoadRuntime(dir)
+	syncConfigEnvFromC()
+	rt, err := japanese.LoadRuntimeWithOptions(dir, japanese.RuntimeOptions{
+		UserDictPath:       userDictPath,
+		CustomDictPath:     jaCustomDictPath(),
+		EnableSymbols:      true,
+		EnableCollocations: true,
+		EnableDateTime:     true,
+		EnablePredict:      true,
+	})
 
+	var oldRT *japanese.Runtime
 	st.mu.Lock()
 	st.loading = false
 	if st.closed {
 		st.mu.Unlock()
+		if rt != nil {
+			_ = rt.Close()
+		}
 		setLastErrorMsg("engine handle closed while loading Japanese pack")
 		return C.IME_ERR_INVALID_HANDLE
 	}
 	if err == nil {
+		oldRT = st.runtime
 		st.runtime = rt
 	}
 	st.mu.Unlock()
+	if oldRT != nil {
+		_ = oldRT.Release()
+	}
 	if err != nil {
 		setLastError(err)
 		return C.IME_ERR_IO
 	}
-	setLastError(nil)
 	return C.IME_OK
 }
 
@@ -305,33 +270,40 @@ func ime_session_new_language(eng C.ime_engine_t, language C.ime_language_t) C.i
 		return C.IME_INVALID_HANDLE
 	}
 	st.mu.Lock()
-	if st.closed || st.runtime == nil {
+	rt := st.runtime
+	if st.closed || rt == nil || !rt.Retain() {
 		st.mu.Unlock()
 		handleMu.Unlock()
 		setLastErrorMsg("Japanese input runtime is not ready")
 		return C.IME_INVALID_HANDLE
 	}
-	rt := st.runtime
 	st.mu.Unlock()
+
+	// Do not bleed Chinese MaxCandidates into Japanese sessions; honor the
+	// pack manifest limit (or Japanese default) and valid explicit page sizes.
 	cfg := e.Config()
 	pageSize := cfg.PageSize
 	if pageSize < 1 || pageSize > jaPageSize {
 		pageSize = jaPageSize
 	}
+	maxCandidates := japanese.DefaultMaxCandidates
+	if m := rt.Manifest(); m != nil && m.Decoder.MaxCandidates > 0 && m.Decoder.MaxCandidates <= japanese.MaxCandidateLimit {
+		maxCandidates = m.Decoder.MaxCandidates
+	}
 	sess, err := japanese.NewSession(rt, japanese.SessionOptions{
-		MaxCandidates: cfg.MaxCandidates,
+		MaxCandidates: maxCandidates,
 		PageSize:      pageSize,
 	})
 	if err != nil {
 		handleMu.Unlock()
+		_ = rt.Release()
 		setLastError(err)
 		return C.IME_INVALID_HANDLE
 	}
 	h := nextHandle
 	nextHandle++
-	jaSessions[h] = sess
+	sessions[h] = sessionEntry{ja: sess}
 	handleMu.Unlock()
-	setLastError(nil)
 	return C.ime_session_t(h)
 }
 
@@ -342,48 +314,45 @@ func ime_session_get_ja_page_v1(sess C.ime_session_t, forceDetails C.int32_t, ou
 		return C.IME_ERR_INVALID_ARG
 	}
 	*out = C.ime_ja_page_v1_t{}
-	js := getJaSession(sess)
-	if js == nil {
-		if jaIsChineseSession(sess) {
+	ent := lookupSession(sess)
+	if ent.ja == nil {
+		if ent.zh != nil {
 			setLastErrorMsg("session is not Japanese")
 			return C.IME_ERR_INVALID_ARG
 		}
 		setLastErrorMsg("invalid session handle")
 		return C.IME_ERR_INVALID_HANDLE
 	}
-	snap := js.Snapshot()
+	snap := ent.ja.PageSnapshot()
+	pageCandidates := snap.PageCandidates()
 	var page C.ime_ja_page_v1_t
-	page.state = jaFillStateFromSnapshot(snap)
+	page.state = jaFillStateFromSnapshot(snap, pageCandidates)
 	page.cursor_bytes = C.int32_t(snap.PreeditCursorBytes)
 	page.highlighted = C.int32_t(snap.Highlighted)
 	page.generation = C.uint64_t(snap.Generation)
 	if snap.Hint != "" {
 		page.aux_hint = C.CString(snap.Hint)
 	}
-	if forceDetails != 0 || snap.ShowReading {
-		cands := snap.PageCandidates()
-		if len(cands) > 0 {
-			details := C.ja_alloc_details(C.size_t(len(cands)))
-			if details != nil {
-				for i, c := range cands {
-					C.ja_set_detail(
-						details,
-						C.size_t(i),
-						C.CString(c.Reading),
-						C.int64_t(c.Cost),
-						boolToInt32(c.HasCost),
-						C.int32_t(len(c.Segments)),
-						boolToInt32(c.Unlisted),
-						boolToInt32(c.SpellingCorrection),
-					)
-				}
-				page.details = details
-				page.detail_count = C.size_t(len(cands))
+	if (forceDetails != 0 || snap.ShowReading) && len(pageCandidates) > 0 {
+		details := C.ja_alloc_details(C.size_t(len(pageCandidates)))
+		if details != nil {
+			for i, c := range pageCandidates {
+				C.ja_set_detail(
+					details,
+					C.size_t(i),
+					C.CString(c.Reading),
+					C.int64_t(c.Cost),
+					boolToInt32(c.HasCost),
+					C.int32_t(len(c.Segments)),
+					boolToInt32(c.Unlisted),
+					boolToInt32(c.SpellingCorrection),
+				)
 			}
+			page.details = details
+			page.detail_count = C.size_t(len(pageCandidates))
 		}
 	}
 	*out = page
-	setLastError(nil)
 	return C.IME_OK
 }
 
@@ -392,5 +361,11 @@ func ime_free_ja_page_v1(page *C.ime_ja_page_v1_t) {
 	if page == nil {
 		return
 	}
-	C.ja_free_ja_page_v1(page)
+	C.free(unsafe.Pointer(page.state.raw_keys))
+	C.free(unsafe.Pointer(page.state.preedit))
+	C.free(unsafe.Pointer(page.state.committed_prefix))
+	freeCandArray(page.state.candidates, page.state.candidate_count)
+	C.free(unsafe.Pointer(page.aux_hint))
+	C.ja_free_details(page.details, page.detail_count)
+	*page = C.ime_ja_page_v1_t{}
 }

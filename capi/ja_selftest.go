@@ -5,12 +5,26 @@ package main
 /*
 #define IMECORE_BUILDING_CGO 1
 #include "../include/imecore.h"
+#include <stdlib.h>
+
+static void ja_test_setenv(const char *k, const char *v) {
+#ifdef _WIN32
+	_putenv_s(k, v ? v : "");
+#else
+	if (v) {
+		setenv(k, v, 1);
+	} else {
+		unsetenv(k);
+	}
+#endif
+}
 */
 import "C"
 
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"os"
 	"path/filepath"
 	"testing"
 	"unsafe"
@@ -215,9 +229,21 @@ func runJapaneseCAPISelfTest(t *testing.T) {
 	ime_free_select_result(&res)
 
 	// Modes and page size.
+	if st := ime_session_get_ja_page_v1(sess, 0, &page); st != C.IME_OK {
+		t.Fatalf("get_ja_page_v1 before set_modes = %d", st)
+	}
+	genBeforeModes := page.generation
+	ime_free_ja_page_v1(&page)
 	if st := ime_session_set_modes(sess, 1, 1, 1); st != C.IME_OK {
 		t.Fatalf("set_modes = %d", st)
 	}
+	if st := ime_session_get_ja_page_v1(sess, 0, &page); st != C.IME_OK {
+		t.Fatalf("get_ja_page_v1 after set_modes = %d", st)
+	}
+	if page.generation != genBeforeModes+1 {
+		t.Fatalf("set_modes generation = %d, want %d (single atomic update)", page.generation, genBeforeModes+1)
+	}
+	ime_free_ja_page_v1(&page)
 	var full, ascii, traditional C.int32_t
 	if st := ime_session_get_modes(sess, &full, &ascii, &traditional); st != C.IME_OK {
 		t.Fatalf("get_modes = %d", st)
@@ -234,8 +260,13 @@ func runJapaneseCAPISelfTest(t *testing.T) {
 	if st := ime_session_set_page_size(sess, 1); st != C.IME_OK {
 		t.Fatalf("set_page_size(1) = %d", st)
 	}
-	if st := ime_session_set_context(sess, cString("app"), cString("前文")); st != C.IME_OK {
-		t.Fatalf("set_context = %d", st)
+	cApp := cString("app")
+	cPrev := cString("前文")
+	stCtx := ime_session_set_context(sess, cApp, cPrev)
+	ime_free_string(cApp)
+	ime_free_string(cPrev)
+	if stCtx != C.IME_OK {
+		t.Fatalf("set_context = %d", stCtx)
 	}
 	var reading *C.char
 	if st := ime_session_candidate_reading(sess, 0, &reading); st != C.IME_OK || reading != nil {
@@ -378,4 +409,90 @@ func runJapaneseCAPISelfTest(t *testing.T) {
 	ime_session_reset(sess4)
 	ime_session_free(sess4)
 	ime_engine_free(eng4)
+
+	// Isolated Japanese UserDict (via open_user_dict) + private gating +
+	// custom_ja.dict.yaml hot-reload via ime_engine_reload_custom_dict.
+	cfgDir := t.TempDir()
+	prevXDG, hadXDG := os.LookupEnv("XDG_CONFIG_HOME")
+	cKeyXDG := cString("XDG_CONFIG_HOME")
+	cValXDG := cString(cfgDir)
+	C.ja_test_setenv(cKeyXDG, cValXDG)
+	ime_free_string(cValXDG)
+	defer func() {
+		if hadXDG {
+			cv := cString(prevXDG)
+			C.ja_test_setenv(cKeyXDG, cv)
+			ime_free_string(cv)
+		} else {
+			C.ja_test_setenv(cKeyXDG, nil)
+		}
+		ime_free_string(cKeyXDG)
+	}()
+	t.Setenv("XDG_CONFIG_HOME", cfgDir)
+	jaCustomPath := filepath.Join(cfgDir, "imecore", "custom_ja.dict.yaml")
+	if err := os.MkdirAll(filepath.Dir(jaCustomPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(jaCustomPath, []byte("そら\t宙\t名詞\t1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	eng5 := ime_engine_new(&cfg)
+	userDir := t.TempDir()
+	cUser := cString(filepath.Join(userDir, "user.dict"))
+	if st := ime_engine_open_user_dict(eng5, cUser, 30); st != C.IME_OK {
+		ime_free_string(cUser)
+		t.Fatalf("open_user_dict = %d", st)
+	}
+	ime_free_string(cUser)
+	if st := ime_engine_load_japanese(eng5, cPack); st != C.IME_OK {
+		t.Fatalf("load eng5 = %d", st)
+	}
+	sess5 := ime_session_new_language(eng5, C.IME_LANGUAGE_JA)
+	cSora := cString("sora")
+	if st := ime_session_set_input(sess5, cSora); st != C.IME_OK {
+		ime_free_string(cSora)
+		t.Fatalf("set_input(sora) = %d", st)
+	}
+	if st := ime_session_get_ja_page_v1(sess5, 0, &page); st != C.IME_OK {
+		ime_free_string(cSora)
+		t.Fatalf("get_ja_page_v1(sora) = %d", st)
+	}
+	if page.state.candidate_count == 0 || C.GoString(unsafe.Slice(page.state.candidates, int(page.state.candidate_count))[0].word) != "宙" {
+		ime_free_string(cSora)
+		t.Fatalf("custom_ja.dict.yaml did not inject 宙")
+	}
+	ime_free_ja_page_v1(&page)
+
+	// Hot-reload custom_ja.dict.yaml via ime_engine_reload_custom_dict.
+	if err := os.WriteFile(jaCustomPath, []byte("そら\t空良\t名詞\t1\n"), 0o644); err != nil {
+		ime_free_string(cSora)
+		t.Fatal(err)
+	}
+	if st := ime_engine_reload_custom_dict(eng5, nil); st != C.IME_OK {
+		ime_free_string(cSora)
+		t.Fatalf("reload_custom_dict = %d", st)
+	}
+	if st := ime_session_set_input(sess5, cSora); st != C.IME_OK {
+		ime_free_string(cSora)
+		t.Fatalf("set_input(sora) after reload = %d", st)
+	}
+	ime_free_string(cSora)
+	if st := ime_session_get_ja_page_v1(sess5, 0, &page); st != C.IME_OK {
+		t.Fatalf("get_ja_page_v1 after reload = %d", st)
+	}
+	if page.state.candidate_count == 0 || C.GoString(unsafe.Slice(page.state.candidates, int(page.state.candidate_count))[0].word) != "空良" {
+		t.Fatalf("reload_custom_dict did not reload custom_ja.dict.yaml")
+	}
+	ime_free_ja_page_v1(&page)
+
+	// Commit in non-private mode and verify ja_user.dict persists on close.
+	if st := ime_session_select_on_page(sess5, 0, &res); st != C.IME_OK || res.done == 0 {
+		t.Fatalf("select_on_page(sora) = %d", st)
+	}
+	ime_free_select_result(&res)
+	ime_session_free(sess5)
+	ime_engine_free(eng5)
+	if _, err := os.Stat(filepath.Join(userDir, "ja_user.dict")); err != nil {
+		t.Fatalf("ja_user.dict was not persisted on engine/session close: %v", err)
+	}
 }

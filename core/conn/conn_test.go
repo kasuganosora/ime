@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -276,6 +277,118 @@ func TestRowRoundTripAllCells(t *testing.T) {
 			want := (int64(cell) + 7) * 3
 			if !ok || got != want {
 				t.Fatalf("Cost(%d,%d)=%d,%v want %d", r, c, got, ok, want)
+			}
+		}
+	}
+}
+
+func TestConcurrentCostAndClose(t *testing.T) {
+	cells, rows, cols := sampleCells()
+	path := filepath.Join(t.TempDir(), "conn.bin")
+	if err := WriteFile(path, rows, cols, cells, WriteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	m, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for g := 0; g < 4; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 200; i++ {
+				_, _ = m.Cost(0, 1)
+				_, _ = m.EncodedCell(1, 1)
+			}
+		}()
+	}
+	_ = m.Close()
+	wg.Wait()
+	if _, ok := m.Cost(0, 1); ok {
+		t.Fatal("Cost after Close returned ok")
+	}
+}
+
+func TestLoadRejectsSmallDataAndHighInvalidCount(t *testing.T) {
+	// Construct a tiny header claiming 1000x1000 cells (1M cells) with 0 data bytes
+	// and invalidU32 = 0xFFFFFFFF (which would look negative if cast to int32).
+	rows, cols := 1000, 1000
+	buf := make([]byte, HeaderSize+4*(rows+1))
+	copy(buf[0:4], Magic)
+	binary.LittleEndian.PutUint16(buf[4:6], Version)
+	binary.LittleEndian.PutUint16(buf[6:8], uint16(rows))
+	binary.LittleEndian.PutUint16(buf[8:10], uint16(cols))
+	binary.LittleEndian.PutUint32(buf[12:16], 0xFFFFFFFF)
+	binary.LittleEndian.PutUint32(buf[16:20], uint32(4*rows))
+	binary.LittleEndian.PutUint32(buf[20:24], 0)
+	path := filepath.Join(t.TempDir(), "inflated.bin")
+	if err := os.WriteFile(path, buf, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil {
+		t.Fatal("inflated matrix with 0xFFFFFFFF invalid count accepted")
+	}
+
+	// Same inflated matrix with valid invalid=0 but undersized dataBytes.
+	binary.LittleEndian.PutUint32(buf[12:16], 0)
+	path2 := filepath.Join(t.TempDir(), "undersized.bin")
+	if err := os.WriteFile(path2, buf, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path2); err == nil {
+		t.Fatal("inflated matrix with undersized dataBytes accepted")
+	}
+}
+
+func TestCloseReleasesMappingForRemoval(t *testing.T) {
+	cells, rows, cols := sampleCells()
+	path := filepath.Join(t.TempDir(), "removable.bin")
+	if err := WriteFile(path, rows, cols, cells, WriteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	m, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Trigger lazy row decode for row 0 only; leave rows 1 and 2 undecoded.
+	if got, ok := m.Cost(0, 1); !ok || got != int64(cells[1]) {
+		t.Fatalf("Cost(0,1)=%d,%v", got, ok)
+	}
+	if err := m.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("os.Remove after Close failed (leaked mmap/handle?): %v", err)
+	}
+}
+
+func TestFastVerifyMatchesStrict(t *testing.T) {
+	cells, rows, cols := sampleCells()
+	path := filepath.Join(t.TempDir(), "fast.bin")
+	if err := WriteFile(path, rows, cols, cells, WriteOptions{SourceChecksum: 0xABCDEF01}); err != nil {
+		t.Fatal(err)
+	}
+	strict, err := LoadWithOptions(path, Options{ConnOffset: 100, ConnScale: 2, FastVerify: false})
+	if err != nil {
+		t.Fatalf("strict Load: %v", err)
+	}
+	defer strict.Close()
+	fast, err := LoadWithOptions(path, Options{ConnOffset: 100, ConnScale: 2, FastVerify: true})
+	if err != nil {
+		t.Fatalf("fast Load: %v", err)
+	}
+	defer fast.Close()
+
+	if strict.Stats() != fast.Stats() {
+		t.Fatalf("stats mismatch: strict=%+v fast=%+v", strict.Stats(), fast.Stats())
+	}
+	for r := 0; r < rows; r++ {
+		for c := 0; c < cols; c++ {
+			ws, wOk := strict.Cost(r, c)
+			gs, gOk := fast.Cost(r, c)
+			if gs != ws || gOk != wOk {
+				t.Fatalf("Cost(%d,%d) fast=(%d,%v) strict=(%d,%v)", r, c, gs, gOk, ws, wOk)
 			}
 		}
 	}

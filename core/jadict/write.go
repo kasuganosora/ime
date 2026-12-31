@@ -4,12 +4,13 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
-	"os"
-	"path/filepath"
 	"sort"
 	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"github.com/kasuganosora/ime/internal/fileutil"
+	"github.com/kasuganosora/ime/internal/kana"
 )
 
 // Token is the writer-side token record. Cost is the stored 15-bit value;
@@ -89,6 +90,9 @@ func frontEncode(entries []string, stride int) ([]byte, []uint32, error) {
 		shared := 0
 		if i%stride != 0 {
 			shared = commonUnits(prev, units)
+			if shared >= len(units) {
+				shared = len(units) - 1
+			}
 		} else {
 			offsets[i/stride] = uint32(len(records))
 		}
@@ -153,7 +157,7 @@ func buildTokens(tokens []Token, posStrings []string) ([]byte, error) {
 		case kindHiragana:
 			surface = t.Reading
 		case kindKatakana:
-			surface = hiraganaToKatakana(t.Reading)
+			surface = kana.HiraganaToKatakana(t.Reading)
 		default:
 			return nil, fmt.Errorf("token %d: invalid kind %d", i, t.Kind)
 		}
@@ -370,34 +374,5 @@ func WriteFile(path string, tokens []Token, posStrings []string) error {
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
-	if err != nil {
-		return err
-	}
-	name := tmp.Name()
-	cleanup := func() {
-		_ = tmp.Close()
-		_ = os.Remove(name)
-	}
-	if _, err := tmp.Write(data); err != nil {
-		cleanup()
-		return err
-	}
-	if err := tmp.Chmod(0o644); err != nil {
-		cleanup()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(name)
-		return err
-	}
-	if err := os.Rename(name, path); err != nil {
-		_ = os.Remove(name)
-		return err
-	}
-	return nil
+	return fileutil.WriteAtomic(path, data, 0o644, 0o755, false)
 }

@@ -1122,3 +1122,61 @@ func TestGenerationAndConcurrentSnapshots(t *testing.T) {
 	}
 	<-done
 }
+
+func TestNilSessionSafe(t *testing.T) {
+	var s *Session
+	if s.Phase() != PhaseIdle {
+		t.Fatalf("nil Phase = %v", s.Phase())
+	}
+	if snap := s.Snapshot(); snap.Selected != -1 {
+		t.Fatalf("nil Snapshot = %+v", snap)
+	}
+	if err := s.SetPageSize(5); err == nil {
+		t.Fatal("nil SetPageSize succeeded")
+	}
+	if err := s.SetInput("a"); err == nil {
+		t.Fatal("nil SetInput succeeded")
+	}
+	if err := s.ApplyPreferences(5, false, false, false); err == nil {
+		t.Fatal("nil ApplyPreferences succeeded")
+	}
+	s.SetShowReading(true)
+	s.SetASCIIPunct(true)
+	s.SetFullWidth(true)
+	s.SetModes(true, true)
+	s.SetPrivate(true)
+	s.Reset()
+	if s.PushKey('a') || s.Backspace() || s.PageNext() || s.PagePrev() {
+		t.Fatal("nil mutators returned true")
+	}
+	if s.CommitRaw() != "" {
+		t.Fatal("nil CommitRaw non-empty")
+	}
+	if r := s.ProcessKey('a', false, false); r != (KeyResult{}) {
+		t.Fatalf("nil ProcessKey = %+v", r)
+	}
+	if r := s.Select(0); r != (KeyResult{}) {
+		t.Fatalf("nil Select = %+v", r)
+	}
+	if r := s.SelectOnPage(0); r != (KeyResult{}) {
+		t.Fatalf("nil SelectOnPage = %+v", r)
+	}
+}
+
+func TestSetModesAtomicSingleGeneration(t *testing.T) {
+	s := sessionFor(t, cityLexicon(), SessionOptions{})
+	gen0 := s.Snapshot().Generation
+	s.SetModes(true, true)
+	snap := s.Snapshot()
+	if !snap.FullWidth || !snap.ASCIIPunct {
+		t.Fatalf("SetModes did not update modes: %+v", snap)
+	}
+	if snap.Generation != gen0+1 {
+		t.Fatalf("SetModes generation = %d, want %d", snap.Generation, gen0+1)
+	}
+	// Repeating the same modes must not bump generation.
+	s.SetModes(true, true)
+	if got := s.Snapshot().Generation; got != snap.Generation {
+		t.Fatalf("no-op SetModes bumped generation from %d to %d", snap.Generation, got)
+	}
+}

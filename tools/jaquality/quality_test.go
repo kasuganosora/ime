@@ -1,6 +1,7 @@
 package jaquality
 
 import (
+	"encoding/json"
 	"math"
 	"os"
 	"strings"
@@ -210,6 +211,8 @@ func TestGateThresholds(t *testing.T) {
 	}
 	if g := buildGate(Summary{}, DefaultGateThresholds); g.Passed {
 		t.Fatalf("empty summary passed gate: %+v", g)
+	} else if len(g.Checks) != 3 {
+		t.Fatalf("empty summary gate emitted %d checks, want 3 (top1, top5, sentence): %+v", len(g.Checks), g.Checks)
 	}
 }
 
@@ -268,5 +271,42 @@ func TestQualityGateProbe(t *testing.T) {
 	t.Logf("%s", report.Text())
 	if os.Getenv("SORA_JA_QUALITY_ENFORCE") == "1" && !report.Gate.Passed {
 		t.Fatalf("holdout quality gate not met")
+	}
+}
+
+func TestBuildSummaryZeroPredictedBoundariesNoNaN(t *testing.T) {
+	// When all boundary-annotated cases predict zero boundaries (TP=0, FP=0, FN>0),
+	// Precision must be 0 rather than NaN so JSON serialization succeeds.
+	results := []CaseResult{
+		{
+			Case:              Case{ID: "c1", Group: "common-sentence", Split: "holdout", Reading: "にほんご"},
+			BoundaryAnnotated: true,
+			BoundaryTP:        0,
+			BoundaryFP:        0,
+			BoundaryFN:        2,
+		},
+	}
+	sum := BuildSummary(&Dataset{}, results)
+	if len(sum.Results) != 1 {
+		t.Fatalf("results = %d, want 1", len(sum.Results))
+	}
+	b := sum.Results[0].Boundary
+	if math.IsNaN(b.Precision) || math.IsNaN(b.Recall) || math.IsNaN(b.F1) {
+		t.Fatalf("boundary metrics contain NaN: %+v", b)
+	}
+	if _, err := json.Marshal(sum); err != nil {
+		t.Fatalf("json.Marshal(summary) failed: %v", err)
+	}
+}
+
+func TestBuildSummaryUniqueReadingsDeduplicates(t *testing.T) {
+	results := []CaseResult{
+		{Case: Case{ID: "1", Group: "core-word", Split: "dev", Reading: "にほん"}},
+		{Case: Case{ID: "2", Group: "core-word", Split: "holdout", Reading: "にほん"}},
+		{Case: Case{ID: "3", Group: "core-word", Split: "holdout", Reading: "ほん"}},
+	}
+	sum := BuildSummary(&Dataset{}, results)
+	if sum.TotalCases != 3 || sum.UniqueReadings != 2 {
+		t.Fatalf("TotalCases=%d UniqueReadings=%d, want 3 / 2", sum.TotalCases, sum.UniqueReadings)
 	}
 }

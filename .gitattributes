@@ -1,9 +1,11 @@
 * text=auto
 *.sh text eol=lf
 *.py text eol=lf
+*.json text eol=lf
 *.desktop text eol=lf
 *.in text eol=lf
 *.spec text eol=lf
 Makefile text eol=lf
 packaging/deb/* text eol=lf
+packaging/ja/* text eol=lf
 packaging/rpm/* text eol=lf

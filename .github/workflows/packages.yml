@@ -121,6 +121,34 @@ jobs:
           path: dist/sora-ime-ja_*_all.deb
           if-no-files-found: error
 
+  desktop-e2e-deb:
+    name: Installed-package Fcitx5/IBus E2E (amd64)
+    needs:
+      - build-deb
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download amd64 main package and Japanese data package
+        uses: actions/download-artifact@v4
+        with:
+          name: deb-amd64
+          path: dist
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: deb-ja-data
+          path: dist
+
+      - name: Install packages and run Fcitx5/IBus tests in Ubuntu 24.04
+        run: |
+          chmod +x packaging/tests/*.sh
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v "$PWD/dist:/pkg:ro" \
+            ubuntu:24.04 \
+            bash /src/packaging/tests/run-installed-deb-e2e.sh
+
   build-rpm:
     name: Build & Test .rpm (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
@@ -282,6 +310,7 @@ jobs:
     name: Bundle Checksums & Release
     needs:
       - build-deb
+      - desktop-e2e-deb
       - build-rpm
       - ja-quality
     runs-on: ubuntu-24.04

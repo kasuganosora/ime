@@ -131,6 +131,16 @@ sudo make uninstall-ja   # 只移除日语数据
   `ja-quality` 作业检查 NOTICE/copyright、两次重建与冻结集质量门并归档 JSON
   报告和 NOTICE。安装冒烟测试覆盖：仅主包无 `imecore/ja`、补装数据包、单独卸载
   数据包、再卸载主包。架构无关的数据包只上传一次，发布校验和包含主包与数据包。
+- 同一工作流新增 `desktop-e2e-deb` 作业：在全新 Ubuntu 24.04 容器中安装运行时
+  依赖与已构建的 amd64 主包/数据包，执行
+  [`packaging/tests/run-installed-deb-e2e.sh`](../packaging/tests/run-installed-deb-e2e.sh)。
+  其中
+  [`verify-installed-fcitx5-ja.sh`](../packaging/tests/verify-installed-fcitx5-ja.sh)
+  使用系统安装的 addon/输入法声明与默认数据目录运行 Fcitx5 日语完整轨迹；
+  [`verify-installed-ibus.sh`](../packaging/tests/verify-installed-ibus.sh)
+  使用系统安装的 engine/component 与默认数据目录运行 IBus 中文+日语完整回归。
+  两个脚本都显式清除构建树相关环境变量、不设置 `SORA_JA_DATA_DIR`，避免把构建树
+  或夹具误当成安装包内容。
 - [`.github/workflows/libimecore-sdk.yml`](../.github/workflows/libimecore-sdk.yml)
   显式断言默认 SDK 不包含 `ja`/`system.jadict`/`conn.bin` 等日语数据。
 - 仓库 [`.gitattributes`](../.gitattributes) 对 shell、Python、desktop、配置模板
@@ -161,17 +171,27 @@ sudo make uninstall-ja   # 只移除日语数据
   `%dir` 并重建验证。Fedora 容器默认启用 `nodocs`，因此 NOTICE 通过
   `rpm -ql sora-ime-ja`（包文件清单）验证；普通桌面安装会将其安装到
   `/usr/share/doc/sora-ime-ja/NOTICE`。
+- 在全新 `ubuntu:24.04` 基础容器中安装测试运行时和真实 `.deb` 主包/数据包后，
+  已安装包 Fcitx5 日语轨迹与 IBus 中文+日语完整轨迹均通过；IBus 冷激活 15 ms，
+  转换、切源与偏好均来自安装后的引擎和 `/usr/share/imecore/ja` 真实数据。
+- 在全新 Ubuntu 24.04 容器中完成 Debian 1.5.0 → 1.5.1 → 1.5.0 升级/回滚：
+  拒绝把 1.5.1 数据包装到 1.5.0 主包（`Depends: sora-ime (= 1.5.1-1)` 不满足），
+  双包升级成功，使用 `--allow-downgrades` 回滚成功；三个稳定状态均运行已安装包
+  Fcitx5 日语与 IBus 中文+日语 E2E 并通过。测试脚本为
+  [`packaging/tests/run-deb-upgrade-e2e.sh`](../packaging/tests/run-deb-upgrade-e2e.sh)，
+  其中 1.5.1 包仅用于生命周期验证、未提交到源码仓库。
 
 上述验证均在本会话的本地等价环境执行；GitHub Actions 工作流已完成 YAML 与
 命令语法校验，但未在远端触发。
 
 ## 尚未完成
 
-- 在真实桌面会话（Fcitx5 与 IBus）中通过**安装后的包**完成
-  `nihongo → Space → Enter → 日本語`；当前桌面 E2E 使用构建树 + 合成夹具，包测试
-  覆盖文件、依赖与卸载生命周期。
-- 真实包升级/回滚、错误主包版本拒绝、安装数据后会话继续使用旧快照的原子切换
-  验证。当前数据文件由包管理器原地替换，运行时会在下次加载时校验全部哈希；
-  尚未实现版本目录的原子切换。
+- 已安装包桌面 E2E 目前只自动化了 Debian/Ubuntu amd64（全新 Ubuntu 24.04 容器，
+  Fcitx5 日语 + IBus 中文/日语）；RPM 包的桌面 E2E 与 arm64 的桌面 E2E 尚未
+  自动化，RPM 目前验证文件、依赖与安装/卸载生命周期。
+- Debian 的升级/回滚/错误版本拒绝已验证，但已有桌面会话在数据包升级期间继续使用
+  旧快照的行为尚未自动化；当前数据文件由包管理器原地替换，运行时会在下次加载时
+  校验全部哈希，尚未实现版本目录的原子切换。RPM 包升级/回滚与错误版本拒绝尚未
+  验证。
 - 上游 azooKey 数据组成/实际引入子表的权利复核、Sora 根许可文本确认与发布签署。
 - 真实公开大包在各桌面入口的内存、就绪延迟与长时间运行资源报告。

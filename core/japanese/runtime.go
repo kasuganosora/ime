@@ -6,7 +6,10 @@ package japanese
 
 import (
 	"errors"
+
+	"github.com/kasuganosora/ime/core/conn"
 	"github.com/kasuganosora/ime/core/ja"
+	"github.com/kasuganosora/ime/core/jadict"
 )
 
 const (
@@ -22,8 +25,11 @@ const (
 // reference to it, so an engine can be closed without invalidating live
 // sessions.
 type Runtime struct {
-	conv   *ja.Converter
-	packID string
+	conv     *ja.Converter
+	packID   string
+	manifest *ja.PackManifest
+	dict     *jadict.Dict
+	matrix   *conn.Matrix
 }
 
 func NewRuntime(conv *ja.Converter) (*Runtime, error) {
@@ -47,6 +53,16 @@ func (r *Runtime) PackID() string {
 		return ""
 	}
 	return r.packID
+}
+
+// Convert runs the read-only lattice decoder on a complete kana reading. It
+// does not apply the session's kana fallback budget; use a Session for the
+// visible candidate list. Intended for the minimal debug CLI and diagnostics.
+func (r *Runtime) Convert(reading string) []ja.Candidate {
+	if r == nil || r.conv == nil {
+		return nil
+	}
+	return r.conv.Convert(reading)
 }
 
 // SessionOptions are the session-local presentation and lifecycle options.

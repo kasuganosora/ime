@@ -236,6 +236,13 @@ func normalizeReading(s string) (string, bool) {
 	return b.String(), b.Len() > 0
 }
 
+// NormalizeReading applies the exact reading normalization used by Converter
+// to a dictionary key as well as to interactive input. Public dictionary
+// compilers use it so their keys match the lookup path.
+func NormalizeReading(s string) (string, bool) {
+	return normalizeReading(s)
+}
+
 type stateKey struct {
 	known bool
 	rid   int

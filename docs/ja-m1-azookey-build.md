@@ -21,7 +21,8 @@ go run ./cmd/ja-dict-compile -source azookey \
   -out <pack-directory>
 ```
 
-编译器读取 `Dictionary/louds/*.loudstxt3` 与 `Dictionary/cb/*.binary`，输出：
+编译器读取 `Dictionary/louds/*.loudstxt3`、同目录的 `.louds` / `.loudschars2` /
+`charID.chid` 以及 `Dictionary/cb/*.binary`，输出：
 
 - `system.jadict`：JDCT v1，56.6 万条显式表记词条
 - `conn.bin`：IMCN v1，1319×1319 连接矩阵（行=前词 rid，列=后词 lid）
@@ -34,7 +35,7 @@ go run ./cmd/ja-dict-compile -source azookey \
 |---|---:|---|
 | `system.jadict` | 8,366,957 | `40ad195882fc2d8fd2bb07b4ba273c45aea57da34349561e8f35ccec9d7b954a` |
 | `conn.bin` | 1,980,117 | `bd4fa7f7fa5da3d245a0a05ca0d16594a0e414317519d7706248a9f6eb79cd30` |
-| `manifest.json` | 3,195 | `63e66e9c900752416d71f30ae2a2aa3b4e80db4dc3433c6281c6786fbec8fa68` |
+| `manifest.json` | 3,434 | `83beebdad7c019cd84c83558a265641f6f11956b0bb70cafb7f7e43bfaecb77f` |
 | `LICENSE.azookey.txt` | 11,342 | `ab6edbdffd2a465a9641f953d7e7a0968a5df6bafcad6792f3f8457cdbe2f395` |
 
 产物未提交到源码仓库；正式的数据包发布与 Notice 清单仍需按计划 M4 处理。
@@ -44,7 +45,12 @@ go run ./cmd/ja-dict-compile -source azookey \
 | 项目 | 数值 |
 |---|---:|
 | `.loudstxt3` 分片 | 422 |
+| `charID.chid` 字符表 | 227 |
+| `.louds` trie 分片 | 160 |
+| LOUDS trie 节点 | 601,556 |
 | 分组（含空组） | 864,256 |
+| 分片槽位总数（每片固定 2048） | 864,256 |
+| 空槽 | 566,501 |
 | 非空分组 | 297,755 |
 | 原始词记录 | 566,214 |
 | 空表记字段（按 ruby 回填） | 47,999 |
@@ -59,6 +65,31 @@ go run ./cmd/ja-dict-compile -source azookey \
 | 连接成本量化范围 | 0 .. 14971 |
 
 量化为 `q = roundToEven(-500 × float32 score)`，词成本与连接分数都用同一尺度；结果保留 15 位词成本/30000 禁转编码域。解码器固定边缘惩罚与未知词参数是 M1 初始值，**尚未按计划 §11.4 校准**。
+
+`manifest.json` 新增 `trie_*` 构建统计（字符表大小、trie 分片、loudstxt3 分片、
+节点数、槽位数、非空组、记录数、空槽数）。词典与矩阵二进制哈希与加入 trie 校验前
+完全一致，只有 manifest 因新增统计而改变。
+
+## LOUDS trie 校验
+
+编译器在枚举词条后执行全量 trie/分片一致性校验，公开 A 构建无法绕过：
+
+- 读取 `charID.chid` 的有序 UTF-8 字符表（当前 227 个字符，首项为 NUL）；
+- 每个 `.louds` 必须与同名 `.loudschars2` 配对；位流按 64 位小端字存储、
+  字内 MSB-first，节点数 `M = len(loudschars2)-1`，逻辑位数 `2M+1`，末尾以 1
+  补齐；校验根哨兵 `[0,0]`、节点字符 ID 范围、`1`/`0` 计数、每个节点的子范围与
+  子字符唯一性；
+- 每个标识符的 `.loudstxt3` 分片必须从 0 连续，每片固定 2048 槽；校验偏移表
+  单调且有界、组长度与记录数一致、文本 UTF-8；
+- 每个非空组的 ruby 每个字符都必须在字符表内，且能在对应 LOUDS trie 中检索到；
+  命中节点必须等于 `(shard << 11) | slot`；ruby 首字符的 UTF-16 转义标识符
+  （如 `[3042]`、非 BMP 为 `[D83D_DE00]`）必须与文件名前缀一致；
+- 将 trie 统计与 `.loudstxt3` 解析统计交叉核对：分片数、槽位数/分组数、非空组数
+  和原始记录数必须完全相等，否则拒绝编译。
+
+合成夹具测试覆盖正确 trie、错槽、坏 padding、缺失 `.loudschars2`、坏偏移、
+不可达/未映射 ruby、分片标识符不匹配、重复/越界字符 ID，以及真实编译入口对损坏
+trie 的拒绝。
 
 ## 解码对照
 
@@ -80,6 +111,7 @@ go run ./cmd/ja-dict-compile -source azookey \
 ```text
 go vet ./...
 go test ./...
+go test ./cmd/ja-dict-compile -count=1
 go test -race ./core/ja ./core/japanese ./core/jadict ./core/conn ./tools/lexicon
 ```
 
@@ -92,7 +124,6 @@ go test ./core/japanese -run TestRealPackSessionProbe -count=1
 
 ## 当前缺口
 
-- 尚未解析 `.louds` / `.loudschars2` 做 trie 可达性与分片对应验证；当前编译按 `.loudstxt3` 的非空组枚举，并核对分片/计数。
 - 尚未完成计划的 200 条核心词 + 100 条常用整句冻结质量测试，也尚未校准未知词、边界与 EOS 参数；19 条只是开发探针。
 - NAIST-jdic 的整数对照编译已实现，见 [ja-naist-build.md](ja-naist-build.md)；Mozc OSS 后备以及 `suggest` 仍未实现。
 - 日语 C ABI 与旧接口分派已接入，见 [ja-c-abi.md](ja-c-abi.md)；Fcitx5/IBus 日语入口与发布打包依赖尚未接入。

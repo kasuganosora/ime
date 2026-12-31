@@ -81,6 +81,5 @@ SORA_NAIST_PACK_DIR=<pack-dir> go test ./core/ja -run TestNAISTPackProbe -count=
 
 ## 当前缺口
 
-- A 的 `.louds` / `.loudschars2` trie 可达性与分片对应校验尚未实现。
 - 200 条核心词 + 100 条常用整句冻结质量集和参数校准未完成。
 - Mozc OSS 后备、`suggest` 预测、Linux 桌面入口与发布打包未完成。

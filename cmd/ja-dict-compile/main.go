@@ -496,6 +496,21 @@ func compileAzooKey(cfg config, stdout ioWriter) error {
 	if len(tokens) == 0 {
 		return fmt.Errorf("no valid dictionary tokens were produced")
 	}
+	// The LOUDS trie, per-node character table and loudstxt3 slot files must
+	// describe the same shards. This catches truncated or mismatched shard
+	// sets that the token parser alone cannot detect.
+	tstats, err := validateAzooKeyTrie(filepath.Join(dictDir, "louds"))
+	if err != nil {
+		return fmt.Errorf("validate azooKey trie: %w", err)
+	}
+	if tstats.LoudsTxtShards != lstats.Files || tstats.ShardSlots != lstats.GroupsTotal {
+		return fmt.Errorf("azooKey shard mismatch: trie files=%d slots=%d, loudstxt3 files=%d groups=%d",
+			tstats.LoudsTxtShards, tstats.ShardSlots, lstats.Files, lstats.GroupsTotal)
+	}
+	if tstats.NonEmptyGroups != lstats.GroupsNonEmpty || tstats.Records != lstats.RawRecords {
+		return fmt.Errorf("azooKey trie index mismatch: trie groups=%d records=%d, loudstxt3 groups=%d records=%d",
+			tstats.NonEmptyGroups, tstats.Records, lstats.GroupsNonEmpty, lstats.RawRecords)
+	}
 	if err := os.MkdirAll(cfg.out, 0o755); err != nil {
 		return err
 	}
@@ -617,6 +632,14 @@ func compileAzooKey(cfg config, stdout ioWriter) error {
 			"matrix_quantized_min":      mstats.MinQuantized,
 			"matrix_quantized_max":      mstats.MaxQuantized,
 			"matrix_invalid_cells":      mstats.Invalid,
+			"trie_char_ids":             tstats.CharIDs,
+			"trie_shards":               tstats.TrieShards,
+			"trie_loudstxt3_shards":     tstats.LoudsTxtShards,
+			"trie_nodes":                tstats.TrieNodes,
+			"trie_shard_slots":          tstats.ShardSlots,
+			"trie_non_empty_groups":     tstats.NonEmptyGroups,
+			"trie_records":              tstats.Records,
+			"trie_empty_slots":          tstats.EmptySlots,
 		},
 		Notes: []string{
 			"Built from a pinned public azooKey data snapshot. Review upstream composition notices before release.",
@@ -631,5 +654,8 @@ func compileAzooKey(cfg config, stdout ioWriter) error {
 	fmt.Fprintf(stdout, "raw records=%d groups=%d empty_surface=%d skipped(read=%d surface=%d score=%d class=%d)\n",
 		lstats.RawRecords, lstats.GroupsNonEmpty, lstats.EmptySurfaces, lstats.SkippedInvalidReading,
 		lstats.SkippedInvalidSurface, lstats.SkippedInvalidScore, lstats.SkippedInvalidClass)
+	fmt.Fprintf(stdout, "trie char_ids=%d shards=%d loudstxt3_shards=%d nodes=%d slots=%d non_empty=%d records=%d empty_slots=%d\n",
+		tstats.CharIDs, tstats.TrieShards, tstats.LoudsTxtShards, tstats.TrieNodes,
+		tstats.ShardSlots, tstats.NonEmptyGroups, tstats.Records, tstats.EmptySlots)
 	return nil
 }

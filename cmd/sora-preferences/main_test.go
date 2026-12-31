@@ -136,7 +136,7 @@ func TestResolveCJKFont(t *testing.T) {
 	}
 }
 
-// Exercise all 8 tabs, VMode toggle, user.dict read-only summary, and preference persistence.
+// Exercise all 9 tabs, VMode toggle, user.dict read-only summary, and preference persistence.
 func TestPreferencesWindow(t *testing.T) {
 	cfgHome := t.TempDir()
 	dataHome := t.TempDir()
@@ -178,8 +178,8 @@ func TestPreferencesWindow(t *testing.T) {
 			buttons[x.Label()] = x.ElementID()
 		}
 	}
-	if tabs == nil || len(tabs.List()) != 8 {
-		t.Fatalf("expected 8 tabs including 用户词典, got %v", tabs)
+	if tabs == nil || len(tabs.List()) != 9 {
+		t.Fatalf("expected 9 tabs including 日语 and 用户词典, got %v", tabs)
 	}
 	general := w.page
 	for _, c := range general.Children() {
@@ -243,9 +243,30 @@ func TestPreferencesWindow(t *testing.T) {
 				}
 			}
 		}
+		if item.Label == "日语" {
+			var switches []*widget.Switch
+			var jaSlider *widget.Slider
+			for _, c := range w.page.Children() {
+				switch x := c.(type) {
+				case *widget.Switch:
+					switches = append(switches, x)
+				case *widget.Slider:
+					jaSlider = x
+				}
+			}
+			if len(switches) != 1 || jaSlider == nil {
+				t.Fatalf("Japanese tab controls: switches=%d slider=%v", len(switches), jaSlider)
+			}
+			clickElement(t, tree, switches[0].ElementID()) // show reading
+			jaSlider.SetValue(3)
+			if !w.p.JAShowReading || w.p.JAPageSize != 3 {
+				t.Fatalf("Japanese controls did not update preferences: %+v", w.p)
+			}
+		}
 	}
 	want := ime.DefaultPreferences()
 	want.PageSize, want.Vertical, want.Fuzzy, want.Learn, want.VMode = 5, true, false, false, false
+	want.JAPageSize, want.JAShowReading = 3, true
 	clickElement(t, tree, buttons["保存"])
 	if w.status.Text() != "已保存并立即生效" {
 		t.Fatalf("unexpected save status text: %q", w.status.Text())
@@ -254,7 +275,7 @@ func TestPreferencesWindow(t *testing.T) {
 		t.Fatalf("saved preferences: %+v, %v (want %+v)", got, err, want)
 	}
 	clickElement(t, tree, buttons["恢复默认"])
-	// Find 用户数据 tab index (index 5 in 8-tab layout)
+	// Find 用户数据 tab index (index 5 in the 9-tab layout)
 	clickElement(t, tree, tabs.Element().ChildIDs()[5])
 	for _, c := range w.page.Children() {
 		if sw, ok := c.(*widget.Switch); ok && sw.IsDisabled() {
@@ -631,4 +652,3 @@ func TestPreferencesWindowHeadlessDrawAndComposerEdgeCases(t *testing.T) {
 		t.Fatalf("expected bottom Save button to flush pending draft, got %+v (%v)", saved, err)
 	}
 }
-

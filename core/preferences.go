@@ -15,27 +15,32 @@ import (
 // Preferences is the on-disk contract between the standalone settings UI and
 // the desktop engines. Missing fields keep their defaults on upgrades.
 type Preferences struct {
-	PageSize         int  `json:"page_size"`
-	English          bool `json:"english"`
-	FullWidth        bool `json:"full_width"`
-	ASCIIPunctuation bool `json:"ascii_punctuation"`
-	Traditional      bool `json:"traditional"`
-	Vertical         bool `json:"vertical"`
-	ShowPinyin       bool `json:"show_pinyin"`
-	LongPinyinFirst  bool `json:"long_pinyin_first"`
-	Personalize      bool `json:"personalize"`
-	Learn            bool `json:"learn"`
-	LearnPhrases     bool `json:"learn_phrases"`
-	LearnContext     bool `json:"learn_context"`
-	Abbreviations    bool `json:"abbreviations"`
-	VMode            bool `json:"v_mode"`
-	TypoCorrection   bool `json:"typo_correction"`
-	PreferCorrection bool `json:"prefer_correction"`
-	Fuzzy            bool `json:"fuzzy"`
-	Association      bool `json:"association"`
-	Rerank           bool `json:"rerank"`
-	ShiftSwitch      bool `json:"shift_switch"`
-	CtrlSpaceSwitch  bool `json:"ctrl_space_switch"`
+	PageSize           int  `json:"page_size"`
+	English            bool `json:"english"`
+	FullWidth          bool `json:"full_width"`
+	ASCIIPunctuation   bool `json:"ascii_punctuation"`
+	Traditional        bool `json:"traditional"`
+	Vertical           bool `json:"vertical"`
+	ShowPinyin         bool `json:"show_pinyin"`
+	LongPinyinFirst    bool `json:"long_pinyin_first"`
+	Personalize        bool `json:"personalize"`
+	Learn              bool `json:"learn"`
+	LearnPhrases       bool `json:"learn_phrases"`
+	LearnContext       bool `json:"learn_context"`
+	Abbreviations      bool `json:"abbreviations"`
+	VMode              bool `json:"v_mode"`
+	TypoCorrection     bool `json:"typo_correction"`
+	PreferCorrection   bool `json:"prefer_correction"`
+	Fuzzy              bool `json:"fuzzy"`
+	Association        bool `json:"association"`
+	Rerank             bool `json:"rerank"`
+	ShiftSwitch        bool `json:"shift_switch"`
+	CtrlSpaceSwitch    bool `json:"ctrl_space_switch"`
+	JAPageSize         int  `json:"ja_page_size"`
+	JAEnglish          bool `json:"ja_english"`
+	JAFullWidth        bool `json:"ja_full_width"`
+	JAASCIIPunctuation bool `json:"ja_ascii_punctuation"`
+	JAShowReading      bool `json:"ja_show_reading"`
 }
 
 func DefaultPreferences() Preferences {
@@ -55,6 +60,7 @@ func DefaultPreferences() Preferences {
 		LearnContext:     true,
 		ShiftSwitch:      true,
 		CtrlSpaceSwitch:  true,
+		JAPageSize:       9,
 	}
 }
 
@@ -76,6 +82,74 @@ func (p Preferences) validate() error {
 	return nil
 }
 
+func (p Preferences) validateJapanese() error {
+	if p.JAPageSize < 1 || p.JAPageSize > 9 {
+		return errors.New("日语每页候选数必须在 1 到 9 之间")
+	}
+	if p.JAEnglish && !p.ShiftSwitch && !p.CtrlSpaceSwitch {
+		return errors.New("日语英文启动时请至少保留一种切换方式")
+	}
+	return nil
+}
+
+func (p Preferences) validateAll() error {
+	if err := p.validate(); err != nil {
+		return err
+	}
+	return p.validateJapanese()
+}
+
+// decodePreferences keeps the Japanese field group independently decodable.
+// A malformed ja_* value or invalid Japanese-only combination falls back to
+// the Japanese defaults without discarding valid Chinese preferences.
+func decodePreferences(data []byte) (Preferences, error) {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return DefaultPreferences(), err
+	}
+	base := make(map[string]json.RawMessage, len(raw))
+	ja := make(map[string]json.RawMessage)
+	for key, value := range raw {
+		if strings.HasPrefix(key, "ja_") {
+			ja[key] = value
+		} else {
+			base[key] = value
+		}
+	}
+	baseData, err := json.Marshal(base)
+	if err != nil {
+		return DefaultPreferences(), err
+	}
+	p := DefaultPreferences()
+	if err := json.Unmarshal(baseData, &p); err != nil {
+		return DefaultPreferences(), err
+	}
+	if err := p.validate(); err != nil {
+		return DefaultPreferences(), err
+	}
+	if len(ja) == 0 {
+		return p, nil
+	}
+	jaData, err := json.Marshal(ja)
+	if err != nil {
+		return p, nil
+	}
+	jp := DefaultPreferences()
+	if err := json.Unmarshal(jaData, &jp); err != nil {
+		return p, nil
+	}
+	candidate := p
+	candidate.JAPageSize = jp.JAPageSize
+	candidate.JAEnglish = jp.JAEnglish
+	candidate.JAFullWidth = jp.JAFullWidth
+	candidate.JAASCIIPunctuation = jp.JAASCIIPunctuation
+	candidate.JAShowReading = jp.JAShowReading
+	if err := candidate.validateJapanese(); err != nil {
+		return p, nil
+	}
+	return candidate, nil
+}
+
 func LoadPreferences() (Preferences, error) {
 	p := DefaultPreferences()
 	path, err := preferencesFile()
@@ -89,17 +163,11 @@ func LoadPreferences() (Preferences, error) {
 	if err != nil {
 		return p, err
 	}
-	if err = json.Unmarshal(data, &p); err != nil {
-		return DefaultPreferences(), err
-	}
-	if err = p.validate(); err != nil {
-		return DefaultPreferences(), err
-	}
-	return p, nil
+	return decodePreferences(data)
 }
 
 func (p Preferences) Save() error {
-	if err := p.validate(); err != nil {
+	if err := p.validateAll(); err != nil {
 		return err
 	}
 	path, err := preferencesFile()

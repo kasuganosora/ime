@@ -35,6 +35,12 @@ type Session struct {
 	showReading   bool
 	private       bool
 	hint          string
+
+	prefSeen        bool
+	prefPageSize    int
+	prefFullWidth   bool
+	prefASCIIPunct  bool
+	prefShowReading bool
 }
 
 // NewSession creates an idle session. MaxCandidates is normalized to the
@@ -433,6 +439,57 @@ func (s *Session) SetPrivate(v bool) {
 		s.private = v
 		s.touchLocked()
 	}
+}
+
+// ApplyPreferences applies the Japanese preference defaults to a session. The
+// first call initializes the tracked defaults; subsequent calls only reset a
+// runtime toggle when its configured default changed. Manual session toggles
+// (Shift+Space, Ctrl+., set_page_size) therefore survive a focus reload when
+// the stored defaults are unchanged. Candidate order is never rebuilt.
+func (s *Session) ApplyPreferences(pageSize int, fullWidth, asciiPunct, showReading bool) error {
+	if s == nil {
+		return errors.New("japanese: nil session")
+	}
+	if pageSize < 1 || pageSize > MaxPageSize {
+		return fmt.Errorf("japanese: invalid preference page size %d", pageSize)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	first := !s.prefSeen
+	changed := false
+	if first || s.prefPageSize != pageSize {
+		if s.pageSize != pageSize {
+			s.pageSize = pageSize
+			changed = true
+		}
+	}
+	if first || s.prefFullWidth != fullWidth {
+		if s.fullWidth != fullWidth {
+			s.fullWidth = fullWidth
+			changed = true
+		}
+	}
+	if first || s.prefASCIIPunct != asciiPunct {
+		if s.asciiPunct != asciiPunct {
+			s.asciiPunct = asciiPunct
+			changed = true
+		}
+	}
+	if first || s.prefShowReading != showReading {
+		if s.showReading != showReading {
+			s.showReading = showReading
+			changed = true
+		}
+	}
+	s.prefSeen = true
+	s.prefPageSize = pageSize
+	s.prefFullWidth = fullWidth
+	s.prefASCIIPunct = asciiPunct
+	s.prefShowReading = showReading
+	if changed {
+		s.touchLocked()
+	}
+	return nil
 }
 
 // ProcessKey handles one translated XKB key press. Press/release filtering,

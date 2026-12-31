@@ -973,7 +973,7 @@ func ime_session_load_preferences(sess C.ime_session_t, out *C.ime_desktop_optio
 	s := getSession(sess)
 	if s == nil {
 		if js := getJaSession(sess); js != nil {
-			return jaLoadPreferences(out)
+			return jaLoadPreferences(js, out)
 		}
 		setLastErrorMsg("invalid session handle")
 		return C.IME_ERR_INVALID_HANDLE

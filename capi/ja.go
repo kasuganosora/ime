@@ -197,7 +197,7 @@ func writeJaResult(outRes *C.ime_select_result_t, res japanese.KeyResult) C.ime_
 	return C.IME_OK
 }
 
-func jaLoadPreferences(out *C.ime_desktop_options_t) C.ime_status_t {
+func jaLoadPreferences(js *japanese.Session, out *C.ime_desktop_options_t) C.ime_status_t {
 	if out == nil {
 		setLastErrorMsg("missing options output")
 		return C.IME_ERR_INVALID_ARG
@@ -208,8 +208,14 @@ func jaLoadPreferences(out *C.ime_desktop_options_t) C.ime_status_t {
 		setLastError(err)
 		return C.IME_ERR_IO
 	}
+	if js != nil {
+		if err := js.ApplyPreferences(p.JAPageSize, p.JAFullWidth, p.JAASCIIPunctuation, p.JAShowReading); err != nil {
+			setLastError(err)
+			return C.IME_ERR_INTERNAL
+		}
+	}
 	*out = C.ime_desktop_options_t{
-		english:           0, // ja_english: dedicated Japanese preference not wired yet
+		english:           boolToInt32(p.JAEnglish),
 		vertical:          boolToInt32(p.Vertical),
 		show_pinyin:       0,
 		shift_switch:      boolToInt32(p.ShiftSwitch),

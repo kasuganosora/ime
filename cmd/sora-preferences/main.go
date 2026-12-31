@@ -302,7 +302,7 @@ func (w *window) build(closeWindow func()) {
 	w.root.SetBgColor(w.cfg.BgColor)
 	w.label(w.root, "Sora", 28, 18, 83, 23, accent)
 	w.label(w.root, "首选项", 108, 19, 150, 18, ink)
-	pages := []string{"常规", "拼音模式", "模糊音", "词典", "用户词典", "用户数据", "快捷键", "关于"}
+	pages := []string{"常规", "拼音模式", "模糊音", "词典", "用户词典", "用户数据", "快捷键", "日语", "关于"}
 	content := map[string]*widget.Div{}
 	var headers []widget.TabPanel
 	for _, name := range pages {
@@ -421,6 +421,35 @@ func (w *window) build(closeWindow func()) {
 		w.label(p, pair[1], 290, y, 420, 15, muted)
 	}
 
+	p = content["日语"]
+	w.section(p, "日语输入源初始状态", 116, 166)
+	w.choice(p, 161, "初始输入语言", "日语", "英文", &w.p.JAEnglish)
+	w.choice(p, 199, "字符宽度", "半角", "全角", &w.p.JAFullWidth)
+	w.choice(p, 237, "标点符号", "日文标点", "ASCII 标点", &w.p.JAASCIIPunctuation)
+	w.label(p, "仅影响 Sora 日本語 输入源，不改变中文入口。", 48, 282, 650, 13, muted)
+	w.section(p, "候选栏", 329, 134)
+	w.toggle(p, 375, "显示假名读音", "在日语候选明细中显示词典读音，不写入上屏文本", &w.p.JAShowReading)
+	w.label(p, "每页候选数", 48, 451, 190, 15, ink)
+	jaCount := w.label(p, strconv.Itoa(w.p.JAPageSize), width-71, 451, 24, 16, accent)
+	jaSlider := widget.NewSlider(w.tree, w.cfg)
+	jaSlider.SetMin(1)
+	jaSlider.SetMax(9)
+	jaSlider.SetStep(1)
+	jaSlider.SetValue(float32(w.p.JAPageSize))
+	jaSlider.SetShowTooltip(false)
+	jaSlider.OnChange(func(v float32) {
+		w.p.JAPageSize = int(v)
+		jaCount.SetText(strconv.Itoa(w.p.JAPageSize))
+		w.changed()
+	})
+	w.reset = append(w.reset, func() {
+		jaSlider.SetValue(float32(w.p.JAPageSize))
+		jaCount.SetText(strconv.Itoa(w.p.JAPageSize))
+	})
+	w.put(p, jaSlider, 360, 448, 305, 32)
+	w.section(p, "独立性", 510, 70)
+	w.label(p, "日语设置损坏时只回退日语默认值；中文配置与输入行为不受影响。", 48, 563, 650, 13, muted)
+
 	p = content["关于"]
 	w.section(p, "关于 Sora", 116, 195)
 	w.label(p, "Sora 拼音输入法", 48, 178, 450, 23, ink)
@@ -457,6 +486,8 @@ func (w *window) build(closeWindow func()) {
 			log.Print(err)
 			if w.p.English && !w.p.ShiftSwitch && !w.p.CtrlSpaceSwitch {
 				w.status.SetText("英文启动需保留一种切换快捷键")
+			} else if w.p.JAEnglish && !w.p.ShiftSwitch && !w.p.CtrlSpaceSwitch {
+				w.status.SetText("日语英文启动需保留一种切换快捷键")
 			} else {
 				w.status.SetText("保存失败，请检查配置目录权限")
 			}

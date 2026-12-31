@@ -40,10 +40,13 @@ ABI 主版本保持 `1`，库版本提升到 `1.5.0`。既有结构体、函数�
 `src=IME_SRC_RAW`。`ime_session_get_ja_page_v1` 另提供逐候选明细，且所有字段
 来自同一次会话快照。
 
-尚未有 C ABI 入口的日语设置：独立的 `ja_english` 偏好在当前
-`ime_session_load_preferences` 返回 0；`show_reading` 没有专用 C setter，
-目前通过 `force_details=1` 请求明细。`ja_page_size` 等独立偏好文件字段仍属于
-后续 Linux wrapper/设置模块工作，日语不调用中文 `ApplyPreferences`。
+日语 `ime_session_load_preferences` 读取独立的 `ja_*` 偏好字段并应用到会话：
+`english=ja_english`、`show_pinyin=0`，vertical/shift/ctrl 三字段沿用共享值；
+`ja_page_size`、`ja_full_width`、`ja_ascii_punctuation`、`ja_show_reading`
+通过日语会话自己的偏好应用方法生效。只有存储的默认值发生变化时才重置手工切换；
+未变的配置不会覆盖 Shift+Space/Ctrl+. 等临时状态，也不会重排冻结候选。
+`ja_*` 字段解析或校验异常时仅回退日语默认值，中文偏好仍正常加载。详见
+[ja-preferences.md](ja-preferences.md)。
 
 ## C++ wrapper
 
@@ -95,7 +98,8 @@ make test-cpp
 ## 仍未完成
 
 - Fcitx5/IBus 的 `sora-ja` 入口、后台加载提示、候选窗口代次保护和偏好热重载。
-- 独立日语偏好字段/设置 UI、NOTICE/许可清单、主包与可选数据包打包。
+- 独立日语偏好核心字段与设置页已实现；Fcitx5/IBus 尚未消费这些字段做热重载。
+  NOTICE/许可清单、主包与可选数据包打包仍未完成。
 - 真实数据质量门、未知词/边界校准、NAIST 对照、`.louds` trie 校验。
 - C ABI 的异步后台装载接口与正式 C ABI 二进制基线归档（本次通过旧客户端源码
   重编译对比，尚未归档旧二进制文件本身）。

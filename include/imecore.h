@@ -45,6 +45,10 @@ extern "C" {
 typedef uint64_t ime_engine_t;
 typedef uint64_t ime_session_t;
 
+typedef int32_t ime_language_t;
+#define IME_LANGUAGE_ZH_HANS ((ime_language_t)0)
+#define IME_LANGUAGE_JA      ((ime_language_t)1)
+
 typedef enum ime_status {
     IME_OK                 = 0,
     IME_ERR_INVALID_ARG    = 1,
@@ -117,6 +121,28 @@ typedef struct ime_select_result {
     int32_t done;      /* Non-zero if composition finished and text should be committed to host */
 } ime_select_result_t;
 
+/* Japanese page details. Added as a new versioned snapshot; existing structs
+ * and their sizes/offsets are unchanged. Free a page only with
+ * ime_free_ja_page_v1 (it owns the embedded state and all nested strings). */
+typedef struct ime_ja_detail_v1 {
+    char   *reading;
+    int64_t cost;
+    int32_t has_cost;
+    int32_t segment_count;
+    int32_t unlisted;
+    int32_t spelling_corrected;
+} ime_ja_detail_v1_t;
+
+typedef struct ime_ja_page_v1 {
+    ime_session_state_t state;
+    int32_t cursor_bytes;
+    int32_t highlighted;
+    uint64_t generation;
+    char *aux_hint;
+    ime_ja_detail_v1_t *details;
+    size_t detail_count;
+} ime_ja_page_v1_t;
+
 #ifndef IMECORE_BUILDING_CGO
 
 /* ---------- Library metadata & error reporting ---------- */
@@ -149,6 +175,10 @@ IMECORE_API ime_status_t ime_engine_get_stats(ime_engine_t eng, ime_engine_stats
 IMECORE_API ime_status_t ime_engine_load_bigram(ime_engine_t eng, const char *path);
 IMECORE_API ime_status_t ime_engine_load_native_dict(ime_engine_t eng, const char *path, int32_t *out_count);
 IMECORE_API ime_status_t ime_engine_load_data_dir(ime_engine_t eng, const char *dir, int32_t *out_count);
+/* Blocking explicit Japanese pack load. The desktop wrapper calls this from a
+ * background task; new_language never performs I/O. On failure the previously
+ * validated Japanese runtime (if any) remains available. */
+IMECORE_API ime_status_t ime_engine_load_japanese(ime_engine_t eng, const char *data_dir);
 /* Open on an empty user dictionary. Periodic writes stop and flush at engine_free. */
 IMECORE_API ime_status_t ime_engine_open_user_dict(ime_engine_t eng, const char *path, int32_t interval_seconds);
 IMECORE_API ime_status_t ime_engine_set_user_capacity(ime_engine_t eng, int32_t capacity);
@@ -178,6 +208,9 @@ IMECORE_API ime_status_t ime_engine_convert(
 /* ---------- Stateful input session (one per host input context) ---------- */
 
 IMECORE_API ime_session_t ime_session_new(ime_engine_t eng);
+/* Create a session for an explicit language. Language support is an added
+ * symbol set: a library with only ABI version 1 may not provide it. */
+IMECORE_API ime_session_t ime_session_new_language(ime_engine_t eng, ime_language_t language);
 IMECORE_API ime_status_t  ime_session_free(ime_session_t sess);
 
 IMECORE_API int32_t      ime_session_push_key(ime_session_t sess, char ch);
@@ -227,6 +260,11 @@ IMECORE_API ime_status_t ime_session_set_modes(ime_session_t sess,
 IMECORE_API ime_status_t ime_session_set_private(ime_session_t sess, int32_t is_private);
 
 IMECORE_API ime_status_t ime_session_get_state(ime_session_t sess, ime_session_state_t *out_state);
+/* One consistent Japanese snapshot. Details are one-to-one with the page's
+ * candidates only when force_details is non-zero or ja_show_reading is on;
+ * otherwise details is NULL and detail_count is zero. */
+IMECORE_API ime_status_t ime_session_get_ja_page_v1(ime_session_t sess,
+    int32_t force_details, ime_ja_page_v1_t *out);
 /* Atomic snapshot without changing the v1 state layout. Optional outputs give
  * a UTF-8 byte offset in preedit and a zero-based candidate index on this page. */
 IMECORE_API ime_status_t ime_session_get_state_with_cursor(ime_session_t sess,
@@ -238,6 +276,8 @@ IMECORE_API void ime_free_string(char *s);
 IMECORE_API void ime_free_candidates(ime_candidate_list_t *list);
 IMECORE_API void ime_free_session_state(ime_session_state_t *state);
 IMECORE_API void ime_free_select_result(ime_select_result_t *res);
+/* Frees the embedded state, details and strings, then zeroes *page. */
+IMECORE_API void ime_free_ja_page_v1(ime_ja_page_v1_t *page);
 
 #endif /* IMECORE_BUILDING_CGO */
 

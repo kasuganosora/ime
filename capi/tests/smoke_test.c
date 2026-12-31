@@ -401,11 +401,95 @@ static void test_session_after_engine_free(void) {
     assert(ime_session_free(sess) == IME_OK);
 }
 
+static void test_japanese_capi_fixture(void) {
+    FILE *f = fopen("capi/tests/fixtures/ja-synthetic/manifest.json", "rb");
+    if (f == NULL) {
+        printf("[C smoke] capi/tests/fixtures/ja-synthetic not found, skipping Japanese pack check\n");
+        return;
+    }
+    fclose(f);
+
+    ime_engine_t eng = ime_engine_new(NULL);
+    assert(eng != IME_INVALID_HANDLE);
+    assert(ime_session_new_language(eng, IME_LANGUAGE_JA) == IME_INVALID_HANDLE);
+    assert(ime_engine_load_japanese(eng, NULL) == IME_ERR_INVALID_ARG);
+    assert(ime_engine_load_japanese(eng, "capi/tests/fixtures/ja-synthetic") == IME_OK);
+
+    ime_session_t sess = ime_session_new_language(eng, IME_LANGUAGE_JA);
+    assert(sess != IME_INVALID_HANDLE);
+    const char *keys = "nihongo";
+    for (size_t i = 0; keys[i] != '\0'; i++) {
+        ime_select_result_t r = {0};
+        assert(ime_session_process_key(sess, (uint32_t)(unsigned char)keys[i], 0, 0, &r) == IME_OK);
+        assert(r.handled != 0 && r.done == 0);
+        ime_free_select_result(&r);
+    }
+
+    ime_ja_page_v1_t page = {0};
+    assert(ime_session_get_ja_page_v1(sess, 1, &page) == IME_OK);
+    assert(strcmp(page.state.raw_keys, "nihongo") == 0);
+    assert(strcmp(page.state.preedit, "にほんご") == 0);
+    assert(page.state.composing != 0);
+    assert(page.state.candidate_count > 0);
+    assert(page.state.candidate_count == page.detail_count);
+    assert(strcmp(page.state.candidates[0].word, "日本語") == 0);
+    assert(page.state.candidates[0].pinyin != NULL);
+    assert(page.state.candidates[0].pinyin[0] == '\0');
+    assert(page.state.candidates[0].is_full == 1);
+    assert(page.state.candidates[0].is_aligned == 1);
+    assert(page.state.candidates[0].consumed_chars == 7);
+    assert(page.details[0].has_cost == 1);
+    assert(page.details[0].segment_count == 1);
+    assert(strcmp(page.details[0].reading, "にほんご") == 0);
+    assert(page.cursor_bytes == (int32_t)strlen("にほんご"));
+    ime_free_ja_page_v1(&page);
+    assert(page.state.preedit == NULL && page.details == NULL);
+
+    ime_select_result_t sel = {0};
+    assert(ime_session_process_key(sess, ' ', 0, 0, &sel) == IME_OK);
+    assert(sel.handled != 0 && sel.done == 0);
+    ime_free_select_result(&sel);
+    assert(ime_session_get_ja_page_v1(sess, 0, &page) == IME_OK);
+    assert(page.details == NULL && page.detail_count == 0);
+    assert(strcmp(page.state.preedit, "日本語") == 0);
+    assert(page.cursor_bytes == (int32_t)strlen("日本語"));
+    ime_free_ja_page_v1(&page);
+    assert(ime_session_process_key(sess, 0xFF0D, 0, 0, &sel) == IME_OK);
+    assert(sel.done != 0 && sel.committed != NULL);
+    assert(strcmp(sel.committed, "日本語") == 0);
+    ime_free_select_result(&sel);
+
+    ime_session_state_t st = {0};
+    assert(ime_session_get_state(sess, &st) == IME_OK);
+    ime_free_session_state(&st);
+    assert(st.candidates == NULL && st.candidate_count == 0);
+    assert(ime_session_set_page_size(sess, 10) == IME_ERR_INVALID_ARG);
+    char *reading = NULL;
+    assert(ime_session_candidate_reading(sess, 0, &reading) == IME_OK && reading == NULL);
+    assert(ime_session_get_ja_page_v1(sess, 0, NULL) == IME_ERR_INVALID_ARG);
+
+    ime_session_t zh = ime_session_new(eng);
+    assert(zh != IME_INVALID_HANDLE);
+    ime_ja_page_v1_t bad = {0};
+    assert(ime_session_get_ja_page_v1(zh, 0, &bad) == IME_ERR_INVALID_ARG);
+    ime_free_ja_page_v1(&bad);
+    ime_session_free(zh);
+
+    /* A returned page owns its memory and stays valid after session_free. */
+    assert(ime_session_get_ja_page_v1(sess, 0, &page) == IME_OK);
+    assert(ime_session_free(sess) == IME_OK);
+    assert(page.state.preedit != NULL);
+    ime_free_ja_page_v1(&page);
+    assert(ime_session_get_ja_page_v1(sess, 0, &page) == IME_ERR_INVALID_HANDLE);
+    assert(ime_engine_free(eng) == IME_OK);
+}
+
 int main(void) {
     test_metadata_and_errors();
     test_synthetic_session_and_userdict();
     test_session_after_engine_free();
     test_prebuilt_dicts();
+    test_japanese_capi_fixture();
     printf("C11 ABI smoke_test PASSED (ABI v%u, imecore %s)\n", ime_abi_version(), ime_version());
     return 0;
 }

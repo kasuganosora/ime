@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "pack_id": "ja-synthetic-capi-fixture",
+  "language_tag": "ja",
+  "profile_version": "synthetic-profile",
+  "builder_version": "ja-fixture",
+  "encoding": {
+    "jadict_version": 1,
+    "conn_version": 1
+  },
+  "connection": {
+    "namespace": "synthetic",
+    "mapping_sha256": "c1476a0aa50052ac1a1d37b196d4870b8a707ffb5311fa881e4d783ffc45e744",
+    "rows": 2,
+    "cols": 2,
+    "row_index": "prev_rid",
+    "col_index": "cur_lid",
+    "bos_rid": 0,
+    "eos_policy": "none",
+    "eos_lid": 0,
+    "invalid_code": 30000
+  },
+  "costs": {
+    "scale": 500,
+    "rounding": "round_to_even",
+    "word_offset": 0,
+    "conn_offset": 0,
+    "conn_scale": 1,
+    "source_direction": "higher_is_better"
+  },
+  "decoder": {
+    "base_edge_penalty": 0,
+    "rune_length_penalty": 0,
+    "unlisted_fixed": 100000,
+    "unlisted_per_rune": 1000,
+    "conn_unlisted_cost": 10000,
+    "max_segment_runes": 24,
+    "max_fallback_runes": 32,
+    "max_candidates": 32,
+    "bos_rid": 0,
+    "use_eos": false,
+    "eos_lid": 0,
+    "calibrated": false
+  },
+  "sources": [
+    {
+      "id": "synthetic",
+      "version": "fixture",
+      "license": "test-only"
+    }
+  ],
+  "files": [
+    {
+      "name": "system.jadict",
+      "bytes": 234,
+      "sha256": "2051941e949a583935c7a7f5726e265b31bd7ac8133f3280f9c6cdec6ec3d6fe"
+    },
+    {
+      "name": "conn.bin",
+      "bytes": 52,
+      "sha256": "1c14e595805fd0857d157ffd6fcbac886a370ba3c32c34848fb91e5bcf1552fc"
+    }
+  ],
+  "capabilities": {
+    "fallback": true,
+    "pos_connection": true
+  }
+}

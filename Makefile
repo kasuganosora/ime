@@ -3,7 +3,7 @@ SHELL := /bin/bash
 BUILD_DIR ?= build
 INCLUDE_DIR := include
 CPP_WRAPPER_DIR := wrappers/cpp
-VERSION ?= 1.4.1
+VERSION ?= 1.5.0
 SONAME_MAJOR := 0
 GO_BUILDFLAGS ?=
 GO_EXTRA_LDFLAGS ?=
@@ -95,6 +95,7 @@ ifeq ($(UNAME_S),Linux)
 endif
 	go vet ./core/... ./cmd/... ./capi/...
 	go test -race -count=1 ./core/...
+	CGO_ENABLED=1 go test -tags capi_jatest -count=1 ./capi
 
 test-c: shared
 	$(CC) -std=c11 -Wall -Wextra -Werror -I$(INCLUDE_DIR) capi/tests/smoke_test.c \

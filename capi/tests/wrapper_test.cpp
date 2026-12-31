@@ -220,11 +220,74 @@ void test_cpp_real_dicts_multithreaded() {
     std::filesystem::remove_all(tmp_xdg, ec);
 }
 
+void test_cpp_japanese_fixture() {
+    if (!file_exists("capi/tests/fixtures/ja-synthetic/manifest.json")) {
+        std::cout << "[C++ wrapper_test] Japanese synthetic fixture not found, skipping\n";
+        return;
+    }
+    imecore::Engine eng;
+    bool unavailable = false;
+    try {
+        (void)eng.new_session(IME_LANGUAGE_JA);
+    } catch (const imecore::Error &e) {
+        unavailable = (e.status() == IME_ERR_INVALID_HANDLE);
+    }
+    assert(unavailable);
+
+    eng.load_japanese("capi/tests/fixtures/ja-synthetic");
+    auto sess = eng.new_japanese_session();
+    for (char ch : std::string("nihongo")) {
+        const auto r = sess.process_key(static_cast<uint32_t>(static_cast<unsigned char>(ch)));
+        assert(r.handled && !r.done);
+    }
+    auto page = sess.ja_page(true);
+    assert(page.state.raw_keys == "nihongo");
+    assert(page.state.preedit == "にほんご");
+    assert(!page.state.candidates.empty());
+    assert(page.state.candidates[0].word == "日本語");
+    assert(page.state.candidates[0].pinyin.empty());
+    assert(page.cursor_bytes == 12);
+    assert(!page.details.empty());
+    assert(page.details.size() == page.state.candidates.size());
+    assert(page.details[0].reading == "にほんご");
+    assert(page.details[0].has_cost);
+    assert(page.details[0].segment_count == 1);
+    assert(!page.details[0].unlisted);
+
+    const auto space = sess.process_key(' ');
+    assert(space.handled && !space.done);
+    auto converted = sess.ja_page();
+    assert(converted.state.preedit == "日本語");
+    assert(converted.details.empty());
+    const auto enter = sess.process_key(0xff0d);
+    assert(enter.done && enter.committed == "日本語");
+    assert(!sess.state().composing);
+
+    // The session holds its own runtime after the engine is closed.
+    eng.close();
+    assert(!eng.valid());
+    assert(sess.process_key('h').handled);
+    const auto after_close = sess.ja_page();
+    assert(after_close.state.preedit == "h");
+    sess.close();
+
+    imecore::Engine zh_engine;
+    auto zh_session = zh_engine.new_session();
+    bool wrong_language = false;
+    try {
+        (void)zh_session.ja_page();
+    } catch (const imecore::Error &e) {
+        wrong_language = (e.status() == IME_ERR_INVALID_ARG);
+    }
+    assert(wrong_language);
+}
+
 } // namespace
 
 int main() {
     test_cpp_raii_and_partial_session();
     test_cpp_real_dicts_multithreaded();
+    test_cpp_japanese_fixture();
     std::cout << "C++17 wrapper_test PASSED (ABI v" << imecore::Engine::abi_version()
               << ", imecore " << imecore::Engine::version() << ")\n";
     return 0;

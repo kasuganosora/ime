@@ -1,6 +1,6 @@
 %global debug_package %{nil}
-%{!?raw_version:%global raw_version 1.4.1}
-%{!?rpm_version:%global rpm_version 1.4.1}
+%{!?raw_version:%global raw_version 1.5.0}
+%{!?rpm_version:%global rpm_version 1.5.0}
 %{!?rpm_release:%global rpm_release 1}
 
 Name:           sora-ime
@@ -111,6 +111,9 @@ fi
 %{_datadir}/imecore/imecore_*.bin
 
 %changelog
+* Thu Dec 31 2026 Sora Contributors <https://github.com/kasuganosora/ime> - 1.5.0-1
+- Add independent Japanese input backend, public azooKey data compiler, v1 Japanese dictionary/connection packs, explicit-language sessions, Japanese page snapshots, and C++ wrapper support
+
 * Wed Dec 30 2026 Sora Contributors <https://github.com/kasuganosora/ime> - 1.4.1-1
 - Unblock prebuilt Windows and Linux libimecore SDK release publishing from hosted macOS arm64 runner capacity outages
 

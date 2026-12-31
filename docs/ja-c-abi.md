@@ -1,6 +1,7 @@
 # Sora 日语 C ABI 与 C++ wrapper 验证记录
 
-日期：2026-12-31。此记录覆盖 M3 的 C ABI 接入与兼容验证；Linux 桌面入口和发布打包仍未完成。
+日期：2026-12-31。此记录覆盖 M3 的 C ABI 接入与兼容验证；Fcitx5 日语入口已实现，
+IBus 日语入口和发布打包仍未完成（Fcitx5 见 [ja-linux-fcitx5.md](ja-linux-fcitx5.md)）。
 
 ## 新增 C 符号与布局
 
@@ -97,8 +98,10 @@ make test-cpp
 
 ## 仍未完成
 
-- Fcitx5/IBus 的 `sora-ja` 入口、后台加载提示、候选窗口代次保护和偏好热重载。
-- 独立日语偏好核心字段与设置页已实现；Fcitx5/IBus 尚未消费这些字段做热重载。
+- Fcitx5 的 `sora-ja` 入口、后台加载提示、候选窗口代次保护和偏好热重载已实现并
+  通过真实 D-Bus 测试，见 [ja-linux-fcitx5.md](ja-linux-fcitx5.md)；IBus 的同类
+  日语接入尚未实现。
+- 独立日语偏好核心字段与设置页已实现；Fcitx5 已消费这些字段做热重载，IBus 尚未接入。
   NOTICE/许可清单、主包与可选数据包打包仍未完成。
 - A 的首轮 dev-only 参数校准已写回 manifest（`unlisted_fixed=16000`，其余参数保持
   初值）；B 仍未校准且未过门。质量集与 A/B 基线见

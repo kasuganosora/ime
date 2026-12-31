@@ -104,6 +104,7 @@ fi
 %{_libexecdir}/ibus-engine-imecore
 %{_datadir}/fcitx5/addon/imecore.conf
 %{_datadir}/fcitx5/inputmethod/sora.conf
+%{_datadir}/fcitx5/inputmethod/sora-ja.conf
 %{_datadir}/ibus/component/sora.xml
 %{_datadir}/applications/ibus-setup-sora.desktop
 %{_datadir}/icons/hicolor/scalable/apps/*.svg
@@ -112,7 +113,7 @@ fi
 
 %changelog
 * Thu Dec 31 2026 Sora Contributors <https://github.com/kasuganosora/ime> - 1.5.0-1
-- Add independent Japanese input backend, public azooKey data compiler, v1 Japanese dictionary/connection packs, explicit-language sessions, Japanese page snapshots, and C++ wrapper support
+- Add independent Japanese input backend, public azooKey data compiler, v1 Japanese dictionary/connection packs, explicit-language sessions, Japanese page snapshots, C++ wrapper support, and the Fcitx5 Sora Japanese source
 
 * Wed Dec 30 2026 Sora Contributors <https://github.com/kasuganosora/ime> - 1.4.1-1
 - Unblock prebuilt Windows and Linux libimecore SDK release publishing from hosted macOS arm64 runner capacity outages

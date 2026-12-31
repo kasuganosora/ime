@@ -7,7 +7,8 @@ cd "$ROOT"
 FCITX5_BUILD_DIR="${FCITX5_BUILD_DIR:-$ROOT/build/fcitx5}"
 if [[ ! -f "$FCITX5_BUILD_DIR/libimecore-fcitx5.so" || \
       ! -f "$FCITX5_BUILD_DIR/imecore-addon.conf" || \
-      ! -f "$FCITX5_BUILD_DIR/imecore.conf" ]]; then
+      ! -f "$FCITX5_BUILD_DIR/imecore.conf" || \
+      ! -f "$FCITX5_BUILD_DIR/imecore-ja.conf" ]]; then
   if [[ "$FCITX5_BUILD_DIR" == "$ROOT/build/fcitx5" ]]; then
     make fcitx5
   else
@@ -34,6 +35,7 @@ mkdir -p "$XDG_RUNTIME_DIR" \
 
 export IMECORE_DATA_DIR="$ROOT/dicts"
 export IMECORE_USER_DICT="$runtime/user.dict"
+export SORA_JA_DATA_DIR="$ROOT/capi/tests/fixtures/ja-synthetic"
 
 cat >"$runtime/mock-preferences" <<EOF
 #!/usr/bin/env bash
@@ -44,6 +46,7 @@ export SORA_PREFERENCES_EXEC="$runtime/mock-preferences"
 
 cp "$FCITX5_BUILD_DIR/imecore-addon.conf" "$XDG_DATA_HOME/fcitx5/addon/imecore.conf"
 cp "$FCITX5_BUILD_DIR/imecore.conf" "$XDG_DATA_HOME/fcitx5/inputmethod/sora.conf"
+cp "$FCITX5_BUILD_DIR/imecore-ja.conf" "$XDG_DATA_HOME/fcitx5/inputmethod/sora-ja.conf"
 cp "$ROOT/wrappers/ibus/ibus-sora.svg" "$XDG_DATA_HOME/icons/hicolor/scalable/apps/fcitx-sora.svg"
 
 cat >"$XDG_CONFIG_HOME/fcitx5/profile" <<'EOF'

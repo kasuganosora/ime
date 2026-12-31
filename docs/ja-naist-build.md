@@ -83,4 +83,5 @@ SORA_NAIST_PACK_DIR=<pack-dir> go test ./core/ja -run TestNAISTPackProbe -count=
 
 - 冻结质量集与 B 的同口径基线已完成：B 的 holdout 门未通过（核心词 top-1 49%、
   整句完全匹配 28%），见 [ja-quality-gate.md](ja-quality-gate.md)。参数校准未完成。
-- Mozc OSS 后备、`suggest` 预测、Linux 桌面入口与发布打包未完成。
+- Mozc OSS 后备、`suggest` 预测、IBus 日语入口与发布打包未完成；Fcitx5 日语入口已
+  接入，见 [ja-linux-fcitx5.md](ja-linux-fcitx5.md)。

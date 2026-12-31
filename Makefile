@@ -159,6 +159,7 @@ uninstall:
 	rm -f "$(DESTDIR)$(DATADIR)/fcitx5/addon/imecore.conf"
 	rm -f "$(DESTDIR)$(DATADIR)/fcitx5/inputmethod/imecore.conf"
 	rm -f "$(DESTDIR)$(DATADIR)/fcitx5/inputmethod/sora.conf"
+	rm -f "$(DESTDIR)$(DATADIR)/fcitx5/inputmethod/sora-ja.conf"
 	rm -f "$(DESTDIR)$(LIBEXECDIR)/ibus-engine-imecore"
 	rm -f "$(DESTDIR)$(DATADIR)/ibus/component/imecore.xml"
 	rm -f "$(DESTDIR)$(DATADIR)/ibus/component/sora.xml"
@@ -172,6 +173,8 @@ test-ibus: ibus
 
 test-fcitx5: fcitx5
 	wrappers/linux/verify_fcitx5.sh
+	wrappers/linux/verify_fcitx5_ja.sh
+	wrappers/linux/verify_fcitx5_ja.sh --missing
 
 deb:
 	./scripts/build-deb.sh

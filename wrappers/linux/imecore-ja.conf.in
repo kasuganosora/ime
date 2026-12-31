@@ -1,0 +1,7 @@
+[InputMethod]
+Name=Sora 日本語
+Icon=fcitx-sora
+Label=日
+LangCode=ja
+Addon=imecore
+Configurable=True

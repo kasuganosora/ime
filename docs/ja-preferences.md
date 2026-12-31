@@ -72,6 +72,7 @@ cd cmd/sora-preferences && go test ./...
 
 ## 尚未完成
 
-- Fcitx5/IBus 日语包装器读取/热重载这些字段并调用 `ime_session_load_preferences`；
-- `ja_english` 在日语入口的具体快捷键状态机（目前只是配置与 ABI 投影）；
+- Fcitx5 日语包装器已读取/热重载这些字段并调用 `ime_session_load_preferences`，
+  见 [ja-linux-fcitx5.md](ja-linux-fcitx5.md)；IBus 尚未接入；
+- `ja_english` 与日英切换已在 Fcitx5 包装器落地并通过偏好热重载测试；IBus 仍未接入；
 - 主包/可选数据包、manifest/NOTICE 与发布级验收。

@@ -61,6 +61,7 @@ set_target_properties(imecore-fcitx5 PROPERTIES
 
 configure_file(imecore-addon.conf.in imecore-addon.conf @ONLY)
 configure_file(imecore.conf.in imecore.conf @ONLY)
+configure_file(imecore-ja.conf.in imecore-ja.conf @ONLY)
 
 install(TARGETS imecore-fcitx5 LIBRARY DESTINATION "${IMECORE_FCITX_ADDONDIR}")
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/imecore-addon.conf"
@@ -69,6 +70,9 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/imecore-addon.conf"
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/imecore.conf"
         DESTINATION "${IMECORE_FCITX_PKGDATADIR}/inputmethod"
         RENAME sora.conf)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/imecore-ja.conf"
+        DESTINATION "${IMECORE_FCITX_PKGDATADIR}/inputmethod"
+        RENAME sora-ja.conf)
 install(FILES "${IMECORE_ROOT}/wrappers/ibus/ibus-sora.svg"
         DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps"
         RENAME fcitx-sora.svg)

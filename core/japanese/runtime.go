@@ -65,6 +65,26 @@ func (r *Runtime) Convert(reading string) []ja.Candidate {
 	return r.conv.Convert(reading)
 }
 
+// VisibleCandidates returns the candidate list a session would show for a
+// complete kana reading: the best decoded candidate, the whole-reading
+// hiragana/katakana guard entries, and the remaining decoded candidates up to
+// max. It normalizes the reading like Converter.Convert but never mutates any
+// session state. Intended for quality diagnostics and regression tests; max
+// defaults to DefaultMaxCandidates and is capped at MaxCandidateLimit.
+func (r *Runtime) VisibleCandidates(reading string, max int) []JapaneseCandidate {
+	if r == nil || r.conv == nil {
+		return nil
+	}
+	norm, ok := ja.NormalizeReading(reading)
+	if !ok {
+		return nil
+	}
+	if max <= 0 {
+		max = DefaultMaxCandidates
+	}
+	return buildCandidates(r.conv.Convert(norm), norm, ja.ToKatakana(norm), max)
+}
+
 // SessionOptions are the session-local presentation and lifecycle options.
 // MaxCandidates follows the C ABI normalization: non-positive means the
 // default 20 and values above 32 are capped at 32. PageSize zero means the

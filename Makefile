@@ -93,8 +93,9 @@ test-go:
 ifeq ($(UNAME_S),Linux)
 	cd cmd/sora-preferences && go test ./...
 endif
-	go vet ./core/... ./cmd/... ./capi/...
+	go vet ./core/... ./cmd/... ./capi/... ./tools/jaquality
 	go test -race -count=1 ./core/...
+	go test -count=1 ./tools/jaquality
 	CGO_ENABLED=1 go test -tags capi_jatest -count=1 ./capi
 
 test-c: shared

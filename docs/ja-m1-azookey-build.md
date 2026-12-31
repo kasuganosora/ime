@@ -112,7 +112,9 @@ trie 的拒绝。
 go vet ./...
 go test ./...
 go test ./cmd/ja-dict-compile -count=1
+go test ./tools/jaquality -count=1
 go test -race ./core/ja ./core/japanese ./core/jadict ./core/conn ./tools/lexicon
+SORA_JA_QUALITY_PACK_DIR=<pack-dir> go test ./tools/jaquality -run TestQualityGateProbe -count=1
 ```
 
 全部通过。另提供可选真实数据探针（设置 `SORA_JA_PACK_DIR` 才运行）：
@@ -124,7 +126,9 @@ go test ./core/japanese -run TestRealPackSessionProbe -count=1
 
 ## 当前缺口
 
-- 尚未完成计划的 200 条核心词 + 100 条常用整句冻结质量测试，也尚未校准未知词、边界与 EOS 参数；19 条只是开发探针。
+- 计划的 200 条核心词 + 100 条常用整句冻结质量集已建立，A 的初始 holdout 门通过；
+  见 [ja-quality-gate.md](ja-quality-gate.md)。未知词、边界与 EOS 参数仍未按计划
+  §11.4 做 dev-only 校准并写回 manifest；边界 F1 与符号/混合未知词组仍弱。
 - NAIST-jdic 的整数对照编译已实现，见 [ja-naist-build.md](ja-naist-build.md)；Mozc OSS 后备以及 `suggest` 仍未实现。
 - 日语 C ABI 与旧接口分派已接入，见 [ja-c-abi.md](ja-c-abi.md)；Fcitx5/IBus 日语入口与发布打包依赖尚未接入。
 - 该包尚未做发布级 Notice、性能/内存报告和安装升级/回滚验证。

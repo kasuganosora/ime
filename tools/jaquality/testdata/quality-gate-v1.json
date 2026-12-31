@@ -1,0 +1,3945 @@
+{
+  "schema": "sora-ja-quality-v1",
+  "frozen_at": "2026-12-31",
+  "description": "Frozen quality-gate set for Sora Japanese. Author-created common Japanese orthography and segmentations; no private dictionary data was used. The 19 development probes in plan section 11.3 are not included. During v1 curation, genuinely ambiguous readings were moved to the multi-answer group and standard orthographic variants (for example 三時/3時 and 一円/1円) were added to accepted sets; the release thresholds were not changed.",
+  "reference_policy": "accept is the set of standard written surfaces for the intended word or sentence. Core words are split 100/100 between dev and holdout; common sentences are split 50/50 with kana boundary annotations. Sentences carry a template id and no template crosses the split. All readings are unique across the whole frozen set. Accepted sets are curated for standard Japanese writing, not derived from the outputs of any evaluated pack.",
+  "counts": {
+    "cases": 364,
+    "unique_readings": 364,
+    "core_words": {
+      "dev": 100,
+      "holdout": 100
+    },
+    "common_sentences": {
+      "dev": 50,
+      "holdout": 50
+    },
+    "multi_answer": {
+      "dev": 8,
+      "holdout": 6
+    },
+    "additional_groups": 6
+  },
+  "cases": [
+    {
+      "id": "cw-dev-001",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "にほんご",
+      "accept": [
+        "日本語"
+      ]
+    },
+    {
+      "id": "cw-dev-002",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "がくせい",
+      "accept": [
+        "学生"
+      ]
+    },
+    {
+      "id": "cw-dev-003",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "せんせい",
+      "accept": [
+        "先生"
+      ]
+    },
+    {
+      "id": "cw-dev-004",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "がっこう",
+      "accept": [
+        "学校"
+      ]
+    },
+    {
+      "id": "cw-dev-005",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "ともだち",
+      "accept": [
+        "友達",
+        "友だち"
+      ]
+    },
+    {
+      "id": "cw-dev-006",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "かぞく",
+      "accept": [
+        "家族"
+      ]
+    },
+    {
+      "id": "cw-dev-007",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "しごと",
+      "accept": [
+        "仕事"
+      ]
+    },
+    {
+      "id": "cw-dev-008",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "でんしゃ",
+      "accept": [
+        "電車"
+      ]
+    },
+    {
+      "id": "cw-dev-009",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "ひこうき",
+      "accept": [
+        "飛行機"
+      ]
+    },
+    {
+      "id": "cw-dev-010",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "えき",
+      "accept": [
+        "駅"
+      ]
+    },
+    {
+      "id": "cw-dev-011",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "みせ",
+      "accept": [
+        "店"
+      ]
+    },
+    {
+      "id": "cw-dev-012",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "ほん",
+      "accept": [
+        "本"
+      ]
+    },
+    {
+      "id": "cw-dev-013",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "しんぶん",
+      "accept": [
+        "新聞"
+      ]
+    },
+    {
+      "id": "cw-dev-014",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "てがみ",
+      "accept": [
+        "手紙"
+      ]
+    },
+    {
+      "id": "cw-dev-015",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "でんわ",
+      "accept": [
+        "電話"
+      ]
+    },
+    {
+      "id": "cw-dev-016",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "かさ",
+      "accept": [
+        "傘"
+      ]
+    },
+    {
+      "id": "cw-dev-017",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "とけい",
+      "accept": [
+        "時計"
+      ]
+    },
+    {
+      "id": "cw-dev-018",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "かぎ",
+      "accept": [
+        "鍵"
+      ]
+    },
+    {
+      "id": "cw-dev-019",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "みず",
+      "accept": [
+        "水"
+      ]
+    },
+    {
+      "id": "cw-dev-020",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "おちゃ",
+      "accept": [
+        "お茶"
+      ]
+    },
+    {
+      "id": "cw-dev-021",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "ごはん",
+      "accept": [
+        "ご飯",
+        "御飯"
+      ]
+    },
+    {
+      "id": "cw-dev-022",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "たまご",
+      "accept": [
+        "卵",
+        "玉子"
+      ]
+    },
+    {
+      "id": "cw-dev-023",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "さかな",
+      "accept": [
+        "魚"
+      ]
+    },
+    {
+      "id": "cw-dev-024",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "やさい",
+      "accept": [
+        "野菜"
+      ]
+    },
+    {
+      "id": "cw-dev-025",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "くだもの",
+      "accept": [
+        "果物"
+      ]
+    },
+    {
+      "id": "cw-dev-026",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "にく",
+      "accept": [
+        "肉"
+      ]
+    },
+    {
+      "id": "cw-dev-027",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "そら",
+      "accept": [
+        "空"
+      ]
+    },
+    {
+      "id": "cw-dev-028",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "うみ",
+      "accept": [
+        "海"
+      ]
+    },
+    {
+      "id": "cw-dev-029",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "やま",
+      "accept": [
+        "山"
+      ]
+    },
+    {
+      "id": "cw-dev-030",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "たに",
+      "accept": [
+        "谷"
+      ]
+    },
+    {
+      "id": "cw-dev-031",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "いえ",
+      "accept": [
+        "家"
+      ]
+    },
+    {
+      "id": "cw-dev-032",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "へや",
+      "accept": [
+        "部屋"
+      ]
+    },
+    {
+      "id": "cw-dev-033",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "まど",
+      "accept": [
+        "窓"
+      ]
+    },
+    {
+      "id": "cw-dev-034",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "いす",
+      "accept": [
+        "椅子"
+      ]
+    },
+    {
+      "id": "cw-dev-035",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "つくえ",
+      "accept": [
+        "机"
+      ]
+    },
+    {
+      "id": "cw-dev-036",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "でんき",
+      "accept": [
+        "電気"
+      ]
+    },
+    {
+      "id": "cw-dev-037",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "じかん",
+      "accept": [
+        "時間"
+      ]
+    },
+    {
+      "id": "cw-dev-038",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "あした",
+      "accept": [
+        "明日"
+      ]
+    },
+    {
+      "id": "cw-dev-039",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "きのう",
+      "accept": [
+        "昨日"
+      ]
+    },
+    {
+      "id": "cw-dev-040",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "まいにち",
+      "accept": [
+        "毎日"
+      ]
+    },
+    {
+      "id": "cw-dev-041",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "あさ",
+      "accept": [
+        "朝"
+      ]
+    },
+    {
+      "id": "cw-dev-042",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "よる",
+      "accept": [
+        "夜"
+      ]
+    },
+    {
+      "id": "cw-dev-043",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "てんき",
+      "accept": [
+        "天気"
+      ]
+    },
+    {
+      "id": "cw-dev-044",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "ゆき",
+      "accept": [
+        "雪"
+      ]
+    },
+    {
+      "id": "cw-dev-045",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "みち",
+      "accept": [
+        "道"
+      ]
+    },
+    {
+      "id": "cw-dev-046",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "みなと",
+      "accept": [
+        "港",
+        "湊"
+      ]
+    },
+    {
+      "id": "cw-dev-047",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "くに",
+      "accept": [
+        "国"
+      ]
+    },
+    {
+      "id": "cw-dev-048",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "せかい",
+      "accept": [
+        "世界"
+      ]
+    },
+    {
+      "id": "cw-dev-049",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "りゆう",
+      "accept": [
+        "理由"
+      ]
+    },
+    {
+      "id": "cw-dev-050",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "もんだい",
+      "accept": [
+        "問題"
+      ]
+    },
+    {
+      "id": "cw-dev-051",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "ことば",
+      "accept": [
+        "言葉"
+      ]
+    },
+    {
+      "id": "cw-dev-052",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "じしょ",
+      "accept": [
+        "辞書"
+      ]
+    },
+    {
+      "id": "cw-dev-053",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "ぶんか",
+      "accept": [
+        "文化"
+      ]
+    },
+    {
+      "id": "cw-dev-054",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "おんがく",
+      "accept": [
+        "音楽"
+      ]
+    },
+    {
+      "id": "cw-dev-055",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "えいが",
+      "accept": [
+        "映画"
+      ]
+    },
+    {
+      "id": "cw-dev-056",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "たべる",
+      "accept": [
+        "食べる"
+      ]
+    },
+    {
+      "id": "cw-dev-057",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "のむ",
+      "accept": [
+        "飲む"
+      ]
+    },
+    {
+      "id": "cw-dev-058",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "いく",
+      "accept": [
+        "行く"
+      ]
+    },
+    {
+      "id": "cw-dev-059",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "くる",
+      "accept": [
+        "来る"
+      ]
+    },
+    {
+      "id": "cw-dev-060",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "みつける",
+      "accept": [
+        "見つける"
+      ]
+    },
+    {
+      "id": "cw-dev-061",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "まなぶ",
+      "accept": [
+        "学ぶ"
+      ]
+    },
+    {
+      "id": "cw-dev-062",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "はなす",
+      "accept": [
+        "話す"
+      ]
+    },
+    {
+      "id": "cw-dev-063",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "よむ",
+      "accept": [
+        "読む"
+      ]
+    },
+    {
+      "id": "cw-dev-064",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "つかう",
+      "accept": [
+        "使う"
+      ]
+    },
+    {
+      "id": "cw-dev-065",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "つくる",
+      "accept": [
+        "作る"
+      ]
+    },
+    {
+      "id": "cw-dev-066",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "まつ",
+      "accept": [
+        "待つ"
+      ]
+    },
+    {
+      "id": "cw-dev-067",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "はしる",
+      "accept": [
+        "走る"
+      ]
+    },
+    {
+      "id": "cw-dev-068",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "あるく",
+      "accept": [
+        "歩く"
+      ]
+    },
+    {
+      "id": "cw-dev-069",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "およぐ",
+      "accept": [
+        "泳ぐ"
+      ]
+    },
+    {
+      "id": "cw-dev-070",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "しる",
+      "accept": [
+        "知る"
+      ]
+    },
+    {
+      "id": "cw-dev-071",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "おぼえる",
+      "accept": [
+        "覚える"
+      ]
+    },
+    {
+      "id": "cw-dev-072",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "わすれる",
+      "accept": [
+        "忘れる"
+      ]
+    },
+    {
+      "id": "cw-dev-073",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "はじめる",
+      "accept": [
+        "始める"
+      ]
+    },
+    {
+      "id": "cw-dev-074",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "おわる",
+      "accept": [
+        "終わる"
+      ]
+    },
+    {
+      "id": "cw-dev-075",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "ひらく",
+      "accept": [
+        "開く"
+      ]
+    },
+    {
+      "id": "cw-dev-076",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "わたす",
+      "accept": [
+        "渡す"
+      ]
+    },
+    {
+      "id": "cw-dev-077",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "うたう",
+      "accept": [
+        "歌う"
+      ]
+    },
+    {
+      "id": "cw-dev-078",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "おしえる",
+      "accept": [
+        "教える"
+      ]
+    },
+    {
+      "id": "cw-dev-079",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "かりる",
+      "accept": [
+        "借りる"
+      ]
+    },
+    {
+      "id": "cw-dev-080",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "さがす",
+      "accept": [
+        "探す",
+        "捜す"
+      ]
+    },
+    {
+      "id": "cw-dev-081",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "おおきい",
+      "accept": [
+        "大きい"
+      ]
+    },
+    {
+      "id": "cw-dev-082",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "ちいさい",
+      "accept": [
+        "小さい"
+      ]
+    },
+    {
+      "id": "cw-dev-083",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "あたらしい",
+      "accept": [
+        "新しい"
+      ]
+    },
+    {
+      "id": "cw-dev-084",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "ふるい",
+      "accept": [
+        "古い"
+      ]
+    },
+    {
+      "id": "cw-dev-085",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "たかい",
+      "accept": [
+        "高い"
+      ]
+    },
+    {
+      "id": "cw-dev-086",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "やすい",
+      "accept": [
+        "安い"
+      ]
+    },
+    {
+      "id": "cw-dev-087",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "おいしい",
+      "accept": [
+        "おいしい",
+        "美味しい"
+      ]
+    },
+    {
+      "id": "cw-dev-088",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "さむい",
+      "accept": [
+        "寒い"
+      ]
+    },
+    {
+      "id": "cw-dev-089",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "あかるい",
+      "accept": [
+        "明るい"
+      ]
+    },
+    {
+      "id": "cw-dev-090",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "あかい",
+      "accept": [
+        "赤い"
+      ]
+    },
+    {
+      "id": "cw-dev-091",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "おそい",
+      "accept": [
+        "遅い"
+      ]
+    },
+    {
+      "id": "cw-dev-092",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "つよい",
+      "accept": [
+        "強い"
+      ]
+    },
+    {
+      "id": "cw-dev-093",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "すこし",
+      "accept": [
+        "少し",
+        "すこし"
+      ]
+    },
+    {
+      "id": "cw-dev-094",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "ぜんぶ",
+      "accept": [
+        "全部",
+        "ぜんぶ"
+      ]
+    },
+    {
+      "id": "cw-dev-095",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "いっしょ",
+      "accept": [
+        "一緒",
+        "いっしょ"
+      ]
+    },
+    {
+      "id": "cw-dev-096",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "たいてい",
+      "accept": [
+        "大抵",
+        "たいてい"
+      ]
+    },
+    {
+      "id": "cw-dev-097",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "だんだん",
+      "accept": [
+        "段々",
+        "だんだん"
+      ]
+    },
+    {
+      "id": "cw-dev-098",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "しばらく",
+      "accept": [
+        "暫く",
+        "しばらく"
+      ]
+    },
+    {
+      "id": "cw-dev-099",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "まっすぐ",
+      "accept": [
+        "真っ直ぐ",
+        "まっすぐ"
+      ]
+    },
+    {
+      "id": "cw-dev-100",
+      "split": "dev",
+      "group": "core-word",
+      "reading": "まず",
+      "accept": [
+        "先ず",
+        "まず"
+      ]
+    },
+    {
+      "id": "cw-holdout-001",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "りょこう",
+      "accept": [
+        "旅行"
+      ]
+    },
+    {
+      "id": "cw-holdout-002",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "しゃしん",
+      "accept": [
+        "写真"
+      ]
+    },
+    {
+      "id": "cw-holdout-003",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "びょういん",
+      "accept": [
+        "病院"
+      ]
+    },
+    {
+      "id": "cw-holdout-004",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "くすり",
+      "accept": [
+        "薬"
+      ]
+    },
+    {
+      "id": "cw-holdout-005",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "びょうき",
+      "accept": [
+        "病気"
+      ]
+    },
+    {
+      "id": "cw-holdout-006",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "からだ",
+      "accept": [
+        "体",
+        "身体"
+      ]
+    },
+    {
+      "id": "cw-holdout-007",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "あたま",
+      "accept": [
+        "頭"
+      ]
+    },
+    {
+      "id": "cw-holdout-008",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "かお",
+      "accept": [
+        "顔"
+      ]
+    },
+    {
+      "id": "cw-holdout-009",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "て",
+      "accept": [
+        "手"
+      ]
+    },
+    {
+      "id": "cw-holdout-010",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "あし",
+      "accept": [
+        "足"
+      ]
+    },
+    {
+      "id": "cw-holdout-011",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "め",
+      "accept": [
+        "目"
+      ]
+    },
+    {
+      "id": "cw-holdout-012",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "みみ",
+      "accept": [
+        "耳"
+      ]
+    },
+    {
+      "id": "cw-holdout-013",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "くち",
+      "accept": [
+        "口"
+      ]
+    },
+    {
+      "id": "cw-holdout-014",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "こころ",
+      "accept": [
+        "心"
+      ]
+    },
+    {
+      "id": "cw-holdout-015",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "ちから",
+      "accept": [
+        "力"
+      ]
+    },
+    {
+      "id": "cw-holdout-016",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "ゆめ",
+      "accept": [
+        "夢"
+      ]
+    },
+    {
+      "id": "cw-holdout-017",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "みらい",
+      "accept": [
+        "未来"
+      ]
+    },
+    {
+      "id": "cw-holdout-018",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "せいかつ",
+      "accept": [
+        "生活"
+      ]
+    },
+    {
+      "id": "cw-holdout-019",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "べんきょう",
+      "accept": [
+        "勉強"
+      ]
+    },
+    {
+      "id": "cw-holdout-020",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "しゅくだい",
+      "accept": [
+        "宿題"
+      ]
+    },
+    {
+      "id": "cw-holdout-021",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "しけん",
+      "accept": [
+        "試験"
+      ]
+    },
+    {
+      "id": "cw-holdout-022",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "けいけん",
+      "accept": [
+        "経験"
+      ]
+    },
+    {
+      "id": "cw-holdout-023",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "けっか",
+      "accept": [
+        "結果"
+      ]
+    },
+    {
+      "id": "cw-holdout-024",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "りょうり",
+      "accept": [
+        "料理"
+      ]
+    },
+    {
+      "id": "cw-holdout-025",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "こども",
+      "accept": [
+        "子供"
+      ]
+    },
+    {
+      "id": "cw-holdout-026",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "おとな",
+      "accept": [
+        "大人"
+      ]
+    },
+    {
+      "id": "cw-holdout-027",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "おとこ",
+      "accept": [
+        "男"
+      ]
+    },
+    {
+      "id": "cw-holdout-028",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "おんな",
+      "accept": [
+        "女"
+      ]
+    },
+    {
+      "id": "cw-holdout-029",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "ひと",
+      "accept": [
+        "人"
+      ]
+    },
+    {
+      "id": "cw-holdout-030",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "なまえ",
+      "accept": [
+        "名前"
+      ]
+    },
+    {
+      "id": "cw-holdout-031",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "はなし",
+      "accept": [
+        "話"
+      ]
+    },
+    {
+      "id": "cw-holdout-032",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "ものがたり",
+      "accept": [
+        "物語"
+      ]
+    },
+    {
+      "id": "cw-holdout-033",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "きょうしつ",
+      "accept": [
+        "教室"
+      ]
+    },
+    {
+      "id": "cw-holdout-034",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "だいがく",
+      "accept": [
+        "大学"
+      ]
+    },
+    {
+      "id": "cw-holdout-035",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "としょかん",
+      "accept": [
+        "図書館"
+      ]
+    },
+    {
+      "id": "cw-holdout-036",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "どうぶつえん",
+      "accept": [
+        "動物園"
+      ]
+    },
+    {
+      "id": "cw-holdout-037",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "えいがかん",
+      "accept": [
+        "映画館"
+      ]
+    },
+    {
+      "id": "cw-holdout-038",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "たいいくかん",
+      "accept": [
+        "体育館"
+      ]
+    },
+    {
+      "id": "cw-holdout-039",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "ぎんこう",
+      "accept": [
+        "銀行"
+      ]
+    },
+    {
+      "id": "cw-holdout-040",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "ゆうびんきょく",
+      "accept": [
+        "郵便局"
+      ]
+    },
+    {
+      "id": "cw-holdout-041",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "けいさつ",
+      "accept": [
+        "警察"
+      ]
+    },
+    {
+      "id": "cw-holdout-042",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "くうこう",
+      "accept": [
+        "空港"
+      ]
+    },
+    {
+      "id": "cw-holdout-043",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "むら",
+      "accept": [
+        "村"
+      ]
+    },
+    {
+      "id": "cw-holdout-044",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "しま",
+      "accept": [
+        "島"
+      ]
+    },
+    {
+      "id": "cw-holdout-045",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "もり",
+      "accept": [
+        "森"
+      ]
+    },
+    {
+      "id": "cw-holdout-046",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "いけ",
+      "accept": [
+        "池"
+      ]
+    },
+    {
+      "id": "cw-holdout-047",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "みずうみ",
+      "accept": [
+        "湖"
+      ]
+    },
+    {
+      "id": "cw-holdout-048",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "たいよう",
+      "accept": [
+        "太陽"
+      ]
+    },
+    {
+      "id": "cw-holdout-049",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "つき",
+      "accept": [
+        "月"
+      ]
+    },
+    {
+      "id": "cw-holdout-050",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "ほし",
+      "accept": [
+        "星"
+      ]
+    },
+    {
+      "id": "cw-holdout-051",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "あらし",
+      "accept": [
+        "嵐"
+      ]
+    },
+    {
+      "id": "cw-holdout-052",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "すな",
+      "accept": [
+        "砂"
+      ]
+    },
+    {
+      "id": "cw-holdout-053",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "つち",
+      "accept": [
+        "土"
+      ]
+    },
+    {
+      "id": "cw-holdout-054",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "はなび",
+      "accept": [
+        "花火"
+      ]
+    },
+    {
+      "id": "cw-holdout-055",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "くさ",
+      "accept": [
+        "草"
+      ]
+    },
+    {
+      "id": "cw-holdout-056",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "あそぶ",
+      "accept": [
+        "遊ぶ"
+      ]
+    },
+    {
+      "id": "cw-holdout-057",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "はたらく",
+      "accept": [
+        "働く"
+      ]
+    },
+    {
+      "id": "cw-holdout-058",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "やすむ",
+      "accept": [
+        "休む"
+      ]
+    },
+    {
+      "id": "cw-holdout-059",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "ねる",
+      "accept": [
+        "寝る"
+      ]
+    },
+    {
+      "id": "cw-holdout-060",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "おきる",
+      "accept": [
+        "起きる"
+      ]
+    },
+    {
+      "id": "cw-holdout-061",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "はいる",
+      "accept": [
+        "入る"
+      ]
+    },
+    {
+      "id": "cw-holdout-062",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "でる",
+      "accept": [
+        "出る"
+      ]
+    },
+    {
+      "id": "cw-holdout-063",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "のる",
+      "accept": [
+        "乗る"
+      ]
+    },
+    {
+      "id": "cw-holdout-064",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "おりる",
+      "accept": [
+        "降りる"
+      ]
+    },
+    {
+      "id": "cw-holdout-065",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "わたる",
+      "accept": [
+        "渡る"
+      ]
+    },
+    {
+      "id": "cw-holdout-066",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "とおる",
+      "accept": [
+        "通る"
+      ]
+    },
+    {
+      "id": "cw-holdout-067",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "まがる",
+      "accept": [
+        "曲がる"
+      ]
+    },
+    {
+      "id": "cw-holdout-068",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "とまる",
+      "accept": [
+        "止まる"
+      ]
+    },
+    {
+      "id": "cw-holdout-069",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "うごく",
+      "accept": [
+        "動く"
+      ]
+    },
+    {
+      "id": "cw-holdout-070",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "はこぶ",
+      "accept": [
+        "運ぶ"
+      ]
+    },
+    {
+      "id": "cw-holdout-071",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "おくる",
+      "accept": [
+        "送る"
+      ]
+    },
+    {
+      "id": "cw-holdout-072",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "とどく",
+      "accept": [
+        "届く"
+      ]
+    },
+    {
+      "id": "cw-holdout-073",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "えらぶ",
+      "accept": [
+        "選ぶ"
+      ]
+    },
+    {
+      "id": "cw-holdout-074",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "かんがえる",
+      "accept": [
+        "考える"
+      ]
+    },
+    {
+      "id": "cw-holdout-075",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "おもう",
+      "accept": [
+        "思う"
+      ]
+    },
+    {
+      "id": "cw-holdout-076",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "いう",
+      "accept": [
+        "言う"
+      ]
+    },
+    {
+      "id": "cw-holdout-077",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "しらべる",
+      "accept": [
+        "調べる"
+      ]
+    },
+    {
+      "id": "cw-holdout-078",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "つたえる",
+      "accept": [
+        "伝える"
+      ]
+    },
+    {
+      "id": "cw-holdout-079",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "あつめる",
+      "accept": [
+        "集める"
+      ]
+    },
+    {
+      "id": "cw-holdout-080",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "ならう",
+      "accept": [
+        "習う"
+      ]
+    },
+    {
+      "id": "cw-holdout-081",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "ながい",
+      "accept": [
+        "長い"
+      ]
+    },
+    {
+      "id": "cw-holdout-082",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "みじかい",
+      "accept": [
+        "短い"
+      ]
+    },
+    {
+      "id": "cw-holdout-083",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "ひろい",
+      "accept": [
+        "広い"
+      ]
+    },
+    {
+      "id": "cw-holdout-084",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "せまい",
+      "accept": [
+        "狭い"
+      ]
+    },
+    {
+      "id": "cw-holdout-085",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "つめたい",
+      "accept": [
+        "冷たい"
+      ]
+    },
+    {
+      "id": "cw-holdout-086",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "あたたかい",
+      "accept": [
+        "暖かい",
+        "温かい"
+      ]
+    },
+    {
+      "id": "cw-holdout-087",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "すずしい",
+      "accept": [
+        "涼しい"
+      ]
+    },
+    {
+      "id": "cw-holdout-088",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "むずかしい",
+      "accept": [
+        "難しい"
+      ]
+    },
+    {
+      "id": "cw-holdout-089",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "ふとい",
+      "accept": [
+        "太い"
+      ]
+    },
+    {
+      "id": "cw-holdout-090",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "かるい",
+      "accept": [
+        "軽い"
+      ]
+    },
+    {
+      "id": "cw-holdout-091",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "しろい",
+      "accept": [
+        "白い"
+      ]
+    },
+    {
+      "id": "cw-holdout-092",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "くろい",
+      "accept": [
+        "黒い"
+      ]
+    },
+    {
+      "id": "cw-holdout-093",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "すぐに",
+      "accept": [
+        "すぐに"
+      ]
+    },
+    {
+      "id": "cw-holdout-094",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "たまに",
+      "accept": [
+        "偶に",
+        "たまに"
+      ]
+    },
+    {
+      "id": "cw-holdout-095",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "ゆっくり",
+      "accept": [
+        "ゆっくり"
+      ]
+    },
+    {
+      "id": "cw-holdout-096",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "はっきり",
+      "accept": [
+        "はっきり"
+      ]
+    },
+    {
+      "id": "cw-holdout-097",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "ほとんど",
+      "accept": [
+        "殆ど",
+        "ほとんど"
+      ]
+    },
+    {
+      "id": "cw-holdout-098",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "きっと",
+      "accept": [
+        "きっと"
+      ]
+    },
+    {
+      "id": "cw-holdout-099",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "ぜったい",
+      "accept": [
+        "絶対",
+        "ぜったい"
+      ]
+    },
+    {
+      "id": "cw-holdout-100",
+      "split": "holdout",
+      "group": "core-word",
+      "reading": "もちろん",
+      "accept": [
+        "勿論",
+        "もちろん"
+      ]
+    },
+    {
+      "id": "cs-dev-001",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "がっこうへいきます",
+      "accept": [
+        "学校へ行きます"
+      ],
+      "template": "school-go",
+      "boundaries": [
+        4,
+        5
+      ]
+    },
+    {
+      "id": "cs-dev-002",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "せんせいにあいます",
+      "accept": [
+        "先生に会います"
+      ],
+      "template": "teacher-meet",
+      "boundaries": [
+        4,
+        5
+      ]
+    },
+    {
+      "id": "cs-dev-003",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "ともだちとあそびます",
+      "accept": [
+        "友達と遊びます"
+      ],
+      "template": "friend-play",
+      "boundaries": [
+        4,
+        5
+      ]
+    },
+    {
+      "id": "cs-dev-004",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "ほんをよみます",
+      "accept": [
+        "本を読みます"
+      ],
+      "template": "book-read",
+      "boundaries": [
+        2,
+        3
+      ]
+    },
+    {
+      "id": "cs-dev-005",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "がくせいがいます",
+      "accept": [
+        "学生がいます"
+      ],
+      "template": "student-exist",
+      "boundaries": [
+        4,
+        5
+      ]
+    },
+    {
+      "id": "cs-dev-006",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "きょうしつはしずかです",
+      "accept": [
+        "教室は静かです"
+      ],
+      "template": "classroom-quiet",
+      "boundaries": [
+        5,
+        6,
+        9
+      ]
+    },
+    {
+      "id": "cs-dev-007",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "しゅくだいをします",
+      "accept": [
+        "宿題をします"
+      ],
+      "template": "homework-do",
+      "boundaries": [
+        5,
+        6
+      ]
+    },
+    {
+      "id": "cs-dev-008",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "せんせいがはなします",
+      "accept": [
+        "先生が話します"
+      ],
+      "template": "teacher-talk",
+      "boundaries": [
+        4,
+        5
+      ]
+    },
+    {
+      "id": "cs-dev-009",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "がっこうはたのしいです",
+      "accept": [
+        "学校は楽しいです"
+      ],
+      "template": "school-fun",
+      "boundaries": [
+        4,
+        5,
+        9
+      ]
+    },
+    {
+      "id": "cs-dev-010",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "たいいくがすきです",
+      "accept": [
+        "体育が好きです"
+      ],
+      "template": "pe-like",
+      "boundaries": [
+        4,
+        5,
+        7
+      ]
+    },
+    {
+      "id": "cs-dev-011",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "あさごはんをたべます",
+      "accept": [
+        "朝ご飯を食べます",
+        "朝ごはんを食べます"
+      ],
+      "template": "breakfast-eat",
+      "boundaries": [
+        5,
+        6
+      ]
+    },
+    {
+      "id": "cs-dev-012",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "みずをのみます",
+      "accept": [
+        "水を飲みます"
+      ],
+      "template": "water-drink",
+      "boundaries": [
+        2,
+        3
+      ]
+    },
+    {
+      "id": "cs-dev-013",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "おちゃをいれます",
+      "accept": [
+        "お茶を入れます"
+      ],
+      "template": "tea-make",
+      "boundaries": [
+        3,
+        4
+      ]
+    },
+    {
+      "id": "cs-dev-014",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "でんわをかけます",
+      "accept": [
+        "電話をかけます"
+      ],
+      "template": "phone-call",
+      "boundaries": [
+        3,
+        4
+      ]
+    },
+    {
+      "id": "cs-dev-015",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "まどをあけます",
+      "accept": [
+        "窓を開けます"
+      ],
+      "template": "window-open",
+      "boundaries": [
+        2,
+        3
+      ]
+    },
+    {
+      "id": "cs-dev-016",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "でんきをけします",
+      "accept": [
+        "電気を消します"
+      ],
+      "template": "light-off",
+      "boundaries": [
+        3,
+        4
+      ]
+    },
+    {
+      "id": "cs-dev-017",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "へやをかたづけます",
+      "accept": [
+        "部屋を片付けます"
+      ],
+      "template": "room-tidy",
+      "boundaries": [
+        2,
+        3
+      ]
+    },
+    {
+      "id": "cs-dev-018",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "ほんをかいます",
+      "accept": [
+        "本を買います"
+      ],
+      "template": "book-buy",
+      "boundaries": [
+        2,
+        3
+      ]
+    },
+    {
+      "id": "cs-dev-019",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "みせにいきます",
+      "accept": [
+        "店に行きます"
+      ],
+      "template": "shop-go",
+      "boundaries": [
+        2,
+        3
+      ]
+    },
+    {
+      "id": "cs-dev-020",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "でんしゃにのります",
+      "accept": [
+        "電車に乗ります"
+      ],
+      "template": "train-ride",
+      "boundaries": [
+        4,
+        5
+      ]
+    },
+    {
+      "id": "cs-dev-021",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "あめがふっています",
+      "accept": [
+        "雨が降っています"
+      ],
+      "template": "rain-fall",
+      "boundaries": [
+        2,
+        3
+      ]
+    },
+    {
+      "id": "cs-dev-022",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "かぜがつめたいです",
+      "accept": [
+        "風が冷たいです"
+      ],
+      "template": "wind-cold",
+      "boundaries": [
+        2,
+        3,
+        7
+      ]
+    },
+    {
+      "id": "cs-dev-023",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "ゆきがふりました",
+      "accept": [
+        "雪が降りました"
+      ],
+      "template": "snow-fell",
+      "boundaries": [
+        2,
+        3
+      ]
+    },
+    {
+      "id": "cs-dev-024",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "そらがあおいです",
+      "accept": [
+        "空が青いです"
+      ],
+      "template": "sky-blue",
+      "boundaries": [
+        2,
+        3,
+        6
+      ]
+    },
+    {
+      "id": "cs-dev-025",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "にわにきれいなはながさきます",
+      "accept": [
+        "庭にきれいな花が咲きます",
+        "庭に綺麗な花が咲きます"
+      ],
+      "template": "garden-flower",
+      "boundaries": [
+        2,
+        3,
+        7,
+        9,
+        10
+      ]
+    },
+    {
+      "id": "cs-dev-026",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "かぞくといっしょにすごします",
+      "accept": [
+        "家族と一緒に過ごします"
+      ],
+      "template": "family-together",
+      "boundaries": [
+        3,
+        4,
+        9
+      ]
+    },
+    {
+      "id": "cs-dev-027",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "はははりょうりをします",
+      "accept": [
+        "母は料理をします"
+      ],
+      "template": "mother-cook",
+      "boundaries": [
+        2,
+        3,
+        7,
+        8
+      ]
+    },
+    {
+      "id": "cs-dev-028",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "ちちはかいしゃいんです",
+      "accept": [
+        "父は会社員です"
+      ],
+      "template": "father-office",
+      "boundaries": [
+        2,
+        3,
+        9
+      ]
+    },
+    {
+      "id": "cs-dev-029",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "あねとはなします",
+      "accept": [
+        "姉と話します"
+      ],
+      "template": "sister-talk",
+      "boundaries": [
+        2,
+        3
+      ]
+    },
+    {
+      "id": "cs-dev-030",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "おとうとはげーむをします",
+      "accept": [
+        "弟はゲームをします"
+      ],
+      "template": "brother-game",
+      "boundaries": [
+        4,
+        5,
+        8,
+        9
+      ]
+    },
+    {
+      "id": "cs-dev-031",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "そうじをします",
+      "accept": [
+        "掃除をします"
+      ],
+      "template": "clean-do",
+      "boundaries": [
+        3,
+        4
+      ]
+    },
+    {
+      "id": "cs-dev-032",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "せんたくをします",
+      "accept": [
+        "洗濯をします"
+      ],
+      "template": "laundry-do",
+      "boundaries": [
+        4,
+        5
+      ]
+    },
+    {
+      "id": "cs-dev-033",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "ごはんをたべます",
+      "accept": [
+        "ご飯を食べます"
+      ],
+      "template": "rice-eat",
+      "boundaries": [
+        3,
+        4
+      ]
+    },
+    {
+      "id": "cs-dev-034",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "さかなをやきます",
+      "accept": [
+        "魚を焼きます"
+      ],
+      "template": "fish-grill",
+      "boundaries": [
+        3,
+        4
+      ]
+    },
+    {
+      "id": "cs-dev-035",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "やさいをきります",
+      "accept": [
+        "野菜を切ります"
+      ],
+      "template": "vegetable-cut",
+      "boundaries": [
+        3,
+        4
+      ]
+    },
+    {
+      "id": "cs-dev-036",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "くだものをかいます",
+      "accept": [
+        "果物を買います"
+      ],
+      "template": "fruit-buy",
+      "boundaries": [
+        4,
+        5
+      ]
+    },
+    {
+      "id": "cs-dev-037",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "おいしいけーきをたべました",
+      "accept": [
+        "おいしいケーキを食べました",
+        "美味しいケーキを食べました"
+      ],
+      "template": "cake-eat-past",
+      "boundaries": [
+        4,
+        7,
+        8
+      ]
+    },
+    {
+      "id": "cs-dev-038",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "おちゃをのみます",
+      "accept": [
+        "お茶を飲みます"
+      ],
+      "template": "tea-drink",
+      "boundaries": [
+        3,
+        4
+      ]
+    },
+    {
+      "id": "cs-dev-039",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "たまごをかいます",
+      "accept": [
+        "卵を買います"
+      ],
+      "template": "egg-buy",
+      "boundaries": [
+        3,
+        4
+      ]
+    },
+    {
+      "id": "cs-dev-040",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "にくをたべます",
+      "accept": [
+        "肉を食べます"
+      ],
+      "template": "meat-eat",
+      "boundaries": [
+        2,
+        3
+      ]
+    },
+    {
+      "id": "cs-dev-041",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "わたしはうれしいです",
+      "accept": [
+        "私は嬉しいです"
+      ],
+      "template": "happy",
+      "boundaries": [
+        3,
+        4,
+        8
+      ]
+    },
+    {
+      "id": "cs-dev-042",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "それはいいしゅうかんです",
+      "accept": [
+        "それはいい習慣です"
+      ],
+      "template": "habit",
+      "boundaries": [
+        2,
+        3,
+        5,
+        10
+      ]
+    },
+    {
+      "id": "cs-dev-043",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "きょうはひまです",
+      "accept": [
+        "今日は暇です"
+      ],
+      "template": "free-today",
+      "boundaries": [
+        3,
+        4,
+        6
+      ]
+    },
+    {
+      "id": "cs-dev-044",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "こんどのりょこうはたのしみです",
+      "accept": [
+        "今度の旅行は楽しみです"
+      ],
+      "template": "trip-looking",
+      "boundaries": [
+        3,
+        4,
+        8,
+        9,
+        13
+      ]
+    },
+    {
+      "id": "cs-dev-045",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "ここはあんしんです",
+      "accept": [
+        "ここは安心です"
+      ],
+      "template": "safe-here",
+      "boundaries": [
+        2,
+        3,
+        7
+      ]
+    },
+    {
+      "id": "cs-dev-046",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "それはほんとうです",
+      "accept": [
+        "それは本当です"
+      ],
+      "template": "true",
+      "boundaries": [
+        2,
+        3,
+        7
+      ]
+    },
+    {
+      "id": "cs-dev-047",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "このほんはおもしろいです",
+      "accept": [
+        "この本は面白いです"
+      ],
+      "template": "book-interesting",
+      "boundaries": [
+        2,
+        4,
+        5,
+        10
+      ]
+    },
+    {
+      "id": "cs-dev-048",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "そのえいがはゆうめいです",
+      "accept": [
+        "その映画は有名です"
+      ],
+      "template": "movie-famous",
+      "boundaries": [
+        2,
+        5,
+        6,
+        10
+      ]
+    },
+    {
+      "id": "cs-dev-049",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "わたしはまいにちべんきょうします",
+      "accept": [
+        "私は毎日勉強します"
+      ],
+      "template": "everyday-study",
+      "boundaries": [
+        3,
+        4,
+        8,
+        13
+      ]
+    },
+    {
+      "id": "cs-dev-050",
+      "split": "dev",
+      "group": "common-sentence",
+      "reading": "いまはくじじゅうごふんです",
+      "accept": [
+        "今は九時十五分です",
+        "今は9時15分です"
+      ],
+      "template": "time-915",
+      "boundaries": [
+        2,
+        3,
+        5,
+        11
+      ]
+    },
+    {
+      "id": "cs-holdout-001",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "あしたはほっかいどうへいきます",
+      "accept": [
+        "明日は北海道へ行きます"
+      ],
+      "template": "h-travel-hokkaido",
+      "boundaries": [
+        3,
+        4,
+        10,
+        11
+      ]
+    },
+    {
+      "id": "cs-holdout-002",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "でんしゃでおおさかへいきます",
+      "accept": [
+        "電車で大阪へ行きます"
+      ],
+      "template": "h-travel-osaka",
+      "boundaries": [
+        4,
+        5,
+        9,
+        10
+      ]
+    },
+    {
+      "id": "cs-holdout-003",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "くうこうにつきました",
+      "accept": [
+        "空港に着きました"
+      ],
+      "template": "h-airport-arrive",
+      "boundaries": [
+        4,
+        5
+      ]
+    },
+    {
+      "id": "cs-holdout-004",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "りょこうはたのしかったです",
+      "accept": [
+        "旅行は楽しかったです"
+      ],
+      "template": "h-trip-fun",
+      "boundaries": [
+        4,
+        5,
+        11
+      ]
+    },
+    {
+      "id": "cs-holdout-005",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "ほてるのへやはひろいです",
+      "accept": [
+        "ホテルの部屋は広いです"
+      ],
+      "template": "h-hotel-room",
+      "boundaries": [
+        3,
+        4,
+        6,
+        7,
+        10
+      ]
+    },
+    {
+      "id": "cs-holdout-006",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "ゆうびんきょくでてがみをおくります",
+      "accept": [
+        "郵便局で手紙を送ります"
+      ],
+      "template": "h-post-office",
+      "boundaries": [
+        7,
+        8,
+        11,
+        12
+      ]
+    },
+    {
+      "id": "cs-holdout-007",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "ぎんこうはえきのちかくです",
+      "accept": [
+        "銀行は駅の近くです"
+      ],
+      "template": "h-bank-near-station",
+      "boundaries": [
+        4,
+        5,
+        7,
+        8,
+        11
+      ]
+    },
+    {
+      "id": "cs-holdout-008",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "まっすぐあるきます",
+      "accept": [
+        "まっすぐ歩きます"
+      ],
+      "template": "h-road-straight",
+      "boundaries": [
+        4
+      ]
+    },
+    {
+      "id": "cs-holdout-009",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "やまのうえにゆきがあります",
+      "accept": [
+        "山の上に雪があります"
+      ],
+      "template": "h-mountain-snow",
+      "boundaries": [
+        2,
+        3,
+        5,
+        6,
+        8,
+        9
+      ]
+    },
+    {
+      "id": "cs-holdout-010",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "あかいくるまがはしっています",
+      "accept": [
+        "赤い車が走っています"
+      ],
+      "template": "h-red-car",
+      "boundaries": [
+        3,
+        6,
+        7
+      ]
+    },
+    {
+      "id": "cs-holdout-011",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "あしたはしごとをやすみます",
+      "accept": [
+        "明日は仕事を休みます"
+      ],
+      "template": "h-work-rest",
+      "boundaries": [
+        3,
+        4,
+        7,
+        8
+      ]
+    },
+    {
+      "id": "cs-holdout-012",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "かいしゃにでんわをかけました",
+      "accept": [
+        "会社に電話をかけました"
+      ],
+      "template": "h-company-call",
+      "boundaries": [
+        4,
+        5,
+        8,
+        9
+      ]
+    },
+    {
+      "id": "cs-holdout-013",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "ぶちょうにほうこくします",
+      "accept": [
+        "部長に報告します"
+      ],
+      "template": "h-report-manager",
+      "boundaries": [
+        4,
+        5,
+        9
+      ]
+    },
+    {
+      "id": "cs-holdout-014",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "かいぎはさんじからです",
+      "accept": [
+        "会議は三時からです",
+        "会議は3時からです"
+      ],
+      "template": "h-meeting-3",
+      "boundaries": [
+        3,
+        4,
+        7,
+        9
+      ]
+    },
+    {
+      "id": "cs-holdout-015",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "めーるをかきました",
+      "accept": [
+        "メールを書きました"
+      ],
+      "template": "h-email-write",
+      "boundaries": [
+        3,
+        4
+      ]
+    },
+    {
+      "id": "cs-holdout-016",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "しごとがおわりました",
+      "accept": [
+        "仕事が終わりました"
+      ],
+      "template": "h-work-finish",
+      "boundaries": [
+        3,
+        4
+      ]
+    },
+    {
+      "id": "cs-holdout-017",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "あたらしいぱそこんをかいました",
+      "accept": [
+        "新しいパソコンを買いました"
+      ],
+      "template": "h-new-pc",
+      "boundaries": [
+        5,
+        9,
+        10
+      ]
+    },
+    {
+      "id": "cs-holdout-018",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "ちゅうしゃじょうをさがしています",
+      "accept": [
+        "駐車場を探しています"
+      ],
+      "template": "h-parking-search",
+      "boundaries": [
+        8,
+        9
+      ]
+    },
+    {
+      "id": "cs-holdout-019",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "ともだちにめーるをおくりました",
+      "accept": [
+        "友達にメールを送りました"
+      ],
+      "template": "h-friend-mail",
+      "boundaries": [
+        4,
+        5,
+        8,
+        9
+      ]
+    },
+    {
+      "id": "cs-holdout-020",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "らいげつてんきんします",
+      "accept": [
+        "来月転勤します"
+      ],
+      "template": "h-transfer-next-month",
+      "boundaries": [
+        4,
+        8
+      ]
+    },
+    {
+      "id": "cs-holdout-021",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "すーぱーでやさいをかいました",
+      "accept": [
+        "スーパーで野菜を買いました"
+      ],
+      "template": "h-supermarket-veg",
+      "boundaries": [
+        4,
+        5,
+        8,
+        9
+      ]
+    },
+    {
+      "id": "cs-holdout-022",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "くつはいくらですか",
+      "accept": [
+        "靴はいくらですか"
+      ],
+      "template": "h-shoes-price",
+      "boundaries": [
+        2,
+        3,
+        6,
+        8
+      ]
+    },
+    {
+      "id": "cs-holdout-023",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "もうすこしやすいのがいいです",
+      "accept": [
+        "もう少し安いのがいいです"
+      ],
+      "template": "h-slightly-cheap",
+      "boundaries": [
+        5,
+        8,
+        9,
+        10,
+        12
+      ]
+    },
+    {
+      "id": "cs-holdout-024",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "かーどではらいます",
+      "accept": [
+        "カードで払います"
+      ],
+      "template": "h-pay-card",
+      "boundaries": [
+        3,
+        4
+      ]
+    },
+    {
+      "id": "cs-holdout-025",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "おつりをください",
+      "accept": [
+        "お釣りをください"
+      ],
+      "template": "h-change",
+      "boundaries": [
+        3,
+        4
+      ]
+    },
+    {
+      "id": "cs-holdout-026",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "いちえんのけいさんをします",
+      "accept": [
+        "一円の計算をします",
+        "1円の計算をします"
+      ],
+      "template": "h-yen-calc",
+      "boundaries": [
+        4,
+        5,
+        9,
+        10
+      ]
+    },
+    {
+      "id": "cs-holdout-027",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "ほんはいくらでしたか",
+      "accept": [
+        "本はいくらでしたか"
+      ],
+      "template": "h-book-price-past",
+      "boundaries": [
+        2,
+        3,
+        6,
+        9
+      ]
+    },
+    {
+      "id": "cs-holdout-028",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "あたまがいたいです",
+      "accept": [
+        "頭が痛いです"
+      ],
+      "template": "h-headache",
+      "boundaries": [
+        3,
+        4,
+        7
+      ]
+    },
+    {
+      "id": "cs-holdout-029",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "かぜをひきました",
+      "accept": [
+        "風邪を引きました"
+      ],
+      "template": "h-cold",
+      "boundaries": [
+        2,
+        3
+      ]
+    },
+    {
+      "id": "cs-holdout-030",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "びょういんにいきました",
+      "accept": [
+        "病院に行きました"
+      ],
+      "template": "h-hospital",
+      "boundaries": [
+        5,
+        6
+      ]
+    },
+    {
+      "id": "cs-holdout-031",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "よくねむれました",
+      "accept": [
+        "よく眠れました"
+      ],
+      "template": "h-slept-well",
+      "boundaries": [
+        2
+      ]
+    },
+    {
+      "id": "cs-holdout-032",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "くすりをのんでやすみます",
+      "accept": [
+        "薬を飲んで休みます"
+      ],
+      "template": "h-medicine-rest",
+      "boundaries": [
+        3,
+        4,
+        7
+      ]
+    },
+    {
+      "id": "cs-holdout-033",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "たいおんをはかります",
+      "accept": [
+        "体温を測ります"
+      ],
+      "template": "h-temperature",
+      "boundaries": [
+        4,
+        5
+      ]
+    },
+    {
+      "id": "cs-holdout-034",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "げんきになりました",
+      "accept": [
+        "元気になりました"
+      ],
+      "template": "h-get-better",
+      "boundaries": [
+        3,
+        4
+      ]
+    },
+    {
+      "id": "cs-holdout-035",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "はやくよくなってください",
+      "accept": [
+        "早く良くなってください"
+      ],
+      "template": "h-get-well-soon",
+      "boundaries": [
+        3,
+        5,
+        8
+      ]
+    },
+    {
+      "id": "cs-holdout-036",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "しずかにしてください",
+      "accept": [
+        "静かにしてください"
+      ],
+      "template": "h-quiet-please",
+      "boundaries": [
+        4,
+        6
+      ]
+    },
+    {
+      "id": "cs-holdout-037",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "みずをください",
+      "accept": [
+        "水をください"
+      ],
+      "template": "h-water-please",
+      "boundaries": [
+        2,
+        3
+      ]
+    },
+    {
+      "id": "cs-holdout-038",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "まどをしめてください",
+      "accept": [
+        "窓を閉めてください"
+      ],
+      "template": "h-close-window",
+      "boundaries": [
+        2,
+        3,
+        6
+      ]
+    },
+    {
+      "id": "cs-holdout-039",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "もういちどいってください",
+      "accept": [
+        "もう一度言ってください"
+      ],
+      "template": "h-say-again",
+      "boundaries": [
+        2,
+        5,
+        8
+      ]
+    },
+    {
+      "id": "cs-holdout-040",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "ゆっくりはなしてください",
+      "accept": [
+        "ゆっくり話してください"
+      ],
+      "template": "h-speak-slowly",
+      "boundaries": [
+        4,
+        8
+      ]
+    },
+    {
+      "id": "cs-holdout-041",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "ここでまってください",
+      "accept": [
+        "ここで待ってください"
+      ],
+      "template": "h-wait-here",
+      "boundaries": [
+        2,
+        3,
+        6
+      ]
+    },
+    {
+      "id": "cs-holdout-042",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "これをよんでください",
+      "accept": [
+        "これを読んでください"
+      ],
+      "template": "h-read-this",
+      "boundaries": [
+        2,
+        3,
+        6
+      ]
+    },
+    {
+      "id": "cs-holdout-043",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "だいじょうぶですか",
+      "accept": [
+        "大丈夫ですか"
+      ],
+      "template": "h-are-you-ok",
+      "boundaries": [
+        6,
+        8
+      ]
+    },
+    {
+      "id": "cs-holdout-044",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "てつだってもらえますか",
+      "accept": [
+        "手伝ってもらえますか"
+      ],
+      "template": "h-help-me",
+      "boundaries": [
+        5
+      ]
+    },
+    {
+      "id": "cs-holdout-045",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "もういっかいおねがいします",
+      "accept": [
+        "もう一回お願いします"
+      ],
+      "template": "h-one-more-time",
+      "boundaries": [
+        2,
+        6,
+        10
+      ]
+    },
+    {
+      "id": "cs-holdout-046",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "あしたはいいてんきでしょう",
+      "accept": [
+        "明日はいい天気でしょう"
+      ],
+      "template": "h-tomorrow-weather",
+      "boundaries": [
+        3,
+        4,
+        6,
+        9
+      ]
+    },
+    {
+      "id": "cs-holdout-047",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "あさってはやすみです",
+      "accept": [
+        "明後日は休みです"
+      ],
+      "template": "h-day-after-rest",
+      "boundaries": [
+        4,
+        5,
+        8
+      ]
+    },
+    {
+      "id": "cs-holdout-048",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "はやいおかえりをまっています",
+      "accept": [
+        "早いお帰りを待っています"
+      ],
+      "template": "h-wait-return",
+      "boundaries": [
+        3,
+        7,
+        8
+      ]
+    },
+    {
+      "id": "cs-holdout-049",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "えいがをみたいです",
+      "accept": [
+        "映画を見たいです"
+      ],
+      "template": "h-want-watch",
+      "boundaries": [
+        3,
+        4,
+        7
+      ]
+    },
+    {
+      "id": "cs-holdout-050",
+      "split": "holdout",
+      "group": "common-sentence",
+      "reading": "まいにちにほんごをれんしゅうします",
+      "accept": [
+        "毎日日本語を練習します"
+      ],
+      "template": "h-practice-everyday",
+      "boundaries": [
+        4,
+        8,
+        9,
+        14
+      ]
+    },
+    {
+      "id": "ma-dev-001",
+      "split": "dev",
+      "group": "multi-answer",
+      "reading": "はし",
+      "accept": [
+        "橋",
+        "箸",
+        "端"
+      ]
+    },
+    {
+      "id": "ma-dev-002",
+      "split": "dev",
+      "group": "multi-answer",
+      "reading": "あめ",
+      "accept": [
+        "雨",
+        "飴"
+      ]
+    },
+    {
+      "id": "ma-dev-003",
+      "split": "dev",
+      "group": "multi-answer",
+      "reading": "かみ",
+      "accept": [
+        "紙",
+        "神",
+        "髪"
+      ]
+    },
+    {
+      "id": "ma-dev-004",
+      "split": "dev",
+      "group": "multi-answer",
+      "reading": "はな",
+      "accept": [
+        "花",
+        "鼻"
+      ]
+    },
+    {
+      "id": "ma-dev-005",
+      "split": "dev",
+      "group": "multi-answer",
+      "reading": "もも",
+      "accept": [
+        "桃",
+        "腿"
+      ]
+    },
+    {
+      "id": "ma-dev-006",
+      "split": "dev",
+      "group": "multi-answer",
+      "reading": "まち",
+      "accept": [
+        "町",
+        "街"
+      ]
+    },
+    {
+      "id": "ma-dev-007",
+      "split": "dev",
+      "group": "multi-answer",
+      "reading": "しめる",
+      "accept": [
+        "閉める",
+        "締める",
+        "占める",
+        "絞める"
+      ]
+    },
+    {
+      "id": "ma-dev-008",
+      "split": "dev",
+      "group": "multi-answer",
+      "reading": "くらい",
+      "accept": [
+        "暗い",
+        "位"
+      ]
+    },
+    {
+      "id": "ma-holdout-001",
+      "split": "holdout",
+      "group": "multi-answer",
+      "reading": "つる",
+      "accept": [
+        "鶴",
+        "釣る"
+      ]
+    },
+    {
+      "id": "ma-holdout-002",
+      "split": "holdout",
+      "group": "multi-answer",
+      "reading": "あう",
+      "accept": [
+        "会う",
+        "合う"
+      ]
+    },
+    {
+      "id": "ma-holdout-003",
+      "split": "holdout",
+      "group": "multi-answer",
+      "reading": "かえる",
+      "accept": [
+        "帰る",
+        "変える",
+        "返る",
+        "蛙"
+      ]
+    },
+    {
+      "id": "ma-holdout-004",
+      "split": "holdout",
+      "group": "multi-answer",
+      "reading": "さく",
+      "accept": [
+        "咲く",
+        "裂く",
+        "柵"
+      ]
+    },
+    {
+      "id": "ma-holdout-005",
+      "split": "holdout",
+      "group": "multi-answer",
+      "reading": "きる",
+      "accept": [
+        "切る",
+        "着る"
+      ]
+    },
+    {
+      "id": "ma-holdout-006",
+      "split": "holdout",
+      "group": "multi-answer",
+      "reading": "おもい",
+      "accept": [
+        "重い",
+        "思い",
+        "想い"
+      ]
+    },
+    {
+      "id": "inf-dev-001",
+      "split": "dev",
+      "group": "inflection",
+      "reading": "たべました",
+      "accept": [
+        "食べました"
+      ]
+    },
+    {
+      "id": "inf-dev-002",
+      "split": "dev",
+      "group": "inflection",
+      "reading": "のみません",
+      "accept": [
+        "飲みません"
+      ]
+    },
+    {
+      "id": "inf-dev-003",
+      "split": "dev",
+      "group": "inflection",
+      "reading": "いきました",
+      "accept": [
+        "行きました"
+      ]
+    },
+    {
+      "id": "inf-dev-004",
+      "split": "dev",
+      "group": "inflection",
+      "reading": "よみたいです",
+      "accept": [
+        "読みたいです"
+      ]
+    },
+    {
+      "id": "inf-dev-005",
+      "split": "dev",
+      "group": "inflection",
+      "reading": "たかくない",
+      "accept": [
+        "高くない"
+      ]
+    },
+    {
+      "id": "inf-holdout-001",
+      "split": "holdout",
+      "group": "inflection",
+      "reading": "いかなかった",
+      "accept": [
+        "行かなかった"
+      ]
+    },
+    {
+      "id": "inf-holdout-002",
+      "split": "holdout",
+      "group": "inflection",
+      "reading": "たべてください",
+      "accept": [
+        "食べてください"
+      ]
+    },
+    {
+      "id": "inf-holdout-003",
+      "split": "holdout",
+      "group": "inflection",
+      "reading": "よんでいます",
+      "accept": [
+        "読んでいます"
+      ]
+    },
+    {
+      "id": "inf-holdout-004",
+      "split": "holdout",
+      "group": "inflection",
+      "reading": "はしりましょう",
+      "accept": [
+        "走りましょう"
+      ]
+    },
+    {
+      "id": "inf-holdout-005",
+      "split": "holdout",
+      "group": "inflection",
+      "reading": "しずかだった",
+      "accept": [
+        "静かだった"
+      ]
+    },
+    {
+      "id": "loan-dev-001",
+      "split": "dev",
+      "group": "loanword",
+      "reading": "てれび",
+      "accept": [
+        "テレビ"
+      ]
+    },
+    {
+      "id": "loan-dev-002",
+      "split": "dev",
+      "group": "loanword",
+      "reading": "えあこん",
+      "accept": [
+        "エアコン"
+      ]
+    },
+    {
+      "id": "loan-dev-003",
+      "split": "dev",
+      "group": "loanword",
+      "reading": "こんぴゅーたー",
+      "accept": [
+        "コンピューター",
+        "コンピュータ"
+      ]
+    },
+    {
+      "id": "loan-dev-004",
+      "split": "dev",
+      "group": "loanword",
+      "reading": "すぽーつ",
+      "accept": [
+        "スポーツ"
+      ]
+    },
+    {
+      "id": "loan-dev-005",
+      "split": "dev",
+      "group": "loanword",
+      "reading": "れすとらん",
+      "accept": [
+        "レストラン"
+      ]
+    },
+    {
+      "id": "loan-holdout-001",
+      "split": "holdout",
+      "group": "loanword",
+      "reading": "あいすくりーむ",
+      "accept": [
+        "アイスクリーム"
+      ]
+    },
+    {
+      "id": "loan-holdout-002",
+      "split": "holdout",
+      "group": "loanword",
+      "reading": "かめら",
+      "accept": [
+        "カメラ"
+      ]
+    },
+    {
+      "id": "loan-holdout-003",
+      "split": "holdout",
+      "group": "loanword",
+      "reading": "ぴあの",
+      "accept": [
+        "ピアノ"
+      ]
+    },
+    {
+      "id": "loan-holdout-004",
+      "split": "holdout",
+      "group": "loanword",
+      "reading": "じーんず",
+      "accept": [
+        "ジーンズ"
+      ]
+    },
+    {
+      "id": "loan-holdout-005",
+      "split": "holdout",
+      "group": "loanword",
+      "reading": "ぼーるぺん",
+      "accept": [
+        "ボールペン"
+      ]
+    },
+    {
+      "id": "name-dev-001",
+      "split": "dev",
+      "group": "name",
+      "reading": "たなか",
+      "accept": [
+        "田中"
+      ]
+    },
+    {
+      "id": "name-dev-002",
+      "split": "dev",
+      "group": "name",
+      "reading": "すずき",
+      "accept": [
+        "鈴木"
+      ]
+    },
+    {
+      "id": "name-dev-003",
+      "split": "dev",
+      "group": "name",
+      "reading": "やまだ",
+      "accept": [
+        "山田"
+      ]
+    },
+    {
+      "id": "name-dev-004",
+      "split": "dev",
+      "group": "name",
+      "reading": "さとう",
+      "accept": [
+        "佐藤"
+      ]
+    },
+    {
+      "id": "name-dev-005",
+      "split": "dev",
+      "group": "name",
+      "reading": "たかはし",
+      "accept": [
+        "高橋"
+      ]
+    },
+    {
+      "id": "name-holdout-001",
+      "split": "holdout",
+      "group": "name",
+      "reading": "わたなべ",
+      "accept": [
+        "渡辺",
+        "渡邊"
+      ]
+    },
+    {
+      "id": "name-holdout-002",
+      "split": "holdout",
+      "group": "name",
+      "reading": "なかむら",
+      "accept": [
+        "中村"
+      ]
+    },
+    {
+      "id": "name-holdout-003",
+      "split": "holdout",
+      "group": "name",
+      "reading": "こばやし",
+      "accept": [
+        "小林"
+      ]
+    },
+    {
+      "id": "name-holdout-004",
+      "split": "holdout",
+      "group": "name",
+      "reading": "さっぽろ",
+      "accept": [
+        "札幌"
+      ]
+    },
+    {
+      "id": "name-holdout-005",
+      "split": "holdout",
+      "group": "name",
+      "reading": "ふくおか",
+      "accept": [
+        "福岡"
+      ]
+    },
+    {
+      "id": "mix-dev-001",
+      "split": "dev",
+      "group": "mixed-unknown",
+      "reading": "ぞるてぃあをみます",
+      "accept": [
+        "ゾルティアを見ます"
+      ]
+    },
+    {
+      "id": "mix-dev-002",
+      "split": "dev",
+      "group": "mixed-unknown",
+      "reading": "じょるじゅをよびます",
+      "accept": [
+        "ジョルジュを呼びます"
+      ]
+    },
+    {
+      "id": "mix-dev-003",
+      "split": "dev",
+      "group": "mixed-unknown",
+      "reading": "えっふぇるをみあげます",
+      "accept": [
+        "エッフェルを見上げます"
+      ]
+    },
+    {
+      "id": "mix-dev-004",
+      "split": "dev",
+      "group": "mixed-unknown",
+      "reading": "まりおのげーむをします",
+      "accept": [
+        "マリオのゲームをします"
+      ]
+    },
+    {
+      "id": "mix-dev-005",
+      "split": "dev",
+      "group": "mixed-unknown",
+      "reading": "くろえのほんをよみます",
+      "accept": [
+        "クロエの本を読みます"
+      ]
+    },
+    {
+      "id": "mix-holdout-001",
+      "split": "holdout",
+      "group": "mixed-unknown",
+      "reading": "ぽけもんのげーむをかいます",
+      "accept": [
+        "ポケモンのゲームを買います"
+      ]
+    },
+    {
+      "id": "mix-holdout-002",
+      "split": "holdout",
+      "group": "mixed-unknown",
+      "reading": "くれよんしんちゃんのえいがをみます",
+      "accept": [
+        "クレヨンしんちゃんの映画を見ます"
+      ]
+    },
+    {
+      "id": "mix-holdout-003",
+      "split": "holdout",
+      "group": "mixed-unknown",
+      "reading": "らぷんつぇるをよみます",
+      "accept": [
+        "ラプンツェルを読みます"
+      ]
+    },
+    {
+      "id": "mix-holdout-004",
+      "split": "holdout",
+      "group": "mixed-unknown",
+      "reading": "しゃんぱんをのんでみます",
+      "accept": [
+        "シャンパンを飲んでみます"
+      ]
+    },
+    {
+      "id": "mix-holdout-005",
+      "split": "holdout",
+      "group": "mixed-unknown",
+      "reading": "ばーすでーけーきをつくります",
+      "accept": [
+        "バースデーケーキを作ります"
+      ]
+    },
+    {
+      "id": "sym-dev-001",
+      "split": "dev",
+      "group": "symbol",
+      "reading": "かっこ",
+      "accept": [
+        "()",
+        "（）"
+      ]
+    },
+    {
+      "id": "sym-dev-002",
+      "split": "dev",
+      "group": "symbol",
+      "reading": "まる",
+      "accept": [
+        "○",
+        "〇"
+      ]
+    },
+    {
+      "id": "sym-dev-003",
+      "split": "dev",
+      "group": "symbol",
+      "reading": "はてな",
+      "accept": [
+        "(?)",
+        "？",
+        "?"
+      ]
+    },
+    {
+      "id": "sym-dev-004",
+      "split": "dev",
+      "group": "symbol",
+      "reading": "やじるし",
+      "accept": [
+        "→",
+        "➧"
+      ]
+    },
+    {
+      "id": "sym-dev-005",
+      "split": "dev",
+      "group": "symbol",
+      "reading": "くろまる",
+      "accept": [
+        "●"
+      ]
+    },
+    {
+      "id": "sym-holdout-001",
+      "split": "holdout",
+      "group": "symbol",
+      "reading": "ぱーせんと",
+      "accept": [
+        "%",
+        "％"
+      ]
+    },
+    {
+      "id": "sym-holdout-002",
+      "split": "holdout",
+      "group": "symbol",
+      "reading": "いこーる",
+      "accept": [
+        "＝",
+        "="
+      ]
+    },
+    {
+      "id": "sym-holdout-003",
+      "split": "holdout",
+      "group": "symbol",
+      "reading": "まいなす",
+      "accept": [
+        "-",
+        "−",
+        "－"
+      ]
+    },
+    {
+      "id": "sym-holdout-004",
+      "split": "holdout",
+      "group": "symbol",
+      "reading": "ぷらす",
+      "accept": [
+        "+",
+        "＋"
+      ]
+    },
+    {
+      "id": "sym-holdout-005",
+      "split": "holdout",
+      "group": "symbol",
+      "reading": "あっと",
+      "accept": [
+        "@",
+        "＠"
+      ]
+    }
+  ]
+}

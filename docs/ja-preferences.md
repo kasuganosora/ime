@@ -1,6 +1,7 @@
 # Sora 日语偏好字段与设置页
 
-日期：2026-12-31。此记录覆盖 M4 的偏好前置工作；桌面输入源接线仍未完成。
+日期：2026-12-31。此记录覆盖 M4 的偏好字段与设置页；桌面输入源接线已完成，
+见 [ja-linux-fcitx5.md](ja-linux-fcitx5.md) 与 [ja-linux-ibus.md](ja-linux-ibus.md)。
 
 ## JSON 字段
 
@@ -70,9 +71,15 @@ cd cmd/sora-preferences && go test ./...
 - 未变默认值保留手工切换、默认变化重置、冻结候选不重排、非法页码不改变状态
 - 9 个设置页 headless 测试，包括日语页开关/滑条和保存后回读
 
+## 桌面入口接线
+
+- Fcitx5 与 IBus 日语包装器都读取/热重载这些字段并调用
+  `ime_session_load_preferences`；`ja_english`、`ja_ascii_punctuation`、
+  `ja_full_width`、`ja_page_size`、`ja_show_reading` 均有真实 D-Bus 热重载
+  测试与恢复默认测试。
+- 两个入口都按语言维护直接英文/偏好加载状态；中文偏好与中日各自的手工切换不被
+  对方覆盖。
+
 ## 尚未完成
 
-- Fcitx5 日语包装器已读取/热重载这些字段并调用 `ime_session_load_preferences`，
-  见 [ja-linux-fcitx5.md](ja-linux-fcitx5.md)；IBus 尚未接入；
-- `ja_english` 与日英切换已在 Fcitx5 包装器落地并通过偏好热重载测试；IBus 仍未接入；
 - 主包/可选数据包、manifest/NOTICE 与发布级验收。

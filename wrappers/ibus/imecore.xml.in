@@ -23,5 +23,19 @@
             <symbol>中</symbol>
             <icon_prop_key>InputMode</icon_prop_key>
         </engine>
+        <engine>
+            <name>sora-ja</name>
+            <setup>@PREFERENCES_EXEC@</setup>
+            <language>ja</language>
+            <license>GPL-3.0</license>
+            <author>Sora</author>
+            <icon>@ICON_PATH@</icon>
+            <layout>default</layout>
+            <longname>Sora 日本語</longname>
+            <description>Sora Japanese</description>
+            <rank>80</rank>
+            <symbol>日</symbol>
+            <icon_prop_key>InputMode</icon_prop_key>
+        </engine>
     </engines>
 </component>

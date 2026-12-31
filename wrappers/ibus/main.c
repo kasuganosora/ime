@@ -24,7 +24,7 @@ static gboolean on_unix_signal(gpointer user_data) {
  * desktop focus and a real text field both arrive as a bare FocusIn. */
 static IBusEngine *create_engine(IBusFactory *factory, const gchar *name, gpointer unused) {
     (void)unused;
-    if (g_strcmp0(name, "sora") != 0) {
+    if (g_strcmp0(name, "sora") != 0 && g_strcmp0(name, "sora-ja") != 0) {
         return NULL;
     }
     static guint next_id;

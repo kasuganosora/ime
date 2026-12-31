@@ -34,6 +34,7 @@ typedef struct {
 
 struct _IBusImecoreEngine {
     IBusEngine parent;
+    ime_language_t language;
     ime_session_t session;
     gchar *preceding;
     gchar *client;
@@ -45,6 +46,10 @@ struct _IBusImecoreEngine {
     guint pending_shift;
     gint64 pending_shift_us;
     guint64 pref_gen;
+    gboolean ja_passthrough;
+    gboolean ui_visible;
+    guint64 ui_generation;
+    guint ui_candidate_count;
 
     IBusPropList *prop_list;
     IBusProperty *prop_input_mode;
@@ -65,6 +70,9 @@ static ime_engine_t g_engine = IME_INVALID_HANDLE;
 static gboolean g_direct = FALSE;
 static gboolean g_options_loaded = FALSE;
 static ime_desktop_options_t options = {0, 0, 0, 1, 1};
+static gboolean g_ja_direct = FALSE;
+static gboolean g_ja_options_loaded = FALSE;
+static ime_desktop_options_t g_ja_options = {0, 0, 0, 1, 1};
 static GPtrArray *g_instances = NULL;
 
 #define SYNC_LOAD_BUDGET_US (35 * G_TIME_SPAN_MILLISECOND)
@@ -77,6 +85,23 @@ static gboolean g_setup_waiting = FALSE;
 static gboolean g_shutting_down = FALSE;
 static ime_engine_t g_loaded_pending = IME_INVALID_HANDLE;
 static guint g_publish_idle_id = 0;
+
+typedef enum {
+    JA_UNLOADED,
+    JA_LOADING,
+    JA_READY,
+    JA_FAILED,
+    JA_CLOSED
+} JaLoadState;
+
+static gchar *g_ja_data_dir = NULL;
+static JaLoadState g_ja_state = JA_UNLOADED;
+static GMutex g_ja_mu;
+static GThread *g_ja_load_thread = NULL;
+static gboolean g_ja_load_finished = FALSE;
+static gboolean g_ja_shutting_down = FALSE;
+static guint g_ja_publish_idle_id = 0;
+static gchar *g_ja_error = NULL;
 
 static GFileMonitor *g_pref_monitor = NULL;
 static PrefStamp g_pref_stamp = {0};
@@ -93,6 +118,12 @@ static void register_properties(IBusImecoreEngine *engine);
 static void maybe_reload_preferences(IBusImecoreEngine *active, gboolean force);
 static void maybe_reload_custom_dict(gboolean force);
 static gboolean session_actively_editing(IBusImecoreEngine *engine);
+static gboolean ja_ready(void);
+static gboolean language_ready(ime_language_t language);
+static gboolean ensure_session(IBusImecoreEngine *engine);
+static void ensure_ja_load_started(gboolean retry_failed);
+static gboolean publish_ja_loaded_idle(gpointer unused);
+static void publish_ja_loaded_result(void);
 
 static gboolean data_dir_ready(const gchar *dir) {
     if (dir == NULL || dir[0] == '\0') {
@@ -132,6 +163,46 @@ static gchar *default_data_dir(void) {
     }
     g_free(user_dir);
     return g_strdup("/usr/share/imecore");
+}
+
+static gboolean ja_data_dir_ready(const gchar *dir) {
+    if (dir == NULL || dir[0] == '\0') {
+        return FALSE;
+    }
+    gchar *manifest = g_build_filename(dir, "manifest.json", NULL);
+    gboolean ready = g_file_test(manifest, G_FILE_TEST_IS_REGULAR);
+    g_free(manifest);
+    return ready;
+}
+
+static gchar *resolve_ja_data_dir(void) {
+    const gchar *override = g_getenv("SORA_JA_DATA_DIR");
+    if (override != NULL && override[0] != '\0') {
+        return g_strdup(override);
+    }
+    const gchar *system_dirs[] = {"/usr/share/imecore/ja",
+                                  "/usr/local/share/imecore/ja",
+                                  NULL};
+    for (int i = 0; system_dirs[i] != NULL; i++) {
+        if (ja_data_dir_ready(system_dirs[i])) {
+            return g_strdup(system_dirs[i]);
+        }
+    }
+    const gchar *xdg = g_getenv("XDG_DATA_HOME");
+    gchar *user_dir = NULL;
+    if (xdg != NULL && xdg[0] != '\0') {
+        user_dir = g_build_filename(xdg, "imecore", "ja", NULL);
+    } else {
+        const gchar *home = g_get_home_dir();
+        if (home != NULL && home[0] != '\0') {
+            user_dir = g_build_filename(home, ".local", "share", "imecore", "ja", NULL);
+        }
+    }
+    if (user_dir != NULL && ja_data_dir_ready(user_dir)) {
+        return user_dir;
+    }
+    g_free(user_dir);
+    return g_strdup("/usr/share/imecore/ja");
 }
 
 static gchar *default_user_dict_path(void) {
@@ -221,6 +292,21 @@ static gboolean dict_ready(void) {
     return g_engine != IME_INVALID_HANDLE;
 }
 
+static JaLoadState ja_state_get(void) {
+    g_mutex_lock(&g_ja_mu);
+    JaLoadState state = g_ja_state;
+    g_mutex_unlock(&g_ja_mu);
+    return state;
+}
+
+static gboolean ja_ready(void) {
+    return g_engine != IME_INVALID_HANDLE && ja_state_get() == JA_READY;
+}
+
+static gboolean language_ready(ime_language_t language) {
+    return language == IME_LANGUAGE_JA ? ja_ready() : dict_ready();
+}
+
 static gboolean bypass_purpose(IBusImecoreEngine *engine) {
     switch (engine->purpose) {
     case IBUS_INPUT_PURPOSE_PASSWORD:
@@ -235,8 +321,24 @@ static gboolean bypass_purpose(IBusImecoreEngine *engine) {
     }
 }
 
+static gboolean language_direct(ime_language_t language) {
+    return language == IME_LANGUAGE_JA ? g_ja_direct : g_direct;
+}
+
+static void set_language_direct(ime_language_t language, gboolean direct) {
+    if (language == IME_LANGUAGE_JA) {
+        g_ja_direct = direct;
+    } else {
+        g_direct = direct;
+    }
+}
+
+static const ime_desktop_options_t *language_options(ime_language_t language) {
+    return language == IME_LANGUAGE_JA ? &g_ja_options : &options;
+}
+
 static gboolean direct_input(IBusImecoreEngine *engine) {
-    return g_direct || bypass_purpose(engine);
+    return language_direct(engine->language) || bypass_purpose(engine);
 }
 
 static gboolean text_input_focused(IBusImecoreEngine *engine) {
@@ -252,6 +354,7 @@ static void enter_direct(IBusImecoreEngine *engine) {
     if (engine->session != IME_INVALID_HANDLE) {
         ime_session_reset(engine->session);
     }
+    engine->ja_passthrough = FALSE;
     hide_ui(IBUS_ENGINE(engine));
 }
 
@@ -302,15 +405,48 @@ static void apply_preferences_to_instance(IBusImecoreEngine *inst, gboolean upda
     ime_desktop_options_t next;
     if (ime_session_load_preferences(inst->session, &next) == IME_OK) {
         if (update_global_mode) {
-            if (!g_options_loaded || next.english != options.english ||
-                (!next.shift_switch && !next.ctrl_space_switch)) {
-                g_direct = next.english != 0;
+            if (inst->language == IME_LANGUAGE_JA) {
+                if (!g_ja_options_loaded || next.english != g_ja_options.english ||
+                    (!next.shift_switch && !next.ctrl_space_switch)) {
+                    g_ja_direct = next.english != 0;
+                }
+                g_ja_options = next;
+                g_ja_options_loaded = TRUE;
+            } else {
+                if (!g_options_loaded || next.english != options.english ||
+                    (!next.shift_switch && !next.ctrl_space_switch)) {
+                    g_direct = next.english != 0;
+                }
+                options = next;
+                g_options_loaded = TRUE;
             }
-            options = next;
-            g_options_loaded = TRUE;
         }
         inst->pref_gen = g_pref_gen;
     }
+}
+
+static gboolean ensure_session(IBusImecoreEngine *engine) {
+    if (engine == NULL) {
+        return FALSE;
+    }
+    if (engine->session != IME_INVALID_HANDLE) {
+        return TRUE;
+    }
+    if (!language_ready(engine->language)) {
+        return FALSE;
+    }
+    if (engine->language == IME_LANGUAGE_JA) {
+        engine->session = ime_session_new_language(g_engine, IME_LANGUAGE_JA);
+    } else {
+        engine->session = ime_session_new(g_engine);
+    }
+    if (engine->session == IME_INVALID_HANDLE) {
+        return FALSE;
+    }
+    ime_session_set_private(engine->session,
+                            (engine->hints & IBUS_INPUT_HINT_PRIVATE) != 0);
+    apply_preferences_to_instance(engine, TRUE);
+    return TRUE;
 }
 
 static void maybe_reload_preferences(IBusImecoreEngine *active, gboolean force) {
@@ -323,24 +459,32 @@ static void maybe_reload_preferences(IBusImecoreEngine *active, gboolean force) 
     if (file_changed) {
         g_pref_stamp = cur;
         g_pref_gen++;
-        gboolean updated_global = FALSE;
+        gboolean updated_zh = FALSE;
+        gboolean updated_ja = FALSE;
         if (g_instances != NULL) {
             for (guint i = 0; i < g_instances->len; i++) {
                 IBusImecoreEngine *inst = g_ptr_array_index(g_instances, i);
-                apply_preferences_to_instance(inst, !updated_global);
-                updated_global = TRUE;
+                if (inst->session != IME_INVALID_HANDLE) {
+                    gboolean *updated =
+                        inst->language == IME_LANGUAGE_JA ? &updated_ja : &updated_zh;
+                    apply_preferences_to_instance(inst, !*updated);
+                    *updated = TRUE;
+                }
                 if (direct_input(inst)) {
                     enter_direct(inst);
                 } else if (text_input_focused(inst)) {
                     update_ui(inst);
                 }
-                sync_properties(inst, TRUE);
+                sync_properties(inst, text_input_focused(inst));
             }
         }
         return;
     }
     if (active != NULL && active->session != IME_INVALID_HANDLE && active->pref_gen != g_pref_gen) {
-        apply_preferences_to_instance(active, !g_options_loaded);
+        gboolean loaded = active->language == IME_LANGUAGE_JA
+                              ? g_ja_options_loaded
+                              : g_options_loaded;
+        apply_preferences_to_instance(active, !loaded);
         sync_properties(active, TRUE);
     }
 }
@@ -359,6 +503,9 @@ static void maybe_reload_custom_dict(gboolean force) {
     if (g_instances != NULL) {
         for (guint i = 0; i < g_instances->len; i++) {
             IBusImecoreEngine *inst = g_ptr_array_index(g_instances, i);
+            if (inst->language != IME_LANGUAGE_ZH_HANS) {
+                continue;
+            }
             if (inst->session == IME_INVALID_HANDLE || !text_input_focused(inst) || direct_input(inst)) {
                 continue;
             }
@@ -386,7 +533,10 @@ static void sync_instance_preferences_if_needed(IBusImecoreEngine *engine) {
         return;
     }
     if (dict_ready() && engine != NULL && engine->session != IME_INVALID_HANDLE && engine->pref_gen != g_pref_gen) {
-        apply_preferences_to_instance(engine, !g_options_loaded);
+        gboolean loaded = engine->language == IME_LANGUAGE_JA
+                              ? g_ja_options_loaded
+                              : g_options_loaded;
+        apply_preferences_to_instance(engine, !loaded);
         sync_properties(engine, TRUE);
     }
 }
@@ -471,14 +621,18 @@ static void take_and_publish_loaded_engine(void) {
 
     g_engine = loaded;
     read_custom_dict_stamp(&g_custom_dict_stamp);
+    gboolean has_ja = FALSE;
     if (g_instances != NULL) {
         for (guint i = 0; i < g_instances->len; i++) {
             IBusImecoreEngine *inst = g_ptr_array_index(g_instances, i);
-            if (inst->session == IME_INVALID_HANDLE) {
-                inst->session = ime_session_new(g_engine);
-                ime_session_set_private(inst->session, (inst->hints & IBUS_INPUT_HINT_PRIVATE) != 0);
+            if (inst->language == IME_LANGUAGE_JA) {
+                has_ja = TRUE;
             }
+            ensure_session(inst);
         }
+    }
+    if (has_ja) {
+        ensure_ja_load_started(FALSE);
     }
     maybe_reload_preferences(NULL, TRUE);
     if (g_instances != NULL) {
@@ -490,7 +644,11 @@ static void take_and_publish_loaded_engine(void) {
                 sync_properties(inst, FALSE);
             }
             if (text_input_focused(inst) && !direct_input(inst)) {
-                refresh_context(inst);
+                if (inst->language == IME_LANGUAGE_ZH_HANS) {
+                    refresh_context(inst);
+                }
+                update_ui(inst);
+            } else if (inst->language == IME_LANGUAGE_JA && text_input_focused(inst)) {
                 update_ui(inst);
             }
         }
@@ -501,6 +659,117 @@ static gboolean publish_loaded_engine_idle(gpointer unused) {
     (void)unused;
     take_and_publish_loaded_engine();
     return G_SOURCE_REMOVE;
+}
+
+static gpointer ja_load_thread(gpointer unused) {
+    (void)unused;
+    ime_status_t status = ime_engine_load_japanese(g_engine, g_ja_data_dir);
+    char err[256] = {0};
+    if (status != IME_OK) {
+        ime_last_error(err, sizeof(err));
+    }
+    g_mutex_lock(&g_ja_mu);
+    g_clear_pointer(&g_ja_error, g_free);
+    if (g_ja_shutting_down) {
+        g_ja_state = JA_CLOSED;
+    } else if (status == IME_OK) {
+        g_ja_state = JA_READY;
+    } else {
+        g_ja_state = JA_FAILED;
+        g_ja_error = g_strdup(err[0] != '\0' ? err : "failed to load Japanese pack");
+    }
+    g_ja_load_finished = TRUE;
+    if (g_ja_publish_idle_id == 0 && !g_ja_shutting_down) {
+        g_ja_publish_idle_id = g_idle_add(publish_ja_loaded_idle, NULL);
+    }
+    g_mutex_unlock(&g_ja_mu);
+    return NULL;
+}
+
+static void publish_ja_loaded_result(void) {
+    if (g_instances == NULL) {
+        return;
+    }
+    for (guint i = 0; i < g_instances->len; i++) {
+        IBusImecoreEngine *inst = g_ptr_array_index(g_instances, i);
+        if (inst->language != IME_LANGUAGE_JA) {
+            continue;
+        }
+        ensure_session(inst);
+        if (inst->props_registered) {
+            register_properties(inst);
+        } else {
+            sync_properties(inst, FALSE);
+        }
+        if (text_input_focused(inst)) {
+            update_ui(inst);
+        }
+    }
+}
+
+static gboolean publish_ja_loaded_idle(gpointer unused) {
+    (void)unused;
+    GThread *thread = NULL;
+    gboolean shutting_down = FALSE;
+    g_mutex_lock(&g_ja_mu);
+    g_ja_publish_idle_id = 0;
+    if (g_ja_load_finished && g_ja_load_thread != NULL) {
+        thread = g_ja_load_thread;
+        g_ja_load_thread = NULL;
+        g_ja_load_finished = FALSE;
+    }
+    shutting_down = g_ja_shutting_down;
+    g_mutex_unlock(&g_ja_mu);
+    if (thread != NULL) {
+        g_thread_join(thread);
+    }
+    if (!shutting_down) {
+        publish_ja_loaded_result();
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static void ensure_ja_load_started(gboolean retry_failed) {
+    if (g_engine == IME_INVALID_HANDLE) {
+        return;
+    }
+    GThread *previous = NULL;
+    g_mutex_lock(&g_ja_mu);
+    if (g_ja_state == JA_LOADING || g_ja_state == JA_READY ||
+        g_ja_state == JA_CLOSED || g_ja_shutting_down) {
+        g_mutex_unlock(&g_ja_mu);
+        return;
+    }
+    if (g_ja_state == JA_FAILED && !retry_failed) {
+        g_mutex_unlock(&g_ja_mu);
+        return;
+    }
+    if (g_ja_load_thread != NULL && g_ja_load_finished) {
+        previous = g_ja_load_thread;
+        g_ja_load_thread = NULL;
+        g_ja_load_finished = FALSE;
+    }
+    if (previous != NULL) {
+        g_mutex_unlock(&g_ja_mu);
+        g_thread_join(previous);
+        g_mutex_lock(&g_ja_mu);
+        if (g_ja_shutting_down) {
+            g_mutex_unlock(&g_ja_mu);
+            return;
+        }
+    }
+    g_ja_state = JA_LOADING;
+    g_clear_pointer(&g_ja_error, g_free);
+    g_ja_load_finished = FALSE;
+    g_ja_load_thread = g_thread_new("imecore-ja-loader", ja_load_thread, NULL);
+    if (g_ja_load_thread == NULL) {
+        g_ja_state = JA_FAILED;
+        g_ja_error = g_strdup("failed to start Japanese loader");
+        if (g_ja_publish_idle_id == 0) {
+            g_ja_publish_idle_id = g_idle_add(publish_ja_loaded_idle, NULL);
+        }
+    }
+    g_mutex_unlock(&g_ja_mu);
 }
 
 static gpointer load_dicts_thread(gpointer unused) {
@@ -568,6 +837,14 @@ gboolean ibus_imecore_engine_setup(void) {
     if (g_instances == NULL) {
         g_instances = g_ptr_array_new();
     }
+    g_clear_pointer(&g_ja_data_dir, g_free);
+    g_ja_data_dir = resolve_ja_data_dir();
+    g_mutex_lock(&g_ja_mu);
+    g_ja_shutting_down = FALSE;
+    g_ja_state = JA_UNLOADED;
+    g_ja_load_finished = FALSE;
+    g_clear_pointer(&g_ja_error, g_free);
+    g_mutex_unlock(&g_ja_mu);
 
     gchar *pref_path = preferences_file_path();
     if (pref_path != NULL) {
@@ -625,6 +902,24 @@ gboolean ibus_imecore_engine_setup(void) {
 }
 
 void ibus_imecore_engine_teardown(void) {
+    g_mutex_lock(&g_ja_mu);
+    g_ja_shutting_down = TRUE;
+    if (g_ja_publish_idle_id != 0) {
+        g_source_remove(g_ja_publish_idle_id);
+        g_ja_publish_idle_id = 0;
+    }
+    GThread *ja_thread = g_ja_load_thread;
+    g_ja_load_thread = NULL;
+    g_mutex_unlock(&g_ja_mu);
+    if (ja_thread != NULL) {
+        g_thread_join(ja_thread);
+    }
+    g_mutex_lock(&g_ja_mu);
+    g_ja_state = JA_CLOSED;
+    g_clear_pointer(&g_ja_error, g_free);
+    g_mutex_unlock(&g_ja_mu);
+    g_clear_pointer(&g_ja_data_dir, g_free);
+
     g_mutex_lock(&g_load_mu);
     g_shutting_down = TRUE;
     if (g_publish_idle_id != 0) {
@@ -709,6 +1004,36 @@ static void sync_properties(IBusImecoreEngine *engine, gboolean emit_update) {
     if (engine == NULL || engine->prop_list == NULL) {
         return;
     }
+    if (engine->language == IME_LANGUAGE_JA) {
+        gboolean ready = ja_ready() && engine->session != IME_INVALID_HANDLE;
+        gboolean locked_purpose = bypass_purpose(engine);
+        gboolean direct = ready && direct_input(engine);
+        int32_t fw = 0, ap = 0;
+        if (ready) {
+            ime_session_get_modes(engine->session, &fw, &ap, NULL);
+        }
+        const gchar *mode_label = "日本語モード";
+        if (!ready) {
+            mode_label = ja_state_get() == JA_FAILED
+                             ? "日本語モード (辞書読込失敗)"
+                             : "日本語モード (辞書読み込み中…)";
+        } else if (direct) {
+            mode_label = "英文モード";
+        }
+        sync_single_prop(engine, engine->prop_input_mode, mode_label,
+                         direct ? "英" : "日",
+                         ready ? (direct ? !locked_purpose : TRUE) : FALSE,
+                         emit_update);
+        sync_single_prop(engine, engine->prop_punct,
+                         (ap || direct) ? "ASCII 句読点 (,.)" : "日本語句読点 (、。)",
+                         (ap || direct) ? ",." : "、。",
+                         ready && !direct, emit_update);
+        sync_single_prop(engine, engine->prop_width,
+                         fw ? "全角文字" : "半角文字",
+                         fw ? "全" : "半",
+                         ready && !direct, emit_update);
+        return;
+    }
     gboolean ready = dict_ready() && engine->session != IME_INVALID_HANDLE;
     gboolean locked_purpose = bypass_purpose(engine);
     gboolean direct = direct_input(engine);
@@ -758,53 +1083,56 @@ static void register_properties(IBusImecoreEngine *engine) {
 }
 
 static void init_properties(IBusImecoreEngine *engine) {
+    gboolean ja = engine->language == IME_LANGUAGE_JA;
     engine->prop_list = ibus_prop_list_new();
     g_object_ref_sink(engine->prop_list);
 
     engine->prop_input_mode = ibus_property_new("InputMode",
                                                 PROP_TYPE_NORMAL,
-                                                ibus_text_new_from_static_string("中文模式"),
+                                                ibus_text_new_from_static_string(ja ? "日本語モード" : "中文模式"),
                                                 NULL,
-                                                ibus_text_new_from_static_string("切换中英文 (Shift / Ctrl+Space)"),
+                                                ibus_text_new_from_static_string(ja ? "日本語/英語の切替 (Shift / Ctrl+Space)" : "切换中英文 (Shift / Ctrl+Space)"),
                                                 TRUE,
                                                 TRUE,
                                                 PROP_STATE_UNCHECKED,
                                                 NULL);
     g_object_ref_sink(engine->prop_input_mode);
-    ibus_property_set_symbol(engine->prop_input_mode, ibus_text_new_from_static_string("中"));
+    ibus_property_set_symbol(engine->prop_input_mode, ibus_text_new_from_static_string(ja ? "日" : "中"));
     ibus_prop_list_append(engine->prop_list, engine->prop_input_mode);
 
-    engine->prop_trad = ibus_property_new("TradMode",
-                                          PROP_TYPE_NORMAL,
-                                          ibus_text_new_from_static_string("简体中文"),
-                                          NULL,
-                                          ibus_text_new_from_static_string("切换简繁体 (Ctrl+Shift+F)"),
-                                          TRUE,
-                                          TRUE,
-                                          PROP_STATE_UNCHECKED,
-                                          NULL);
-    g_object_ref_sink(engine->prop_trad);
-    ibus_property_set_symbol(engine->prop_trad, ibus_text_new_from_static_string("简"));
-    ibus_prop_list_append(engine->prop_list, engine->prop_trad);
+    if (!ja) {
+        engine->prop_trad = ibus_property_new("TradMode",
+                                              PROP_TYPE_NORMAL,
+                                              ibus_text_new_from_static_string("简体中文"),
+                                              NULL,
+                                              ibus_text_new_from_static_string("切换简繁体 (Ctrl+Shift+F)"),
+                                              TRUE,
+                                              TRUE,
+                                              PROP_STATE_UNCHECKED,
+                                              NULL);
+        g_object_ref_sink(engine->prop_trad);
+        ibus_property_set_symbol(engine->prop_trad, ibus_text_new_from_static_string("简"));
+        ibus_prop_list_append(engine->prop_list, engine->prop_trad);
+    }
 
     engine->prop_punct = ibus_property_new("PunctMode",
                                            PROP_TYPE_NORMAL,
-                                           ibus_text_new_from_static_string("中文标点 (，。)"),
+                                           ibus_text_new_from_static_string(ja ? "日本語句読点 (、。)" : "中文标点 (，。)"),
                                            NULL,
-                                           ibus_text_new_from_static_string("切换中英文标点 (Ctrl+.)"),
+                                           ibus_text_new_from_static_string(ja ? "句読点の切替 (Ctrl+.)" : "切换中英文标点 (Ctrl+.)"),
                                            TRUE,
                                            TRUE,
                                            PROP_STATE_UNCHECKED,
                                            NULL);
     g_object_ref_sink(engine->prop_punct);
-    ibus_property_set_symbol(engine->prop_punct, ibus_text_new_from_static_string("，。"));
+    ibus_property_set_symbol(engine->prop_punct, ibus_text_new_from_static_string(ja ? "、。" : "，。"));
     ibus_prop_list_append(engine->prop_list, engine->prop_punct);
 
     engine->prop_width = ibus_property_new("WidthMode",
                                            PROP_TYPE_NORMAL,
-                                           ibus_text_new_from_static_string("半角字符"),
+                                           ibus_text_new_from_static_string(ja ? "半角文字" : "半角字符"),
                                            NULL,
-                                           ibus_text_new_from_static_string("切换全半角 (Shift+Space)"),
+                                           ibus_text_new_from_static_string(ja ? "全角/半角の切替 (Shift+Space)" : "切换全半角 (Shift+Space)"),
                                            TRUE,
                                            TRUE,
                                            PROP_STATE_UNCHECKED,
@@ -826,9 +1154,9 @@ static void init_properties(IBusImecoreEngine *engine) {
 
     engine->prop_setup = ibus_property_new("Setup",
                                            PROP_TYPE_NORMAL,
-                                           ibus_text_new_from_static_string("Sora 首选项…"),
+                                           ibus_text_new_from_static_string(ja ? "Sora 設定…" : "Sora 首选项…"),
                                            resolve_icon_path(),
-                                           ibus_text_new_from_static_string("打开 Sora 首选项"),
+                                           ibus_text_new_from_static_string(ja ? "Sora の設定を開く" : "打开 Sora 首选项"),
                                            TRUE,
                                            TRUE,
                                            PROP_STATE_UNCHECKED,
@@ -838,6 +1166,9 @@ static void init_properties(IBusImecoreEngine *engine) {
 }
 
 static void refresh_context(IBusImecoreEngine *engine) {
+    if (engine->language == IME_LANGUAGE_JA) {
+        return;
+    }
     if (!text_input_focused(engine) || direct_input(engine) || engine->session == IME_INVALID_HANDLE) {
         return;
     }
@@ -854,6 +1185,12 @@ static void refresh_context(IBusImecoreEngine *engine) {
 }
 
 static void hide_ui(IBusEngine *engine) {
+    if (engine != NULL) {
+        IBusImecoreEngine *inst = (IBusImecoreEngine *)engine;
+        inst->ui_visible = FALSE;
+        inst->ui_generation = 0;
+        inst->ui_candidate_count = 0;
+    }
     ibus_engine_hide_preedit_text(engine);
     ibus_engine_hide_lookup_table(engine);
     ibus_engine_hide_auxiliary_text(engine);
@@ -861,6 +1198,133 @@ static void hide_ui(IBusEngine *engine) {
 
 static void update_ui(IBusImecoreEngine *engine) {
     IBusEngine *ibus = IBUS_ENGINE(engine);
+    if (engine->language == IME_LANGUAGE_JA) {
+        if (!text_input_focused(engine) || bypass_purpose(engine)) {
+            hide_ui(ibus);
+            return;
+        }
+        JaLoadState ja_state = ja_state_get();
+        if (ja_state == JA_READY && engine->session == IME_INVALID_HANDLE) {
+            ensure_session(engine);
+        }
+        if (!ja_ready() || engine->session == IME_INVALID_HANDLE) {
+            if (ja_state == JA_UNLOADED) {
+                ensure_ja_load_started(FALSE);
+                ja_state = ja_state_get();
+            }
+            ibus_engine_hide_preedit_text(ibus);
+            ibus_engine_hide_lookup_table(ibus);
+            engine->ui_visible = FALSE;
+            engine->ui_generation = 0;
+            engine->ui_candidate_count = 0;
+            if (ja_state == JA_LOADING || ja_state == JA_UNLOADED) {
+                ibus_engine_update_auxiliary_text(
+                    ibus,
+                    ibus_text_new_from_string("Sora 日本語: 辞書を読み込み中…"),
+                    TRUE);
+            } else if (ja_state == JA_FAILED) {
+                ibus_engine_update_auxiliary_text(
+                    ibus,
+                    ibus_text_new_from_string(
+                        "Sora 日本語: 辞書を読み込めません（日本語データを確認してください）"),
+                    TRUE);
+            } else {
+                ibus_engine_hide_auxiliary_text(ibus);
+            }
+            return;
+        }
+        if (direct_input(engine)) {
+            hide_ui(ibus);
+            return;
+        }
+
+        ime_ja_page_v1_t page;
+        memset(&page, 0, sizeof(page));
+        if (ime_session_get_ja_page_v1(engine->session, 0, &page) != IME_OK) {
+            hide_ui(ibus);
+            return;
+        }
+        if (!page.state.composing) {
+            ime_free_ja_page_v1(&page);
+            hide_ui(ibus);
+            return;
+        }
+
+        const gchar *preedit = page.state.preedit != NULL ? page.state.preedit : "";
+        IBusText *preedit_text = ibus_text_new_from_string(preedit);
+        guint preedit_chars = (guint)g_utf8_strlen(preedit, -1);
+        if (preedit_chars > 0) {
+            ibus_text_append_attribute(preedit_text,
+                                       IBUS_ATTR_TYPE_UNDERLINE,
+                                       IBUS_ATTR_UNDERLINE_SINGLE,
+                                       0,
+                                       preedit_chars);
+        }
+        gssize max_bytes = (gssize)strlen(preedit);
+        gssize clamped_bytes = page.cursor_bytes < 0
+                                   ? 0
+                                   : (page.cursor_bytes > max_bytes ? max_bytes
+                                                                    : page.cursor_bytes);
+        guint cursor = (guint)g_utf8_strlen(preedit, clamped_bytes);
+        ibus_engine_update_preedit_text_with_mode(ibus,
+                                                  preedit_text,
+                                                  cursor,
+                                                  preedit[0] != '\0',
+                                                  IBUS_ENGINE_PREEDIT_CLEAR);
+
+        if (page.aux_hint != NULL && page.aux_hint[0] != '\0') {
+            gchar *hint = page.state.total_pages > 1
+                              ? g_strdup_printf("%s  %d/%d", page.aux_hint,
+                                                page.state.page + 1,
+                                                page.state.total_pages)
+                              : g_strdup(page.aux_hint);
+            ibus_engine_update_auxiliary_text(ibus, ibus_text_new_from_string(hint), TRUE);
+            g_free(hint);
+        } else if (page.state.total_pages > 1) {
+            gchar *hint = g_strdup_printf("%d/%d", page.state.page + 1,
+                                          page.state.total_pages);
+            ibus_engine_update_auxiliary_text(ibus, ibus_text_new_from_string(hint), TRUE);
+            g_free(hint);
+        } else {
+            ibus_engine_hide_auxiliary_text(ibus);
+        }
+
+        guint page_size = page.state.page_size > 0 ? (guint)page.state.page_size : 9;
+        if (page_size > 16) {
+            page_size = 16;
+        }
+        guint highlighted = page.highlighted < 0 ? 0 : (guint)page.highlighted;
+        if (page.state.candidate_count > 0 &&
+            highlighted >= (guint)page.state.candidate_count) {
+            highlighted = 0;
+        }
+        IBusLookupTable *table = ibus_lookup_table_new(page_size, highlighted, TRUE, FALSE);
+        ibus_lookup_table_set_orientation(
+            table, g_ja_options.vertical ? IBUS_ORIENTATION_VERTICAL
+                                         : IBUS_ORIENTATION_HORIZONTAL);
+        for (size_t i = 0; i < page.state.candidate_count; i++) {
+            const gchar *word =
+                page.state.candidates[i].word != NULL ? page.state.candidates[i].word : "";
+            const gchar *reading = NULL;
+            if (page.details != NULL && i < page.detail_count &&
+                page.details[i].reading != NULL) {
+                reading = page.details[i].reading;
+            }
+            IBusText *label;
+            if (reading != NULL && reading[0] != '\0') {
+                label = ibus_text_new_from_printf("%s (%s)", word, reading);
+            } else {
+                label = ibus_text_new_from_printf("%s", word);
+            }
+            ibus_lookup_table_append_candidate(table, label);
+        }
+        ibus_engine_update_lookup_table(ibus, table, page.state.candidate_count > 0);
+        engine->ui_visible = page.state.candidate_count > 0;
+        engine->ui_generation = page.generation;
+        engine->ui_candidate_count = (guint)page.state.candidate_count;
+        ime_free_ja_page_v1(&page);
+        return;
+    }
     if (engine->session == IME_INVALID_HANDLE || !text_input_focused(engine) || direct_input(engine)) {
         hide_ui(ibus);
         return;
@@ -1002,6 +1466,22 @@ static gboolean select_on_page(IBusImecoreEngine *engine, int32_t page_index) {
     return handled;
 }
 
+static gboolean ja_ui_current(IBusImecoreEngine *engine) {
+    if (engine == NULL || engine->language != IME_LANGUAGE_JA ||
+        !engine->ui_visible || engine->session == IME_INVALID_HANDLE) {
+        return FALSE;
+    }
+    ime_ja_page_v1_t page;
+    memset(&page, 0, sizeof(page));
+    if (ime_session_get_ja_page_v1(engine->session, 0, &page) != IME_OK) {
+        return FALSE;
+    }
+    gboolean current = page.generation == engine->ui_generation &&
+                       page.state.composing != 0;
+    ime_free_ja_page_v1(&page);
+    return current;
+}
+
 static void take_surrounding(IBusImecoreEngine *engine,
                              IBusText *text,
                              guint cursor_pos,
@@ -1039,12 +1519,74 @@ static void take_surrounding(IBusImecoreEngine *engine,
     engine->preceding = g_strndup(start, (gsize)(end - start));
 }
 
+static gboolean is_ja_word_key(guint keyval) {
+    return (keyval >= '0' && keyval <= '9') ||
+           (keyval >= 'A' && keyval <= 'Z') ||
+           (keyval >= 'a' && keyval <= 'z');
+}
+
+static guint normalize_ja_keyval(guint keyval) {
+    switch (keyval) {
+    case IBUS_KEY_KP_Enter:
+        return IBUS_KEY_Return;
+    case IBUS_KEY_KP_Space:
+        return IBUS_KEY_space;
+    case IBUS_KEY_KP_Tab:
+        return IBUS_KEY_Tab;
+    case IBUS_KEY_KP_Up:
+        return IBUS_KEY_Up;
+    case IBUS_KEY_KP_Down:
+        return IBUS_KEY_Down;
+    case IBUS_KEY_KP_Left:
+        return IBUS_KEY_Left;
+    case IBUS_KEY_KP_Right:
+        return IBUS_KEY_Right;
+    case IBUS_KEY_KP_Home:
+        return IBUS_KEY_Home;
+    case IBUS_KEY_KP_End:
+        return IBUS_KEY_End;
+    case IBUS_KEY_KP_Page_Up:
+        return IBUS_KEY_Page_Up;
+    case IBUS_KEY_KP_Page_Down:
+        return IBUS_KEY_Page_Down;
+    case IBUS_KEY_KP_Delete:
+        return IBUS_KEY_Delete;
+    default:
+        break;
+    }
+    if (keyval >= IBUS_KEY_KP_0 && keyval <= IBUS_KEY_KP_9) {
+        return (guint)'0' + (keyval - IBUS_KEY_KP_0);
+    }
+    return keyval;
+}
+
 static gboolean ibus_imecore_engine_process_key_event(IBusEngine *ibus,
                                                      guint keyval,
                                                      guint keycode,
                                                      guint state) {
     (void)keycode;
     IBusImecoreEngine *engine = (IBusImecoreEngine *)ibus;
+    if (engine->language == IME_LANGUAGE_JA &&
+        (!ja_ready() || engine->session == IME_INVALID_HANDLE)) {
+        if (engine->focus == FOCUS_CHECKING) {
+            engine->focus = FOCUS_KEY_ONLY;
+        }
+        gboolean bypass = bypass_purpose(engine);
+        if (!(state & IBUS_RELEASE_MASK) && !bypass &&
+            engine->focus != FOCUS_NONE) {
+            guint normalized = normalize_ja_keyval(keyval);
+            if (is_ja_word_key(normalized)) {
+                engine->ja_passthrough = TRUE;
+            }
+        }
+        if (bypass) {
+            engine->ja_passthrough = FALSE;
+            hide_ui(ibus);
+        } else if (engine->focus != FOCUS_NONE) {
+            update_ui(engine);
+        }
+        return FALSE;
+    }
     if (!dict_ready() || engine->session == IME_INVALID_HANDLE) {
         return FALSE;
     }
@@ -1085,57 +1627,88 @@ static gboolean ibus_imecore_engine_process_key_event(IBusEngine *ibus,
         }
         return FALSE;
     }
-    if ((options.shift_switch && tap && !ctrl) ||
-        (options.ctrl_space_switch && keyval == IBUS_KEY_space && ctrl && !shift)) {
-        if (!g_direct) {
-            gchar *raw = NULL;
-            if (ime_session_commit_raw(engine->session, &raw) == IME_OK) {
-                commit_text(engine, raw);
-            }
-            ime_free_string(raw);
-        }
-        g_direct = !g_direct;
-        enter_direct(engine);
-        sync_properties(engine, TRUE);
-        return TRUE;
-    }
-    if (g_direct) {
-        return FALSE;
-    }
-
-    gboolean allowed_ctrl = (!shift && (keyval == IBUS_KEY_period ||
-                                        keyval == IBUS_KEY_Up ||
-                                        keyval == IBUS_KEY_Down ||
-                                        keyval == IBUS_KEY_Delete ||
-                                        keyval == IBUS_KEY_KP_Up ||
-                                        keyval == IBUS_KEY_KP_Down ||
-                                        keyval == IBUS_KEY_KP_Delete)) ||
-                            (shift && (keyval == IBUS_KEY_F || keyval == IBUS_KEY_f));
-    if (ctrl && !allowed_ctrl) {
-        return FALSE;
-    }
-
-    if (caps_lock && !ctrl && !(shift && keyval == IBUS_KEY_space)) {
-        int32_t fw = 0;
-        ime_session_get_modes(engine->session, &fw, NULL, NULL);
-        if (!fw) {
-            if (session_actively_editing(engine)) {
+    guint key = engine->language == IME_LANGUAGE_JA
+                    ? normalize_ja_keyval(keyval)
+                    : keyval;
+    const ime_desktop_options_t *opts = language_options(engine->language);
+    gboolean lang_direct = language_direct(engine->language);
+    if ((opts->shift_switch && tap && !ctrl) ||
+        (opts->ctrl_space_switch && key == IBUS_KEY_space && ctrl && !shift)) {
+        if (!lang_direct) {
+            if (engine->language == IME_LANGUAGE_JA) {
+                if (session_composing(engine)) {
+                    ime_select_result_t res = {0};
+                    if (ime_session_process_key(engine->session, IBUS_KEY_Return,
+                                                0, 0, &res) == IME_OK) {
+                        if (res.done) {
+                            commit_text(engine, res.committed);
+                        }
+                        ime_free_select_result(&res);
+                    }
+                }
+            } else {
                 gchar *raw = NULL;
                 if (ime_session_commit_raw(engine->session, &raw) == IME_OK) {
                     commit_text(engine, raw);
                 }
                 ime_free_string(raw);
-                update_ui(engine);
-            } else if (session_composing(engine)) {
-                enter_direct(engine);
             }
-            return FALSE;
         }
+        set_language_direct(engine->language, !lang_direct);
+        enter_direct(engine);
+        sync_properties(engine, TRUE);
+        return TRUE;
+    }
+    if (lang_direct) {
+        return FALSE;
     }
 
-    refresh_context(engine);
+    if (engine->language == IME_LANGUAGE_JA && engine->ja_passthrough) {
+        if (release) {
+            return FALSE;
+        }
+        if (is_ja_word_key(key)) {
+            return FALSE;
+        }
+        engine->ja_passthrough = FALSE;
+        return FALSE;
+    }
+
+    if (engine->language == IME_LANGUAGE_ZH_HANS) {
+        gboolean allowed_ctrl = (!shift && (key == IBUS_KEY_period ||
+                                            key == IBUS_KEY_Up ||
+                                            key == IBUS_KEY_Down ||
+                                            key == IBUS_KEY_Delete ||
+                                            key == IBUS_KEY_KP_Up ||
+                                            key == IBUS_KEY_KP_Down ||
+                                            key == IBUS_KEY_KP_Delete)) ||
+                                (shift && (key == IBUS_KEY_F || key == IBUS_KEY_f));
+        if (ctrl && !allowed_ctrl) {
+            return FALSE;
+        }
+
+        if (caps_lock && !ctrl && !(shift && key == IBUS_KEY_space)) {
+            int32_t fw = 0;
+            ime_session_get_modes(engine->session, &fw, NULL, NULL);
+            if (!fw) {
+                if (session_actively_editing(engine)) {
+                    gchar *raw = NULL;
+                    if (ime_session_commit_raw(engine->session, &raw) == IME_OK) {
+                        commit_text(engine, raw);
+                    }
+                    ime_free_string(raw);
+                    update_ui(engine);
+                } else if (session_composing(engine)) {
+                    enter_direct(engine);
+                }
+                return FALSE;
+            }
+        }
+        refresh_context(engine);
+    }
+
     ime_select_result_t res = {0};
-    if (ime_session_process_key(engine->session, keyval, shift, ctrl, &res) != IME_OK) {
+    if (ime_session_process_key(engine->session, key, shift, ctrl, &res) != IME_OK) {
         return FALSE;
     }
     gboolean handled = res.handled != 0;
@@ -1150,6 +1723,16 @@ static gboolean ibus_imecore_engine_process_key_event(IBusEngine *ibus,
 
 static void ibus_imecore_engine_enable(IBusEngine *ibus) {
     IBusImecoreEngine *engine = (IBusImecoreEngine *)ibus;
+    if (engine->language == IME_LANGUAGE_JA) {
+        ensure_ja_load_started(TRUE);
+        ensure_session(engine);
+        sync_properties(engine, TRUE);
+        if (text_input_focused(engine)) {
+            update_ui(engine);
+        }
+        register_properties(engine);
+        return;
+    }
     /* Notify input contexts that this engine utilizes surrounding text. */
     ibus_engine_get_surrounding_text(ibus, NULL, NULL, NULL);
     register_properties(engine);
@@ -1158,10 +1741,19 @@ static void ibus_imecore_engine_enable(IBusEngine *ibus) {
 static void accept_text_focus(IBusImecoreEngine *engine) {
     engine->focus = FOCUS_TEXT;
     maybe_reload_preferences(engine, FALSE);
-    maybe_reload_custom_dict(FALSE);
+    if (engine->language == IME_LANGUAGE_JA) {
+        ensure_ja_load_started(FALSE);
+        ensure_session(engine);
+    } else {
+        maybe_reload_custom_dict(FALSE);
+    }
     register_properties(engine);
     if (direct_input(engine)) {
         enter_direct(engine);
+        return;
+    }
+    if (engine->language == IME_LANGUAGE_JA) {
+        update_ui(engine);
         return;
     }
     if ((IBUS_ENGINE(engine)->client_capabilities & IBUS_CAP_SURROUNDING_TEXT) != 0) {
@@ -1263,7 +1855,8 @@ static void ibus_imecore_engine_set_capabilities(IBusEngine *ibus, guint caps) {
     IBusImecoreEngine *engine = (IBusImecoreEngine *)ibus;
     if ((caps & IBUS_CAP_SURROUNDING_TEXT) == 0) {
         g_clear_pointer(&engine->preceding, g_free);
-    } else if (text_input_focused(engine) && !direct_input(engine)) {
+    } else if (engine->language == IME_LANGUAGE_ZH_HANS &&
+               text_input_focused(engine) && !direct_input(engine)) {
         ibus_engine_get_surrounding_text(ibus, NULL, NULL, NULL);
     }
 }
@@ -1271,6 +1864,7 @@ static void ibus_imecore_engine_set_capabilities(IBusEngine *ibus, guint caps) {
 static void ibus_imecore_engine_reset(IBusEngine *ibus) {
     IBusImecoreEngine *engine = (IBusImecoreEngine *)ibus;
     clear_pending_shift(engine);
+    engine->ja_passthrough = FALSE;
     if (engine->session != IME_INVALID_HANDLE) {
         ime_session_reset(engine->session);
     }
@@ -1281,6 +1875,9 @@ static void ibus_imecore_engine_page_up(IBusEngine *ibus) {
     IBusImecoreEngine *engine = (IBusImecoreEngine *)ibus;
     clear_pending_shift(engine);
     if (text_input_focused(engine) && !direct_input(engine) && session_composing(engine)) {
+        if (engine->language == IME_LANGUAGE_JA && !ja_ui_current(engine)) {
+            return;
+        }
         ime_session_page_prev(engine->session);
         update_ui(engine);
     }
@@ -1290,6 +1887,9 @@ static void ibus_imecore_engine_page_down(IBusEngine *ibus) {
     IBusImecoreEngine *engine = (IBusImecoreEngine *)ibus;
     clear_pending_shift(engine);
     if (text_input_focused(engine) && !direct_input(engine) && session_composing(engine)) {
+        if (engine->language == IME_LANGUAGE_JA && !ja_ui_current(engine)) {
+            return;
+        }
         ime_session_page_next(engine->session);
         update_ui(engine);
     }
@@ -1299,6 +1899,9 @@ static void ibus_imecore_engine_cursor_up(IBusEngine *ibus) {
     IBusImecoreEngine *engine = (IBusImecoreEngine *)ibus;
     clear_pending_shift(engine);
     if (text_input_focused(engine) && !direct_input(engine) && session_composing(engine)) {
+        if (engine->language == IME_LANGUAGE_JA && !ja_ui_current(engine)) {
+            return;
+        }
         ime_select_result_t res = {0};
         if (ime_session_process_key(engine->session, IBUS_KEY_Up, 0, 0, &res) == IME_OK) {
             ime_free_select_result(&res);
@@ -1311,6 +1914,9 @@ static void ibus_imecore_engine_cursor_down(IBusEngine *ibus) {
     IBusImecoreEngine *engine = (IBusImecoreEngine *)ibus;
     clear_pending_shift(engine);
     if (text_input_focused(engine) && !direct_input(engine) && session_composing(engine)) {
+        if (engine->language == IME_LANGUAGE_JA && !ja_ui_current(engine)) {
+            return;
+        }
         ime_select_result_t res = {0};
         if (ime_session_process_key(engine->session, IBUS_KEY_Down, 0, 0, &res) == IME_OK) {
             ime_free_select_result(&res);
@@ -1328,6 +1934,10 @@ static void ibus_imecore_engine_candidate_clicked(IBusEngine *ibus,
     IBusImecoreEngine *engine = (IBusImecoreEngine *)ibus;
     clear_pending_shift(engine);
     if (text_input_focused(engine) && !direct_input(engine) && engine->session != IME_INVALID_HANDLE) {
+        if (engine->language == IME_LANGUAGE_JA &&
+            (!ja_ui_current(engine) || index >= engine->ui_candidate_count)) {
+            return;
+        }
         select_on_page(engine, (int32_t)index);
     }
 }
@@ -1345,24 +1955,42 @@ static void ibus_imecore_engine_property_activate(IBusEngine *ibus,
         launch_preferences();
         return;
     }
-    if (!dict_ready() || engine->session == IME_INVALID_HANDLE || bypass_purpose(engine)) {
+    if (!language_ready(engine->language) || engine->session == IME_INVALID_HANDLE ||
+        bypass_purpose(engine)) {
         return;
     }
     maybe_reload_preferences(engine, FALSE);
 
+    gboolean lang_direct = language_direct(engine->language);
     if (g_strcmp0(prop_name, "InputMode") == 0) {
-        if (!g_direct) {
-            gchar *raw = NULL;
-            if (ime_session_commit_raw(engine->session, &raw) == IME_OK) {
-                commit_text(engine, raw);
+        if (!lang_direct) {
+            if (engine->language == IME_LANGUAGE_JA) {
+                if (session_composing(engine)) {
+                    ime_select_result_t res = {0};
+                    if (ime_session_process_key(engine->session, IBUS_KEY_Return,
+                                                0, 0, &res) == IME_OK) {
+                        if (res.done) {
+                            commit_text(engine, res.committed);
+                        }
+                        ime_free_select_result(&res);
+                    }
+                }
+            } else {
+                gchar *raw = NULL;
+                if (ime_session_commit_raw(engine->session, &raw) == IME_OK) {
+                    commit_text(engine, raw);
+                }
+                ime_free_string(raw);
             }
-            ime_free_string(raw);
         }
-        g_direct = !g_direct;
-        if (g_direct) {
+        set_language_direct(engine->language, !lang_direct);
+        lang_direct = !lang_direct;
+        if (lang_direct) {
             enter_direct(engine);
         } else if (text_input_focused(engine)) {
-            refresh_context(engine);
+            if (engine->language == IME_LANGUAGE_ZH_HANS) {
+                refresh_context(engine);
+            }
             update_ui(engine);
         }
         sync_properties(engine, TRUE);
@@ -1374,10 +2002,13 @@ static void ibus_imecore_engine_property_activate(IBusEngine *ibus,
         return;
     }
     if (g_strcmp0(prop_name, "TradMode") == 0) {
+        if (engine->language == IME_LANGUAGE_JA) {
+            return;
+        }
         trad = !trad;
-    } else if (g_strcmp0(prop_name, "PunctMode") == 0 && !g_direct) {
+    } else if (g_strcmp0(prop_name, "PunctMode") == 0 && !lang_direct) {
         ap = !ap;
-    } else if (g_strcmp0(prop_name, "WidthMode") == 0 && !g_direct) {
+    } else if (g_strcmp0(prop_name, "WidthMode") == 0 && !lang_direct) {
         fw = !fw;
     } else {
         return;
@@ -1394,6 +2025,27 @@ static void ibus_imecore_engine_set_surrounding_text(IBusEngine *ibus,
                                                     guint cursor_index,
                                                     guint anchor_pos) {
     IBusImecoreEngine *engine = (IBusImecoreEngine *)ibus;
+    if (engine->language == IME_LANGUAGE_JA) {
+        if (cursor_index != anchor_pos) {
+            clear_pending_shift(engine);
+        }
+        if (direct_input(engine)) {
+            g_clear_pointer(&engine->preceding, g_free);
+            enter_direct(engine);
+            return;
+        }
+        if (engine->focus == FOCUS_NONE || engine->focus == FOCUS_CHECKING) {
+            return;
+        }
+        if (engine->focus == FOCUS_KEY_ONLY) {
+            accept_text_focus(engine);
+            return;
+        }
+        if (text_input_focused(engine) && !session_actively_editing(engine)) {
+            update_ui(engine);
+        }
+        return;
+    }
     if (cursor_index != anchor_pos) {
         /* Shift+Click mouse selection must not trigger a Shift-tap mode switch. */
         clear_pending_shift(engine);
@@ -1438,11 +2090,14 @@ static void ibus_imecore_engine_set_content_type(IBusEngine *ibus,
         enter_direct(engine);
         return;
     }
-    refresh_context(engine);
+    if (engine->language == IME_LANGUAGE_ZH_HANS) {
+        refresh_context(engine);
+    }
     update_ui(engine);
 }
 
 static void ibus_imecore_engine_init(IBusImecoreEngine *engine) {
+    engine->language = IME_LANGUAGE_ZH_HANS;
     engine->session = IME_INVALID_HANDLE;
     engine->preceding = NULL;
     engine->client = g_strdup("ibus");
@@ -1451,18 +2106,35 @@ static void ibus_imecore_engine_init(IBusImecoreEngine *engine) {
     clear_pending_shift(engine);
     engine->focus = FOCUS_NONE;
     engine->pref_gen = 0;
+    engine->ja_passthrough = FALSE;
+    engine->ui_visible = FALSE;
+    engine->ui_generation = 0;
+    engine->ui_candidate_count = 0;
+    engine->prop_list = NULL;
+    engine->prop_input_mode = NULL;
+    engine->prop_trad = NULL;
+    engine->prop_punct = NULL;
+    engine->prop_width = NULL;
+    engine->prop_setup = NULL;
     engine->props_registered = FALSE;
-    init_properties(engine);
+}
 
+static void ibus_imecore_engine_constructed(GObject *object) {
+    G_OBJECT_CLASS(ibus_imecore_engine_parent_class)->constructed(object);
+    IBusImecoreEngine *engine = (IBusImecoreEngine *)object;
+    const gchar *name = ibus_engine_get_name(IBUS_ENGINE(engine));
+    engine->language = (name != NULL && g_strcmp0(name, "sora-ja") == 0)
+                           ? IME_LANGUAGE_JA
+                           : IME_LANGUAGE_ZH_HANS;
+    init_properties(engine);
     if (g_instances == NULL) {
         g_instances = g_ptr_array_new();
     }
     g_ptr_array_add(g_instances, engine);
-
-    if (dict_ready()) {
-        engine->session = ime_session_new(g_engine);
-        maybe_reload_preferences(engine, FALSE);
+    if (engine->language == IME_LANGUAGE_JA) {
+        ensure_ja_load_started(TRUE);
     }
+    ensure_session(engine);
     sync_properties(engine, FALSE);
 }
 
@@ -1509,5 +2181,6 @@ static void ibus_imecore_engine_class_init(IBusImecoreEngineClass *klass) {
     engine_class->focus_in_id = ibus_imecore_engine_focus_in_id;
     engine_class->focus_out_id = ibus_imecore_engine_focus_out_id;
     engine_class->set_cursor_location = ibus_imecore_engine_set_cursor_location;
+    object_class->constructed = ibus_imecore_engine_constructed;
     object_class->finalize = ibus_imecore_engine_finalize;
 }

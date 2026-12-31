@@ -4,6 +4,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import time
 
@@ -72,6 +73,109 @@ def has_single_underline(ibus_text):
         idx += 1
 
 
+def run_ja_missing(bus, ic, props, committed, preedit, lookup, aux):
+    fixture = Path(__file__).resolve().parents[2] / "capi" / "tests" / "fixtures" / "ja-synthetic"
+    missing = Path(os.environ.get("SORA_JA_DATA_DIR", ""))
+    if not str(missing) or missing.exists():
+        print(f"missing-data mode requires an absent SORA_JA_DATA_DIR, got {missing}", file=sys.stderr)
+        return 1
+    if not fixture.is_dir():
+        print(f"Japanese fixture is missing at {fixture}", file=sys.stderr)
+        return 1
+
+    def clear_state():
+        committed.clear()
+        preedit.clear()
+        lookup.clear()
+        aux.clear()
+
+    def switch_engine(name):
+        props.clear()
+        ic.set_engine(name)
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            pump(0.05)
+            current = ic.get_engine()
+            if current is not None and current.get_name() == name:
+                return True
+        return False
+
+    def engine_props_ready(symbol, timeout):
+        return wait_until(
+            lambda: props.get("InputMode", {}).get("symbol") == symbol
+            and props.get("InputMode", {}).get("sensitive") is True,
+            timeout=timeout,
+        )
+
+    if not bus.set_global_engine("sora-ja"):
+        print("failed to select sora-ja as the global engine", file=sys.stderr)
+        return 1
+    ic.focus_in()
+    if not switch_engine("sora-ja"):
+        print("sora-ja did not activate in missing-data mode", file=sys.stderr)
+        return 1
+    if not wait_until(
+        lambda: "読込失敗" in props.get("InputMode", {}).get("label", ""), timeout=60.0
+    ):
+        print(f"missing Japanese data produced no failure status: props={props!r}", file=sys.stderr)
+        return 1
+    if "TradMode" in props:
+        print(f"TradMode should be absent for sora-ja: {props!r}", file=sys.stderr)
+        return 1
+    if not wait_until(lambda: any("読み込めません" in item for item in aux), timeout=5.0):
+        print(f"missing Japanese data produced no failure hint: aux={aux!r}", file=sys.stderr)
+        return 1
+
+    clear_state()
+    for ch in "nihongo ":
+        if ic.process_key_event(ord(ch), 0, 0):
+            print(f"missing Japanese data consumed key {ch!r}", file=sys.stderr)
+            return 1
+    pump(0.1)
+    if any(preedit) or any(lookup) or committed:
+        print(
+            f"missing Japanese data produced input: committed={committed!r} "
+            f"preedit={preedit!r} lookup={lookup!r}",
+            file=sys.stderr,
+        )
+        return 1
+
+    # A failed Japanese pack must not block the Chinese engine.
+    if not switch_engine("sora"):
+        print("Chinese engine did not activate after Japanese load failure", file=sys.stderr)
+        return 1
+    if not engine_props_ready("中", timeout=90.0):
+        print(f"Chinese engine did not become ready after Japanese failure: {props!r}", file=sys.stderr)
+        return 1
+    clear_state()
+    type_keys(ic, "zhongguo ")
+    if committed[-1:] != ["中国"]:
+        print(f"Chinese input after Japanese load failure = {committed[-1:]!r}", file=sys.stderr)
+        return 1
+
+    # Make the pack available and reactivate Japanese. Activation retries a
+    # failed load, and the same process must recover without a restart.
+    shutil.copytree(fixture, missing)
+    if not switch_engine("sora-ja"):
+        print("sora-ja did not reactivate after the pack became available", file=sys.stderr)
+        return 1
+    if not engine_props_ready("日", timeout=90.0):
+        print(f"sora-ja did not recover after retry: props={props!r}", file=sys.stderr)
+        return 1
+    clear_state()
+    type_keys(ic, "hon ")
+    if not wait_until(lambda: bool(lookup) and any("本" in item for item in lookup[-1]), 2.0):
+        print(f"sora-ja retry produced no conversion candidates: {lookup[-1:]!r}", file=sys.stderr)
+        return 1
+    press(ic, IBus.KEY_Return)
+    if not wait_until(lambda: committed[-1:] == ["本"], 2.0):
+        print(f"sora-ja retry conversion commit = {committed[-1:]!r}, want ['本']", file=sys.stderr)
+        return 1
+
+    print("ibus ja verify (missing data): failure hint, pass-through, Chinese isolation and retry ok")
+    return 0
+
+
 def main():
     IBus.init()
     bus = IBus.Bus()
@@ -87,6 +191,24 @@ def main():
         print(
             f"unexpected engine metadata: symbol={desc.get_symbol()!r} "
             f"icon_prop_key={desc.get_icon_prop_key()!r} icon={desc.get_icon()!r}",
+            file=sys.stderr,
+        )
+        return 1
+
+    ja_desc = wait_for_engine(bus, "sora-ja")
+    if ja_desc is None:
+        print("Sora Japanese engine is not registered", file=sys.stderr)
+        return 1
+    if (
+        ja_desc.get_language() != "ja"
+        or ja_desc.get_symbol() != "日"
+        or ja_desc.get_icon_prop_key() != "InputMode"
+        or not ja_desc.get_icon()
+    ):
+        print(
+            f"unexpected Japanese engine metadata: language={ja_desc.get_language()!r} "
+            f"symbol={ja_desc.get_symbol()!r} "
+            f"icon_prop_key={ja_desc.get_icon_prop_key()!r} icon={ja_desc.get_icon()!r}",
             file=sys.stderr,
         )
         return 1
@@ -182,6 +304,9 @@ def main():
         ),
     )
     ic.connect("hide-lookup-table", lambda _ic: lookup.append([]))
+
+    if "--ja-missing" in sys.argv:
+        return run_ja_missing(bus, ic, props, committed, preedit, lookup, aux)
 
     # Cold-start activation: set_global_engine must succeed immediately without D-Bus timeout.
     t_activate = time.monotonic()
@@ -874,6 +999,280 @@ def main():
             print(f"deleted custom.dict.yaml word remained in lookup: {lookup[-1]!r}", file=sys.stderr)
             return 1
         press(ic, IBus.KEY_Escape)
+
+    # --- Japanese engine (sora-ja) ---
+    def switch_engine(name):
+        props.clear()
+        ic.set_engine(name)
+        deadline = time.time() + 8.0
+        while time.time() < deadline:
+            current = ic.get_engine()
+            if current is not None and current.get_name() == name:
+                return True
+            pump(0.05)
+        return False
+
+    def engine_props_ready(name):
+        want = "日" if name == "sora-ja" else "中"
+        return wait_until(
+            lambda: props.get("InputMode", {}).get("sensitive") is True
+            and props.get("InputMode", {}).get("symbol") == want,
+            timeout=90.0,
+        )
+
+    def display_has(fragment):
+        return bool(lookup) and any(fragment in item for item in lookup[-1])
+
+    def clear_test_state():
+        committed.clear()
+        preedit.clear()
+        preedit_cursors.clear()
+        preedit_underlined.clear()
+        lookup.clear()
+        aux.clear()
+
+    if not switch_engine("sora-ja") or not engine_props_ready("sora-ja"):
+        print(f"sora-ja did not become ready: {props!r}", file=sys.stderr)
+        return 1
+    if props.get("PunctMode", {}).get("symbol") != "、。" or props.get("WidthMode", {}).get("symbol") != "半":
+        print(f"unexpected Japanese status properties: {props!r}", file=sys.stderr)
+        return 1
+    if "TradMode" in props:
+        print(f"TradMode should be absent for sora-ja: {props!r}", file=sys.stderr)
+        return 1
+
+    clear_test_state()
+    type_keys(ic, "nihongo")
+    if not wait_until(lambda: any("にほんご" in item for item in preedit), 2.0):
+        print(f"missing Japanese preedit: {preedit!r}", file=sys.stderr)
+        return 1
+    if not preedit_underlined or not preedit_underlined[-1]:
+        print(f"Japanese preedit missing underline: {preedit_underlined!r}", file=sys.stderr)
+        return 1
+    type_keys(ic, " ")
+    if not wait_until(lambda: display_has("日本語"), 2.0):
+        print(f"Japanese lookup missing 日本語: {lookup[-1:]!r}", file=sys.stderr)
+        return 1
+    committed.clear()
+    press(ic, IBus.KEY_Return)
+    if not wait_until(lambda: committed[-1:] == ["日本語"], 2.0):
+        print(f"Japanese nihongo commit = {committed[-1:]!r}", file=sys.stderr)
+        return 1
+
+    ic.process_key_event(IBus.KEY_Escape, 0, 0)
+    clear_test_state()
+    type_keys(ic, "nihongo ")
+    if not wait_until(lambda: display_has("日本語"), 2.0):
+        print(f"Japanese conversion candidates missing: {lookup[-1:]!r}", file=sys.stderr)
+        return 1
+    idx = next(i for i, item in enumerate(lookup[-1]) if "日本語" in item)
+    panel.candidate_clicked(idx, 1, 0)
+    if not wait_until(lambda: committed[-1:] == ["日本語"], 2.0):
+        print(f"Japanese candidate_clicked = {committed[-1:]!r}", file=sys.stderr)
+        return 1
+
+    ic.process_key_event(IBus.KEY_Escape, 0, 0)
+    clear_test_state()
+    type_keys(ic, "hon")
+    press(ic, IBus.KEY_Return)
+    if not wait_until(lambda: committed[-1:] == ["ほん"], 2.0):
+        print(f"Japanese raw Enter = {committed[-1:]!r}", file=sys.stderr)
+        return 1
+    committed.clear()
+    type_keys(ic, "hon")
+    press(ic, IBus.KEY_Escape)
+    if committed:
+        print(f"Japanese Escape unexpectedly committed {committed!r}", file=sys.stderr)
+        return 1
+    committed.clear()
+    type_keys(ic, "hon")
+    press(ic, IBus.KEY_KP_Space)
+    press(ic, IBus.KEY_KP_Enter)
+    if not wait_until(lambda: committed[-1:] == ["本"], 2.0):
+        print(f"Japanese keypad convert/commit = {committed[-1:]!r}", file=sys.stderr)
+        return 1
+
+    # Focus loss cancels; refocus can compose again.
+    ic.process_key_event(IBus.KEY_Escape, 0, 0)
+    committed.clear()
+    type_keys(ic, "nihongo ")
+    if not wait_until(lambda: display_has("日本語"), 2.0):
+        print(f"Japanese candidates missing before focus loss: {lookup[-1:]!r}", file=sys.stderr)
+        return 1
+    committed.clear()
+    ic.focus_out()
+    pump(0.1)
+    if committed:
+        print(f"Japanese focus loss committed {committed!r}", file=sys.stderr)
+        return 1
+    if lookup and lookup[-1]:
+        print(f"Japanese focus loss left a visible lookup table: {lookup[-1:]!r}", file=sys.stderr)
+        return 1
+    if preedit and preedit[-1]:
+        print(f"Japanese focus loss left preedit visible: {preedit[-1:]!r}", file=sys.stderr)
+        return 1
+    # Stale panel callbacks after FocusOut must not commit, reopen the table,
+    # or mutate a session that is no longer focused.
+    panel.page_down()
+    panel.candidate_clicked(0, 1, 0)
+    pump(0.1)
+    if committed or (preedit and preedit[-1]) or (lookup and lookup[-1]):
+        print(
+            f"stale panel callbacks after focus loss produced input: committed={committed!r} "
+            f"preedit={preedit[-1:]!r} lookup={lookup[-1:]!r}",
+            file=sys.stderr,
+        )
+        return 1
+    ic.focus_in()
+    if not switch_engine("sora-ja") or not engine_props_ready("sora-ja"):
+        print(f"Japanese engine did not resume after focus: {props!r}", file=sys.stderr)
+        return 1
+    committed.clear()
+    type_keys(ic, "hon")
+    press(ic, IBus.KEY_Return)
+    if not wait_until(lambda: committed[-1:] == ["ほん"], 2.0):
+        print(f"Japanese after refocus = {committed[-1:]!r}", file=sys.stderr)
+        return 1
+
+    # Chinese and Japanese engines on the same input context stay independent.
+    if not switch_engine("sora") or not engine_props_ready("sora"):
+        print(f"sora did not resume on the same context: {props!r}", file=sys.stderr)
+        return 1
+    # The shared user dictionary intentionally keeps earlier learned choices
+    # (including a non-top "nihao" candidate), so use a word whose learned
+    # reading and expected top candidate agree across the engine switch.
+    committed.clear()
+    type_keys(ic, "zhongguo ")
+    if committed[-1:] != ["中国"]:
+        print(f"Chinese after Japanese = {committed[-1:]!r}, want ['中国']", file=sys.stderr)
+        return 1
+    if not switch_engine("sora-ja") or not engine_props_ready("sora-ja"):
+        print(f"sora-ja did not return on the same context: {props!r}", file=sys.stderr)
+        return 1
+    committed.clear()
+    type_keys(ic, "hon")
+    press(ic, IBus.KEY_Return)
+    if not wait_until(lambda: committed[-1:] == ["ほん"], 2.0):
+        print(f"Japanese after Chinese = {committed[-1:]!r}", file=sys.stderr)
+        return 1
+
+    # IBus has no explicit single-switch event here: SetEngine disables the old
+    # engine and focuses the new one. That must cancel, not commit, and a stale
+    # panel click must not leak into the replacement engine.
+    clear_test_state()
+    type_keys(ic, "nihongo ")
+    if not wait_until(lambda: display_has("日本語"), 2.0):
+        print(f"Japanese candidates missing before engine switch: {lookup[-1:]!r}", file=sys.stderr)
+        return 1
+    committed.clear()
+    if not switch_engine("sora") or not engine_props_ready("sora"):
+        print(f"sora did not activate after live Japanese composition: {props!r}", file=sys.stderr)
+        return 1
+    pump(0.1)
+    if committed:
+        print(f"IBus engine switch committed Japanese text: {committed!r}", file=sys.stderr)
+        return 1
+    if preedit and preedit[-1]:
+        print(f"IBus engine switch left preedit visible: {preedit[-1:]!r}", file=sys.stderr)
+        return 1
+    if lookup and lookup[-1]:
+        print(f"IBus engine switch left lookup visible: {lookup[-1:]!r}", file=sys.stderr)
+        return 1
+    panel.candidate_clicked(0, 1, 0)
+    pump(0.1)
+    if committed:
+        print(f"stale panel click after engine switch committed {committed!r}", file=sys.stderr)
+        return 1
+    if not switch_engine("sora-ja") or not engine_props_ready("sora-ja"):
+        print(f"sora-ja did not reactivate after engine switch test: {props!r}", file=sys.stderr)
+        return 1
+
+    ja_config = Path(os.environ["XDG_CONFIG_HOME"]) / "imecore" / "preferences.json"
+    ja_config.parent.mkdir(parents=True, exist_ok=True)
+    ja_seq = 0
+
+    def write_ja_prefs(payload):
+        nonlocal ja_seq
+        ja_seq += 1
+        tmp = ja_config.parent / f".ja-prefs-{ja_seq}.tmp"
+        tmp.write_text(json.dumps(payload), encoding="utf-8")
+        tmp.replace(ja_config)
+        pump(0.15)
+
+    ic.process_key_event(IBus.KEY_Escape, 0, 0)
+    write_ja_prefs({"ja_english": True})
+    if not wait_until(lambda: props.get("InputMode", {}).get("symbol") == "英", 2.0):
+        print(f"ja_english hot reload failed: {props!r}", file=sys.stderr)
+        return 1
+    write_ja_prefs({})
+    if not wait_until(lambda: props.get("InputMode", {}).get("symbol") == "日", 2.0):
+        print(f"ja_english restore failed: {props!r}", file=sys.stderr)
+        return 1
+    write_ja_prefs({"ja_ascii_punctuation": True})
+    if not wait_until(lambda: props.get("PunctMode", {}).get("symbol") == ",.", 2.0):
+        print(f"ja_ascii_punctuation hot reload failed: {props!r}", file=sys.stderr)
+        return 1
+    write_ja_prefs({"ja_full_width": True})
+    if not wait_until(lambda: props.get("WidthMode", {}).get("symbol") == "全", 2.0):
+        print(f"ja_full_width hot reload failed: {props!r}", file=sys.stderr)
+        return 1
+    write_ja_prefs({})
+    if not wait_until(
+        lambda: props.get("PunctMode", {}).get("symbol") == "、。"
+        and props.get("WidthMode", {}).get("symbol") == "半",
+        2.0,
+    ):
+        print(f"Japanese mode preference restore failed: {props!r}", file=sys.stderr)
+        return 1
+
+    write_ja_prefs({"ja_page_size": 2})
+    lookup.clear()
+    committed.clear()
+    type_keys(ic, "nihongo ")
+    if not wait_until(lambda: bool(lookup) and len(lookup[-1]) == 2, 2.0):
+        print(f"ja_page_size=2 was not applied: {lookup[-1:]!r}", file=sys.stderr)
+        return 1
+    # Escape in the converted state reverts to the kana composition; a second
+    # Escape clears that composition before the next probe.
+    press(ic, IBus.KEY_Escape)
+    press(ic, IBus.KEY_Escape)
+    write_ja_prefs({})
+    lookup.clear()
+    type_keys(ic, "nihongo ")
+    if not wait_until(lambda: bool(lookup) and len(lookup[-1]) > 2, 2.0):
+        print(f"ja_page_size reset failed: {lookup[-1:]!r}", file=sys.stderr)
+        return 1
+    press(ic, IBus.KEY_Escape)
+    press(ic, IBus.KEY_Escape)
+
+    write_ja_prefs({"ja_show_reading": True})
+    lookup.clear()
+    type_keys(ic, "nihongo ")
+    if not wait_until(lambda: display_has("日本語 (にほんご)"), 2.0):
+        print(f"ja_show_reading details missing: {lookup[-1:]!r}", file=sys.stderr)
+        return 1
+    press(ic, IBus.KEY_Escape)
+    press(ic, IBus.KEY_Escape)
+    write_ja_prefs({})
+    pump(0.1)
+
+    # Password fields bypass Japanese input.
+    ic.set_content_type(int(IBus.InputPurpose.PASSWORD), int(IBus.InputHints.NONE))
+    pump(0.08)
+    committed.clear()
+    preedit.clear()
+    if ic.process_key_event(ord("n"), 0, 0):
+        print("Japanese PASSWORD purpose still handled keys", file=sys.stderr)
+        return 1
+    if any(preedit):
+        print(f"Japanese PASSWORD purpose showed preedit: {preedit!r}", file=sys.stderr)
+        return 1
+    ic.set_content_type(int(IBus.InputPurpose.FREE_FORM), int(IBus.InputHints.NONE))
+    pump(0.08)
+
+    write_ja_prefs({})
+    switch_engine("sora")
+    pump(0.1)
 
     ic.focus_out()
     pump()

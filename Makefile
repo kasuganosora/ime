@@ -170,6 +170,7 @@ uninstall:
 
 test-ibus: ibus
 	wrappers/ibus/verify_ibus.sh
+	wrappers/ibus/verify_ibus.sh --missing
 
 test-fcitx5: fcitx5
 	wrappers/linux/verify_fcitx5.sh

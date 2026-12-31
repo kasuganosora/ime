@@ -1,7 +1,8 @@
 # Sora 日语 M4：Fcitx5 日语输入源
 
 日期：2026-12-31。本轮在 Linux Fcitx5 上接入 `sora-ja`（Sora 日本語）输入源；
-IBus 日语入口仍未实现。本记录说明已完成的行为、真实 D-Bus 验证与剩余缺口。
+IBus 日语入口也已接入，见 [ja-linux-ibus.md](ja-linux-ibus.md)。本记录说明
+Fcitx5 侧已完成的行为、真实 D-Bus 验证与剩余缺口。
 
 ## 注册与数据目录
 
@@ -90,7 +91,7 @@ IBus 日语入口仍未实现。本记录说明已完成的行为、真实 D-Bus
 ```text
 make fcitx5
 make test-fcitx5   # 中文脚本 + 日语正常脚本 + 日语缺数据脚本
-make test-ibus     # 现有中文 IBus 回归
+make test-ibus     # IBus 中文回归 + 日语正常/缺数据脚本
 ```
 
 本轮真实环境通过：
@@ -104,14 +105,13 @@ make test-ibus     # 现有中文 IBus 回归
   密码字段旁路；
 - 日语偏好热重载（英文、ASCII 标点、全角、每页 2 项、显示读音）及恢复；
 - 缺失日语数据时的失败 aux 提示、键直通、无 preedit；
-- 现有 IBus 中文完整回归。
+- 现有 IBus 中文完整回归；IBus 日语入口的实现与验证见
+  [ja-linux-ibus.md](ja-linux-ibus.md)。
 
 ## 尚未完成
 
-- IBus 的 `sora-ja` engine（独立语言实例、异步加载、候选列表、焦点/私密、偏好
-  热重载与中日互不干扰）尚未实现；
 - 日语数据可选包、主包/NOTICE/许可清单、安装升级/回滚与真实发布打包未完成
   （RPM 文件清单已包含 `sora-ja.conf`，但未构建 RPM/Deb 验证）；
-- 慢盘/冷缓存下连续 ASCII latch 的真实文件延迟测试、每个入口的 config URI/
+- 慢盘/冷缓存下连续 ASCII latch 的真实文件延迟测试（Fcitx5 与 IBus 均待补）、
   fcitx5-configtool ExternalOption 验证、候选过期回调的 UI 级压力测试仍待补；
 - 真实公开 azooKey 大包在 Fcitx5 中的内存/就绪延迟与跨进程资源验收尚未进行。

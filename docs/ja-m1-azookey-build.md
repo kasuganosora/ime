@@ -131,7 +131,7 @@ go test ./core/japanese -run TestRealPackSessionProbe -count=1
   [ja-quality-gate.md](ja-quality-gate.md)。校准只用 183 条 dev 样本，边界 F1 与
   符号/多解等附加组仍弱，尚不能视为生产质量认证。
 - NAIST-jdic 的整数对照编译已实现，见 [ja-naist-build.md](ja-naist-build.md)；Mozc OSS 后备以及 `suggest` 仍未实现。
-- 日语 C ABI 与旧接口分派已接入，见 [ja-c-abi.md](ja-c-abi.md)；Fcitx5 日语入口已
-  实现并通过真实 D-Bus 测试，见 [ja-linux-fcitx5.md](ja-linux-fcitx5.md)。IBus 日语
-  入口与发布打包依赖尚未接入。
+- 日语 C ABI 与旧接口分派已接入，见 [ja-c-abi.md](ja-c-abi.md)；Fcitx5 与 IBus
+  日语入口均已实现并通过真实 D-Bus 测试，见 [ja-linux-fcitx5.md](ja-linux-fcitx5.md)、
+  [ja-linux-ibus.md](ja-linux-ibus.md)。发布打包依赖尚未接入。
 - 该包尚未做发布级 Notice、性能/内存报告和安装升级/回滚验证。

@@ -2,6 +2,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
+mode="${1:-}"
 if [[ ! -x build/ibus/ibus-engine-imecore || ! -f build/ibus/imecore.xml ]]; then
   make ibus
 fi
@@ -15,6 +16,14 @@ export XDG_RUNTIME_DIR="$runtime" XDG_CONFIG_HOME="$runtime/config"
 export XDG_DATA_HOME="$runtime/data" XDG_CACHE_HOME="$runtime/cache"
 export GSETTINGS_BACKEND=memory
 export IMECORE_DATA_DIR="$PWD/dicts" IMECORE_USER_DICT="$runtime/user.dict"
+export SORA_JA_DATA_DIR="$PWD/capi/tests/fixtures/ja-synthetic"
+if [[ "$mode" == "--missing" ]]; then
+  export SORA_JA_DATA_DIR="$runtime/missing-ja-pack"
+  export SORA_IBUS_JA_MISSING=1
+elif [[ -n "$mode" ]]; then
+  echo "unknown verify_ibus mode: $mode" >&2
+  exit 2
+fi
 export IBUS_COMPONENT_PATH="$runtime/components" IBUS_ADDRESS="unix:path=$runtime/bus"
 
 cat >"$runtime/mock-preferences" <<EOF
@@ -45,5 +54,9 @@ for i in {1..80}; do
   sleep 0.1
 done
 # Verify ibus-daemon spawns ibus-engine-imecore on demand within SetGlobalEngine's D-Bus timeout.
-"$1" wrappers/ibus/verify_ibus.py --test-preferences
+verify_args=(--test-preferences)
+if [[ "${SORA_IBUS_JA_MISSING:-0}" == 1 ]]; then
+  verify_args+=(--ja-missing)
+fi
+"$1" wrappers/ibus/verify_ibus.py "${verify_args[@]}"
 SESSION

@@ -11,6 +11,8 @@ Commercial and closed-source products embedding `libimecore` and `dicts/` only n
 
 ## Chinese Dictionary & Model Data (`dicts/imecore_*.bin`)
 
+The reviewed additions in [`coverage.tsv`](coverage.tsv) use the HanLP, jieba, THUOCL, OpenCC, pinyin-data and phrase-pinyin-data subsets listed below and Sora's own reading preferences. [`coverage_sources.json`](../tools/dicts/coverage_sources.json) lists each external input and its SHA-256 digest. The source column identifies the supporting headword, phrase, token pair or project preference.
+
 | Component | Upstream Repository / Source | Pinned Commit / Revision | License | Scope Used |
 |---|---|---|---|---|
 | Google AOSP PinyinIME | `https://android.googlesource.com/platform/packages/inputmethods/PinyinIME` | `refs/heads/main` (`rawdict_utf16_65105_freq.txt` blob `28805ba68eb8df265c1d227fb99e841ff3302aef`) | **Apache-2.0** | Core 65,105-entry Chinese IME lexicon & frequencies (`jni/data/rawdict_utf16_65105_freq.txt`) |

@@ -11,14 +11,16 @@ import (
 )
 
 const (
-	imcaMagic            = "IMCA"
-	imcaVersion1         = 1
-	imcaVersion2         = 2
-	imcaV1HeaderSize     = 24
-	imcaV2HeaderSize     = 32
-	imcaEntrySize        = 6
-	imcaFirstByteDirSize = 257 * 4
-	imcaFlagUTF8Sorted   = 1 << 0
+	imcaMagic               = "IMCA"
+	imcaVersion1            = 1
+	imcaVersion2            = 2
+	imcaV1HeaderSize        = 24
+	imcaV2HeaderSize        = 32
+	imcaEntrySize           = 6
+	imcaFirstByteDirSize    = 257 * 4
+	imcaFlagUTF8Sorted      = 1 << 0
+	imcaFlagAttestedSingles = 1 << 1
+	imcaFlagNoRepeats       = 1 << 2
 
 	imarMagic      = "IMAR"
 	imarVersion    = 1
@@ -35,11 +37,13 @@ type assocSucc struct {
 
 // AssocTable 是从开源句子下一词频次挖出的零指针 mmap 联想表（支持 IMCA v1/v2）。
 type AssocTable struct {
-	ver         uint32
-	wordCount   int
-	biCount     int
-	triKeyCount int
-	triEdgeCnt  int
+	ver             uint32
+	wordCount       int
+	biCount         int
+	triKeyCount     int
+	triEdgeCnt      int
+	attestedSingles bool
+	avoidRepeats    bool
 
 	mmapData []byte
 	mapped   bool
@@ -184,21 +188,23 @@ func parseAssocTableV2(data []byte, mapped bool) (*AssocTable, error) {
 	}
 
 	return &AssocTable{
-		ver:            imcaVersion2,
-		wordCount:      wordCount,
-		biCount:        biCount,
-		triKeyCount:    triKeyCount,
-		triEdgeCnt:     triEdgeCnt,
-		mmapData:       data,
-		mapped:         mapped,
-		v2TriKeys:      triKeys,
-		v2FirstByteDir: firstByteDir,
-		v2WordOffsets:  wordOffsets,
-		v2WordBlob:     wordBlob,
-		biOffsets:      biOffsets,
-		biEntries:      biEntries,
-		v2TriOffsets:   triOffsets,
-		v2TriEntries:   triEntries,
+		ver:             imcaVersion2,
+		wordCount:       wordCount,
+		biCount:         biCount,
+		triKeyCount:     triKeyCount,
+		triEdgeCnt:      triEdgeCnt,
+		attestedSingles: flags&imcaFlagAttestedSingles != 0,
+		avoidRepeats:    flags&imcaFlagNoRepeats != 0,
+		mmapData:        data,
+		mapped:          mapped,
+		v2TriKeys:       triKeys,
+		v2FirstByteDir:  firstByteDir,
+		v2WordOffsets:   wordOffsets,
+		v2WordBlob:      wordBlob,
+		biOffsets:       biOffsets,
+		biEntries:       biEntries,
+		v2TriOffsets:    triOffsets,
+		v2TriEntries:    triEntries,
 	}, nil
 }
 

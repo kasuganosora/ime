@@ -2,7 +2,7 @@
 
 Sora 是一套开箱即用的跨平台中文拼音与日语输入法，Linux 桌面原生支持 **Fcitx5** 与 **IBus**，同时提供可嵌入游戏引擎、PCVR 与桌面应用的 `libimecore` C/C++ 动态库 SDK：
 
-- **中文拼音（Sora）**：仓库内置预索引完成的纯宽松协议中文词典与语言模型（零 GPL / 零 LGPL / 零 CC-BY，76 万余精选词条、320 万搭配边、下一词联想表与 4.4 万汉字 `v` 模式拆字/笔画词典，总包体积约 `65.5 MiB`），通过只读零拷贝 `mmap` 直接映射文件页，核心词库加载不到 `1 ms`，进程私有常驻内存（`RssAnon`）低于 `10 MB`，安装后即可直接打字，并支持直接内嵌到商业闭源软件与游戏中。
+- **中文拼音（Sora）**：仓库内置预索引完成的纯宽松协议中文词典与语言模型（零 GPL / 零 LGPL / 零 CC-BY，77 万余精选词条、320 万搭配边、下一词联想表与 4.4 万汉字 `v` 模式拆字/笔画词典，总包体积约 `65.9 MiB`），通过只读零拷贝 `mmap` 直接映射文件页，核心词库加载不到 `1 ms`，进程私有常驻内存（`RssAnon`）低于 `10 MB`，安装后即可直接打字，并支持直接内嵌到商业闭源软件与游戏中。
 - **日语输入（Sora 日本語）**：独立日语转换引擎（可选数据包 `sora-ime-ja`，基于公开 Apache-2.0 azooKey 快照与开源补充词表编译的 56.2 万词条、29.8 万读音键与 `1319×1319` 连接矩阵），同样采用只读 `mmap` 零拷贝加载（约 `1.3 ms`，常驻匿名内存增量约 `1.1 MB`），支持前向 Viterbi + 反向 A* 整句解码（逐键响应 `p50 ≈ 0.2 ms`，64 假名长段落约 `3.1 ms`）、文节边界伸缩、无空格长句联想、实时前缀预测与跨分句同音词搭配消歧。
 
 在输入法列表中切换到 **Sora**，输入 `nihao`，按空格上屏「你好」；也可以按 `1`–`9`（或小键盘数字键）直接选中当前页的候选词。切换到 **Sora 日本語**（安装 `sora-ime-ja` 数据包后），输入 `nihongo`，按空格转换、回车上屏「日本語」；未安装日语数据包时该输入源仍安全可见，聚焦输入框会提示数据缺失并让按键直通，中文输入不受任何影响。Fcitx5 与 IBus 引擎均在 `30 ms` 内完成异步冷启动（无词库加载盲窗），并在系统顶栏、状态区（StatusArea / Kimpanel）或语言栏提供实时状态菜单与矢量图标。
@@ -159,7 +159,7 @@ make rpm   # 原生 rpmbuild 或通过 Fedora 41 容器生成主包与 dist/sora
 2. 其他 IBus 桌面：执行 `ibus restart`，打开 `ibus-setup`，添加 **Sora** 或 **Sora 日本語**。
 3. Fcitx5（KDE Plasma / Wayland / X11）：重启 Fcitx5（或执行 `fcitx5-remote -r`），打开 `fcitx5-configtool`，添加 **Sora** 或 **Sora 日本語**。
 
-切换到 Sora 后，除了全拼，也可以直接使用简拼、混拼和常见的 `v/ü`、`u→ü` 习惯拼写。例如 `bjdx` 可以输入「北京大学」，`srf`、`sruf`、`shrfa` 都可以输入「输入法」，`xvexi` 可以输入「学习」，`luse`、`nuhai` 可以输入「绿色」「女孩」，`zhly` 或 `zly` 可以输入「张靓颖」，`wcnm` 可以输入「我操你妈」或「我草泥马」。
+切换到 Sora 后，除了全拼，也可以直接使用简拼、混拼和常见的 `v/ü`、`u→ü` 习惯拼写。例如 `bjdx` 可以输入「北京大学」，`srf`、`sruf`、`shrfa` 都可以输入「输入法」，`xvexi` 可以输入「学习」，`luse`、`nuhai` 可以输入「绿色」「女孩」，`zhly` 或 `zly` 可以输入「张靓颖」，`bjdt` 可以输入「北京地铁」或「北京电台」。
 
 **Sora 日本語** 需要可选日语数据包 `sora-ime-ja`。未安装时入口仍然可见；切换到该输入源并聚焦文本框会显示“辞書を読み込めません…”提示、按键直通，中文输入不受影响。安装数据包或 `make install-ja` 后重新激活日语输入源即可加载，无需重装输入引擎。
 
@@ -324,6 +324,8 @@ name: custom_ja
 
 ## 开发验证
 
+Go 引擎默认采用规则联想排序。可选的模型开关、影子打分和辅助表格式见[联想排序接口](docs/association-ranking.md)。试用 [R4a 联想权重](models/assoc-r4a/README.md)时，将数据目录指定为 `models/assoc-r4a` 即可。
+
 - `make test`：运行 Go 静态检查、全包竞态测试（`-race`）、首选项窗口组件测试、C11 ABI / C++17 封装测试及命令行示例。
 - `make linux`：构建 Fcitx5 插件、IBus 引擎与首选项窗口。
 - `make test-ibus`：在独立 D-Bus 会话中由 `ibus-daemon` 按需拉起引擎（Debian / Ubuntu 上需要 `ibus dbus-daemon python3-gi gir1.2-ibus-1.0`），验证中文与 `sora-ja` 日语冷启动响应、语言栏属性切换、首选项与自定义词典实时热重载、`v` 模式拆字与笔画输入、周围文本与选区定位、拼写纠错、日语缺失数据回退与同进程恢复。
@@ -411,7 +413,9 @@ sudo zypper remove sora-ime   # openSUSE
 
 本项目源代码与文档采用 **[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)**（`SPDX-License-Identifier: LicenseRef-MITNC-1.0`，源自 [the-shop/mitnc](https://github.com/the-shop/mitnc)）：除条款中明确排除的 Anthropic, PBC 及其关联方、爬虫与训练/评测管线外，任何个人与组织均可按 MIT 风格免费使用、复制、修改、分发、再许可或商用。
 
-随仓库或安装包分发的预编译词典数据均已采用**零 GPL / 零 LGPL / 零 CC-BY** 的纯宽松商业闭源友好上游构建（详见 [dicts/THIRD_PARTY_NOTICES.md](dicts/THIRD_PARTY_NOTICES.md)），可直接内嵌（含加密封包）到商业闭源软件与游戏中：
+以下来源说明适用于默认的 `dicts/` 目录和常规安装包，不涵盖 `models/` 中的实验性联想权重。
+
+默认预编译词典数据采用**零 GPL / 零 LGPL / 零 CC-BY** 的纯宽松商业闭源友好上游构建（详见 [dicts/THIRD_PARTY_NOTICES.md](dicts/THIRD_PARTY_NOTICES.md)），可直接内嵌（含加密封包）到商业闭源软件与游戏中：
 - 中文词典与模型数据（[dicts/README.md](dicts/README.md)）：仅编译自 `Apache-2.0`（Google AOSP PinyinIME、HanLP 1.x、OpenCC、ChineseWebText 2.0、MAP-Neo Matrix、OpenAssistant oasst1/oasst2）、`MIT`（jieba、THUOCL、`yi-bai/ids`、`cnchar`、`pinyin-data`/`phrase-pinyin-data` 纯 MIT/Unihan 子集）、`BSD-2-Clause`（`Chinese-characters-code-table`）与 `Unicode-3.0`（Unihan）。
 - 可选日语词典数据包（[packaging/ja/copyright](packaging/ja/copyright)）：编译自 `azooKey/azooKey_dictionary_storage`（`Apache-2.0`）。
 

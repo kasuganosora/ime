@@ -9,7 +9,7 @@ func TestInitialAbbreviations(t *testing.T) {
 		keys string
 		want []string
 	}{
-		{"wcnm", []string{"我操你妈", "我草泥马"}},
+		{"bjdt", []string{"北京地铁", "北京电台"}},
 		{"bjdx", []string{"北京大学"}},
 		{"nh", []string{"你好"}},
 		{"srf", []string{"输入法"}},
@@ -48,7 +48,7 @@ func TestMixedAbbreviationMatchesReadings(t *testing.T) {
 	eng.AddWord("输入法", []string{"shu", "ru", "fa"}, 100, SourceSys)
 	eng.AddWord("张靓颖", []string{"zhang", "liang", "ying"}, 90, SourceSys)
 	eng.AddWord("你好", []string{"ni", "hao"}, 80, SourceSys)
-	eng.AddWord("我草泥马", []string{"wo", "cao", "ni", "ma"}, 70, SourceSys)
+	eng.AddWord("北京地铁", []string{"bei", "jing", "di", "tie"}, 70, SourceSys)
 
 	cases := []struct {
 		keys string
@@ -59,7 +59,7 @@ func TestMixedAbbreviationMatchesReadings(t *testing.T) {
 		{"shrfa", "输入法"},
 		{"zly", "张靓颖"},
 		{"zhly", "张靓颖"},
-		{"wcnm", "我草泥马"},
+		{"bjdt", "北京地铁"},
 		{"nhao", "你好"},
 	}
 	for _, tc := range cases {
@@ -81,17 +81,26 @@ func TestMixedAbbreviationMatchesReadings(t *testing.T) {
 	}
 }
 
+func TestReviewedAbbreviationRemovals(t *testing.T) {
+	eng := loadRealEngine(t)
+	for _, c := range eng.Convert("wcnm") {
+		if c.Word == "我操你妈" || c.Word == "我草泥马" {
+			t.Errorf("removed abbreviation candidate returned: %s", c.Word)
+		}
+	}
+}
+
 func TestSessionAbbreviationCommit(t *testing.T) {
 	eng := loadRealEngine(t)
 	sess := eng.NewSession()
-	sess.SetInput("wcnm")
+	sess.SetInput("bjdt")
 	st := sess.State()
 	if len(st.Candidates) == 0 {
-		t.Fatal("wcnm produced no candidates")
+		t.Fatal("bjdt produced no candidates")
 	}
 	res := sess.SelectOnPage(0)
 	if !res.Done || res.Committed == "" {
-		t.Fatalf("wcnm commit = %+v", res)
+		t.Fatalf("bjdt commit = %+v", res)
 	}
 	if st = sess.State(); st.Composing || st.Associating {
 		t.Fatalf("abbreviation commit should end the session, got %+v", st)

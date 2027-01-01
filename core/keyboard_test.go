@@ -203,7 +203,7 @@ func TestPreferCorrectionAllowsConfidentPromotion(t *testing.T) {
 		{"el", "恶劣"},
 		{"bjdx", "北京大学"},
 		{"srf", "输入法"},
-		{"wcnm", "我操你妈"},
+		{"bjdt", "北京地铁"},
 		{"zhdiao", "摘掉"},
 		{"laing", "来南宫"},
 	} {

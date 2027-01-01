@@ -55,6 +55,7 @@ import (
 	"unsafe"
 
 	imecore "github.com/kasuganosora/ime/core"
+	"github.com/kasuganosora/ime/core/assocprofile"
 	"github.com/kasuganosora/ime/core/japanese"
 )
 
@@ -383,7 +384,7 @@ func ime_engine_load_data_dir(eng C.ime_engine_t, dir *C.char, outCount *C.int32
 		return C.IME_ERR_INVALID_HANDLE
 	}
 	syncConfigEnvFromC()
-	n, err := e.LoadDataDir(C.GoString(dir))
+	n, err := assocprofile.LoadDataDir(e, C.GoString(dir))
 	if err != nil {
 		setLastError(err)
 		return C.IME_ERR_IO

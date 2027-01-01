@@ -4,20 +4,52 @@
 
 All large tables (`IMCD v2`, `IMCB v2`, `IMCA v2`, `IMCR v1`) are pre-indexed, hardware-aligned, pointer-free binary images mapped directly via read-only `mmap` (`PROT_READ, MAP_SHARED`), enabling **sub-millisecond `Engine.LoadDataDir("dicts")` startup (`< 0.5 ms`)** and **`< 10 MB` private `RssAnon`** while remaining backward-compatible with legacy `v1` files.
 
-The compiled binaries in this directory are committed to the repository (total ~`65.5 MiB`, each strictly `< 95 MB` without Git LFS). Clone the repo and load `dicts/` directly. Rebuilding is only needed when the dictionary or models change. Checksums are in `SHA256SUMS`.
+The compiled binaries in this directory are committed to the repository (total ~`65.9 MiB`, each strictly `< 95 MB` without Git LFS). Clone the repo and load `dicts/` directly. Rebuilding is only needed when the dictionary or models change. Checksums are in `SHA256SUMS`.
 
 ## Contents
 
 | File | Format | Size / Scale | Description |
 |------|--------|--------------|-------------|
-| `supplement.dict.yaml` | Rime YAML | 450+ lines | Original Sora hand-curated modern terms (Linux/IBus/developer/systems/AI/cloud, prefecture cities & urban districts, everyday apps/brands, cross-phrase conversational collocations, and missing single-syllable/colloquial readings such as `俩 lia`, `拽 zhuai`, `嗯 hm`, `那 nei`, `谁 shei`, `命令行 ming ling xing`). |
+| `supplement.dict.yaml` | Rime YAML | 440+ lines | Original Sora hand-curated modern terms (Linux/IBus/developer/systems/AI/cloud, prefecture cities & urban districts, everyday apps/brands, cross-phrase conversational collocations, and missing single-syllable/colloquial readings such as `俩 lia`, `拽 zhuai`, `嗯 hm`, `那 nei`, `谁 shei`, `命令行 ming ling xing`). |
 | `THIRD_PARTY_NOTICES.md` | Markdown | Attribution & SBOM | Pinned upstream commit SHAs, exact allowlisted files, exclusions, and copyright/license notices for commercial/closed-source embedding. |
-| `imecore_dict.bin` | `IMCD` v2 | 32.32 MiB / 33.89 MB (`764,957` entries, `755,278` unique words) | Pre-indexed 64B-aligned zero-copy `mmap` dictionary compiled clean-room from Google AOSP PinyinIME (**Apache-2.0**), `hankcs/HanLP 1.x` (**Apache-2.0**), `fxsjy/jieba` (**MIT**), `thunlp/THUOCL` (**MIT**), `BYVoid/OpenCC` (**Apache-2.0**), strictly clean Unihan/MIT subsets of `mozillazg/pinyin-data` & `phrase-pinyin-data` (**MIT + Unicode-3.0**, excluding `cc_cedict`/`zdic`), modern **Apache-2.0** Chinese sentence corpora (`CASIA-LM/ChineseWebText2.0`, `m-a-p/Matrix`, `OpenAssistant/oasst1+2`) for unigram calibration & high-PMI 3–6 char collocation mining, plus `supplement.dict.yaml` and bidirectional `lve/nve <-> lue/nue` & `得 dei -> de` aliases. |
-| `imecore_bigram.bin` | `IMCB` v2 | 22.90 MiB / 24.01 MB (`180,000` vocab IDs, `3,200,000` edges) | Zero-copy `mmap` CSR binary bigram table (cost range `[-360, 380]`, fallback `400`) with an embedded self-contained `Word <-> BigramID` lookup section (zero Go maps), blending `HanLP CoreNatureDictionary.ngram.txt` (**Apache-2.0**, `2.29M` edges), modern **Apache-2.0** sentence transitions (`2.00M` edges), `IMCA` transitions (`--assoc-bigrams`), internal phrase transitions, and administrative place-stem propagation (`市/省/区`). |
+| `imecore_dict.bin` | `IMCD` v2 | 32.75 MiB / 34.34 MB (`775,447` entries, `765,459` unique words) | Pre-indexed 64B-aligned zero-copy `mmap` dictionary compiled clean-room from Google AOSP PinyinIME (**Apache-2.0**), `hankcs/HanLP 1.x` (**Apache-2.0**), `fxsjy/jieba` (**MIT**), `thunlp/THUOCL` (**MIT**), `BYVoid/OpenCC` (**Apache-2.0**), strictly clean Unihan/MIT subsets of `mozillazg/pinyin-data` & `phrase-pinyin-data` (**MIT + Unicode-3.0**, excluding `cc_cedict`/`zdic`), modern **Apache-2.0** Chinese sentence corpora (`CASIA-LM/ChineseWebText2.0`, `m-a-p/Matrix`, `OpenAssistant/oasst1+2`) for unigram calibration & high-PMI 3–6 char collocation mining, plus `supplement.dict.yaml` and bidirectional `lve/nve <-> lue/nue` & `得 dei -> de` aliases. |
+| `imecore_bigram.bin` | `IMCB` v2 | 22.88 MiB / 23.99 MB (`179,849` active IDs in `180,000` slots, `3,196,655` edges) | Zero-copy `mmap` CSR binary bigram table (cost range `[-360, 380]`, fallback `400`) with an embedded self-contained `Word <-> BigramID` lookup section (zero Go maps), blending `HanLP CoreNatureDictionary.ngram.txt` (**Apache-2.0**, `2.29M` edges), modern **Apache-2.0** sentence transitions (`2.00M` edges), `IMCA` transitions (`--assoc-bigrams`), internal phrase transitions, and administrative place-stem propagation (`市/省/区`). |
 | `imecore_rerank.bin` | `IMCM` v1 | 183,212 B (`101 -> 168 -> 168 -> 1`) | Native Wide&Deep MLP reranker trained from scratch on zero-skew `Engine.ExtractAlignedSamples` features using frequency-monotonic pairwise `RankNet`. |
-| `imecore_assoc.bin` | `IMCA` v2 | 4.88 MiB / 5.12 MB (`41,896` words, `617,716` bigrams, `37,249` trigrams / `57,714` edges) | Pre-indexed 4/8B-aligned zero-copy `mmap` next-word association table mined clean-room from **Apache-2.0** modern Chinese corpora (`ChineseWebText2.0`, `Matrix`, `oasst1+2`) proportionally blended with **Apache-2.0** `HanLP CoreNatureDictionary.ngram.txt`, offensive/fragment noise cleaned, and conversational priors applied. |
+| `imecore_assoc.bin` | `IMCA` v2 | 4.87 MiB / 5.11 MB (`41,873` words, `616,755` bigrams, `37,147` trigrams / `57,552` edges) | Pre-indexed 4/8B-aligned zero-copy `mmap` next-word association table mined clean-room from **Apache-2.0** modern Chinese corpora (`ChineseWebText2.0`, `Matrix`, `oasst1+2`) proportionally blended with **Apache-2.0** `HanLP CoreNatureDictionary.ngram.txt`, offensive/fragment noise cleaned, and conversational priors applied. |
 | `imecore_assoc_rank.bin` | `IMAR` v1 | 4,376 B (`16 -> 32 -> 16 -> 1`) | Compact association ranker trained from scratch via vectorized mini-batch Adam on clean next-token labels. |
 | `imecore_radical.bin` | `IMCR` v1 | 5.23 MiB / 5.49 MB (`44,395` Hanzi, `5,849` components, `62,161` decompositions, `20,944` stroke entries) | Pre-indexed 64B-aligned zero-copy `mmap` radical decomposition, `h/s/p/n/z` stroke-order, and tone-marked reading table for `v`-mode lookup (`vhuohuo -> 炎 (yán)`, `vszszh -> 凹 (āo)`), compiled strictly from `yi-bai/ids` (**MIT**), `yefeijiang/Chinese-characters-code-table` (**BSD-2-Clause**), `theajack/cnchar` (**MIT**), and clean Unihan/MIT `pinyin-data` files. |
+
+## Reviewed additions and cleanup
+
+[`coverage.tsv`](coverage.tsv) records 10,803 additional word and reading pairs, including 10,801 new words. Each row points to a line in an upstream file or to an existing project preference in `IME_PINYIN_PREFER`. [The source registry](../tools/dicts/coverage_sources.json) pins the revisions, paths and file hashes.
+
+The verifier checks the source files and reconstructs each reading from the public data. It uses explicit phrase readings where available. For other headwords it combines known phrases with unambiguous character readings. HanLP token pairs must occur at least 18 times, have at least 7 bits of pointwise mutual information and pass part-of-speech and reading checks. In 强烈＋地震 and 真实＋地址 the noun determines the reading of 地.
+
+[`cleanup.tsv`](../tools/dicts/cleanup.tsv) records 3,717 exact edits to the original base. A dash removes a key (621 readings on 620 words). A plain replacement corrects a reading (2,781 keys, including seven whose destination already existed). A leading plus adds a preferred reading while leaving an input alias available (315 keys). For training queries the full builder skips those original aliases. Corrections preserve the original cost and bigram ID unless the destination already exists, in which case its own values win.
+
+The verifier checks evidence for every changed syllable. PP, DI and OW refer to one-based lines of `phrase-pinyin-data/{pinyin,di,overwrite}.txt`, HL to HanLP's `pinyin/pinyin.txt`, and TG to `pinyin-data/kTGHZ2013.txt`. TG confirms that the character supports the reading. Context and word boundaries were reviewed separately. A reference to an individual character cannot establish the reading of an entire phrase.
+
+Run these commands in a POSIX shell at the repository root with Python 3.10+ and Go. Omit `--fetch` when the pinned inputs are already cached. Use fresh output directories and a checkout containing the baseline commit.
+
+```sh
+python3 tools/dicts/verify_coverage.py --sources dist/coverage-sources --fetch
+base=41a561052a6215251d228223fbfe04672a083719
+mkdir -p dist/before-clean
+git show "$base:dicts/imecore_dict.bin" > dist/coverage-base.bin
+for name in imecore_bigram.bin imecore_assoc.bin; do
+  git show "$base:dicts/$name" > "dist/before-clean/$name"
+done
+python3 tools/dicts/extend_dict.py --base dist/coverage-base.bin \
+  --additions dicts/coverage.tsv --out dist/before-clean/imecore_dict.bin
+python3 tools/dicts/clean_dicts.py --base-dir dist/before-clean --out-dir dist/cleaned
+for name in imecore_dict.bin imecore_bigram.bin imecore_assoc.bin; do
+  cmp "dist/cleaned/$name" "dicts/$name" || exit 1
+done
+```
+
+The incremental compiler applies the filter only to additions and checks every original word, reading, raw cost and bigram ID. Additions use raw cost `1667`. New words get bigram ID zero and new readings inherit the existing word's ID. A full rebuild adds the reviewed rows after calibration and preserves any matching entries already supplied by the upstream data. Pass `--coverage ""` to omit the additions.
+
+The cleanup pass removes references to dropped words from the bigram and association tables. It also removes transitions that recreate reviewed spam and abuse across a token boundary. It retains scores and order for surviving edges and leaves retired bigram IDs unused. Explicitly typed syllables can still compose words dynamically. The original ranking models have not been retrained. Regenerate training features against the updated tables before fitting new weights.
 
 ## Binary Format Specifications (Little-Endian)
 
@@ -120,7 +152,7 @@ python3 tools/dicts/build_dicts.py \
   --corpus /tmp/cleanroom-dicts/apache-corpus \
   --supplement dicts/supplement.dict.yaml \
   --ext-floor 280 \
-  --v1-only \
+  --coverage "" --v1-only \
   --out-dir /tmp/cleanroom-dicts/out-pass1
 
 # 3. Mine imecore_assoc.bin (IMCA v2) & train imecore_assoc_rank.bin from scratch
@@ -180,7 +212,7 @@ python3 tools/dicts/build_radical.py \
   --out dicts/imecore_radical.bin
 
 # 8. Update & verify SHA256SUMS
-(cd dicts && sha256sum imecore_assoc.bin imecore_assoc_rank.bin imecore_bigram.bin imecore_dict.bin imecore_radical.bin imecore_rerank.bin supplement.dict.yaml > SHA256SUMS && sha256sum -c SHA256SUMS)
+(cd dicts && sha256sum imecore_assoc.bin imecore_assoc_rank.bin imecore_bigram.bin imecore_dict.bin imecore_radical.bin imecore_rerank.bin supplement.dict.yaml coverage.tsv > SHA256SUMS && sha256sum -c SHA256SUMS)
 ```
 
 ## License & Attribution

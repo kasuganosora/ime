@@ -2,7 +2,76 @@ package imecore
 
 // train_export.go — 导出与线上完全同构的候选及其 101 维 MLP 输入特征（供离线重排模型训练，避免训练/推理特征漂移）。
 
-import "strings"
+import (
+	"errors"
+	"strings"
+)
+
+// RerankSample 是一次普通解码中、层内重排前的候选快照。
+// Layer 为 exact、cont 或 prefix，Rank 从 0 开始，Score 为原始路径分。
+// MLPScore 是已加载 IMCM 的原始输出，尚未做换首保护或展示分转换。
+type RerankSample struct {
+	Layer    string
+	Rank     int
+	Word     string
+	Pinyin   string
+	Score    float64
+	Full     bool
+	Aligned  bool
+	Features [MLPInputDim]float32
+	MLPScore float32
+}
+
+type rerankInput struct {
+	layer string
+	list  []Candidate
+	feats []FeatEntry
+}
+
+// ExtractRerankSamples 导出已去重、排序、裁剪的三个重排层，包含单候选层。
+// 需要已加载 rich IMCM，临时启用特征提取，不修改引擎开关或候选顺序。
+// 有前文时取带前文的解码分支，不包含额外的无前文对照和键盘纠错探针。
+func (e *Engine) ExtractRerankSamples(keys, prevWord string) ([]RerankSample, error) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	if !e.mlp.isRichNative() {
+		return nil, errors.New("rerank sample export requires a loaded rich IMCM model")
+	}
+	cfg, user := e.cfg, e.user
+	cfg.EnableRerank = true
+	if cfg.DisablePersonalization {
+		user = nil
+	}
+	if e.radical != nil && isVModeTrigger(keys, cfg) && len(e.radical.Query(keys, cfg.MaxCandidates)) != 0 {
+		return nil, nil
+	}
+	prev, contextLen := resolveConvertContext(e.dict, prevWord)
+	if prev != "" && isSingleSyllableInput(normalizeKeys(keys), cfg) {
+		cfg.MaxCandidates = 100 // 同 ConvertWithContext 的单音节扩池
+	}
+	var rows []RerankSample
+	convertDecodedRawInspect(keys, prev, contextLen, e.dict, user, e.mlp, cfg, false, func(inputs [3]rerankInput) {
+		total := 0
+		for _, in := range inputs {
+			total += len(in.list)
+		}
+		rows = make([]RerankSample, total)
+		pos := 0
+		for _, in := range inputs {
+			// 池化字符串和 mmap 视图都不能逃逸到调用方。
+			for i, c := range cloneCandidatesToHeap(in.list) {
+				row := &rows[pos]
+				row.Layer, row.Rank = in.layer, i
+				row.Word, row.Pinyin = c.Word, c.Pinyin
+				row.Score, row.Full, row.Aligned = c.Score, c.Full, c.Aligned
+				buildNativeFeaturesInto(&in.feats[i], c.Score, in.list[0].Score, i, len(in.list), &row.Features)
+				row.MLPScore = e.mlp.scoreArray(&row.Features)
+				pos++
+			}
+		}
+	})
+	return rows, nil
+}
 
 // CandidateSample 表示单条候选及其对应的精确 101 维特征向量。
 type CandidateSample struct {

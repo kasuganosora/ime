@@ -148,6 +148,10 @@ func isAssocFragmentTail(s string) bool {
 }
 
 func (d *Dict) assocNextOK(prev, next string, nextEnt Entry) bool {
+	return d.assocNextAllowed(prev, next, nextEnt, false)
+}
+
+func (d *Dict) assocNextAllowed(prev, next string, nextEnt Entry, standalone bool) bool {
 	if next == "" || next == prev {
 		return false
 	}
@@ -162,7 +166,7 @@ func (d *Dict) assocNextOK(prev, next string, nextEnt Entry) bool {
 	if nextLen < prevLen && strings.HasSuffix(prev, next) && !assocOpenNext[next] {
 		return false
 	}
-	if nextLen == 1 && !assocOpenNext[next] && !assocCommonSingle[next] {
+	if nextLen == 1 && !standalone && !assocOpenNext[next] && !assocCommonSingle[next] {
 		joined, ok := d.LookupWord(prev + next)
 		if !ok || joined.RawCost <= 0 || joined.RawCost > assocJoinedSingleCost {
 			return false

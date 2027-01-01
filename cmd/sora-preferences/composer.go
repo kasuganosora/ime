@@ -11,6 +11,7 @@ import (
 	"time"
 
 	ime "github.com/kasuganosora/ime/core"
+	"github.com/kasuganosora/ime/core/assocprofile"
 	"github.com/kasuganosora/ui/core"
 	"github.com/kasuganosora/ui/event"
 	"github.com/kasuganosora/ui/widget"
@@ -162,7 +163,7 @@ func (c *inlineComposer) ensureEngine() *ime.Engine {
 	cfg := ime.DefaultConfig()
 	cfg.PageSize = inlineCandPageSize
 	eng := ime.NewEngine(cfg)
-	if n, err := eng.LoadDataDir(dir); err != nil || n == 0 {
+	if n, err := assocprofile.LoadDataDir(eng, dir); err != nil || n == 0 {
 		_ = eng.Close()
 		return nil
 	}

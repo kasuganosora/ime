@@ -68,6 +68,15 @@ BROKEN_ASSOC_FRAGMENTS = {
 def load_imcd_costs(path: pathlib.Path) -> dict[str, int]:
     data = path.read_bytes()
     magic, ver, syl_count, entry_count = struct.unpack_from("<4sIII", data, 0)
+    if magic == b"IMCD" and ver == 2:
+        if __package__:
+            from .extend_dict import read_v2
+        else:
+            from extend_dict import read_v2
+        costs = {}
+        for word, _, cost, _ in read_v2(path):
+            costs[word] = min(costs.get(word, cost), cost)
+        return costs
     if magic != b"IMCD" or ver != 1:
         raise SystemExit(f"bad dict header {magic!r} v{ver}")
     pos = 16
@@ -263,9 +272,14 @@ def cond_score(count: float, prev_total: float) -> int:
 
 
 IMCA_FLAG_UTF8_SORTED = 1
+IMCA_FLAG_ATTESTED_SINGLES = 2
+IMCA_FLAG_NO_REPEATS = 4
 
 
-def write_imca_v2(path: pathlib.Path, words: list[str], bi_kept, tri_kept) -> None:
+def write_imca_v2(
+    path: pathlib.Path, words: list[str], bi_kept, tri_kept, *,
+    attested_singles=False, avoid_repeats=False,
+) -> None:
     """Write 4/8-byte aligned zero-copy IMCA v2 association table.
 
     Layout:
@@ -277,7 +291,8 @@ def write_imca_v2(path: pathlib.Path, words: list[str], bi_kept, tri_kept) -> No
         [16..20) triKeyCount  = uint32
         [20..24) triEdgeCount = uint32
         [24..28) wordBlobLen  = uint32
-        [28..32) flags        = uint32 (bit0: UTF-8 byte-sorted words)
+        [28..32) flags        = uint32 (bit0: UTF-8 sorted, bit1: attested singles,
+                                        bit2: suppress repetition across the commit)
       triKeys (offset 32, 8B-aligned):     triKeyCount * uint64 ((id1 << 32) | id2)
       wordFirstByteDir (4B-aligned):       257 * uint32 (1-based wordID range [dir[b], dir[b+1]))
       wordOffsets (4B-aligned):            (wordCount + 2) * uint32 (1-based CSR into wordBlob)
@@ -345,7 +360,9 @@ def write_imca_v2(path: pathlib.Path, words: list[str], bi_kept, tri_kept) -> No
         tri_key_count,
         tri_cursor,
         len(word_blob),
-        IMCA_FLAG_UTF8_SORTED,
+        IMCA_FLAG_UTF8_SORTED
+        | (IMCA_FLAG_ATTESTED_SINGLES if attested_singles else 0)
+        | (IMCA_FLAG_NO_REPEATS if avoid_repeats else 0),
     )
     if tri_key_count:
         buf += struct.pack(f"<{tri_key_count}Q", *tri_keys)
@@ -877,6 +894,8 @@ def main():
     ap.add_argument("--upgrade-v2", default="", help="Offline lossless upgrade of an existing IMCA v1/v2 file to IMCA v2")
     ap.add_argument("--out", default="dicts/imecore_assoc.bin")
     ap.add_argument("--dump-train", default="")
+    ap.add_argument("--cleanup", default=str(pathlib.Path(__file__).with_name("cleanup.tsv")),
+                    help="Exclude reviewed removals and their split forms from training")
     args = ap.parse_args()
 
     if args.upgrade_v2:
@@ -885,6 +904,14 @@ def main():
 
     t2s_trans = load_opencc_t2s(pathlib.Path(args.opencc) if args.opencc else None)
     costs = load_imcd_costs(pathlib.Path(args.dict))
+    removed = set()
+    if args.cleanup:
+        if __package__:
+            from .clean_dicts import blocked_joins, prune_assoc_scores, read_edits
+        else:
+            from clean_dicts import blocked_joins, prune_assoc_scores, read_edits
+        edits = read_edits(args.cleanup)
+        removed = {w for (w, _), edit in edits.items() if not edit.reading and w not in costs}
     vocab = {w: c for w, c in costs.items() if c <= 1600 and 1 <= len(w) <= 4}
     phrase_bi = collections.defaultdict(lambda: collections.defaultdict(float))
     phrase_tri = collections.defaultdict(lambda: collections.defaultdict(float))
@@ -899,6 +926,8 @@ def main():
         pathlib.Path(args.supplement),
         t2s_trans,
     ):
+        if word in removed:
+            continue
         n_phr += 1
         wt = math.log1p(freq) * src_weight
         seg = assoc_segment(word, vocab)
@@ -983,6 +1012,8 @@ def main():
     bi = blend_counts(merged_sent_bi, phrase_bi, SENTENCE_PREV_MIN)
     tri = blend_counts(sent_tri, phrase_tri, SENTENCE_TRI_MIN)
     bi_scores, tri_scores = apply_clean_and_priors_to_counts(bi, tri, costs)
+    if removed:
+        prune_assoc_scores(bi_scores, tri_scores, removed, blocked_joins(edits, removed))
 
     word_set = {w for prev, succ in bi_scores.items() for w in (prev, *succ) if w in costs}
     word_set |= {w for (a, b), succ in tri_scores.items() for w in (a, b, *succ) if w in costs}

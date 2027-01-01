@@ -137,8 +137,6 @@ sort: by_weight
 你可以再说一遍	ni ke yi zai shuo yi bian	160000
 下一步对齐	xia yi bu dui qi	140000
 今天有雨滴	jin tian you yu di	120000
-明天早上八	ming tian zao shang ba	140000
-早上八	zao shang ba	140000
 也得	ye de	140000
 就得	jiu de	140000
 没呢	mei ne	120000
@@ -166,7 +164,6 @@ sort: by_weight
 你之前	ni zhi qian	90000
 可以可以	ke yi ke yi	80000
 你啥时候	ni sha shi hou	100000
-啧啧啧	ze ze ze	60000
 今天的	jin tian de	140000
 我们的	wo men de	160000
 没有问题	mei you wen ti	180000
@@ -445,8 +442,6 @@ sort: by_weight
 很好吃	hen hao chi	120000
 很好睡	hen hao shui	400
 很好食	hen hao shi	400
-我操你妈	wo cao ni ma	450
-我草泥马	wo cao ni ma	350
 来南宫	lai nan gong	300
 点拗	dian ao	80
 

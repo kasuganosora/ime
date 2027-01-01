@@ -2,7 +2,7 @@ package imecore
 
 // abbrev.go — 简拼与混拼。输入无法切成完整拼音音节时，先把按键划成音节片段，
 // 再直接拿每个片段去对词条读音：片段等于该音节，或是该音节的前缀。
-// 不把简拼展开成全拼再查词。例如 wcnm → 我草泥马，sruf / shrfa → 输入法，
+// 不把简拼展开成全拼再查词。例如 bjdt → 北京地铁，sruf / shrfa → 输入法，
 // zhly / zly → 张靓颖。
 
 import (
@@ -271,7 +271,7 @@ func (d *Dict) compactEntryMatchesInitialPrefix(idx int, keys string, exactLen b
 	return true
 }
 
-// lookupCompactTailInitials 通过预建的 O(1) tailInitials 表在纳秒内补齐低频精确声母词条（如 wcnm→我草泥马、laing→来南宫）。
+// lookupCompactTailInitials 通过预建的 O(1) tailInitials 表在纳秒内补齐低频精确声母词条（如 bjdt→北京地铁、laing→来南宫）。
 func (d *Dict) lookupCompactTailInitials(keys string) []Entry {
 	kLen := len(keys)
 	if d == nil || kLen < 2 || kLen > maxInitialLen {

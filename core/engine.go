@@ -259,6 +259,7 @@ type Engine struct {
 	user    *UserDict
 	mlp     *RerankMLP
 	assoc   *AssocTable
+	imar    assocRankState
 	radical *RadicalDict
 }
 
@@ -292,6 +293,7 @@ func (e *Engine) Close() error {
 	e.dataDir = ""
 	e.dict = NewDict()
 	e.assoc = nil
+	e.imar.reset(nil, assocAux{}, "")
 	e.mlp = nil
 	e.radical = nil
 	e.mu.Unlock()
@@ -420,6 +422,7 @@ func (e *Engine) LoadDataDir(dir string) (int, error) {
 	// 若在已加载过的 Engine 上重新调用 LoadDataDir，先卸载旧映射再并行映射新词典/模型，避免重复占用 VMA。
 	e.mu.Lock()
 	wasLoaded := e.dict.Len() > 0 || e.dict.bigram != nil || e.assoc != nil || e.mlp != nil || e.radical != nil
+	e.imar.reset(nil, assocAux{}, "")
 	var prevDict *Dict
 	var prevAssoc *AssocTable
 	var prevMLP *RerankMLP
@@ -452,7 +455,7 @@ func (e *Engine) LoadDataDir(dir string) (int, error) {
 	dirCustom := dir + sep + "custom.dict.yaml"
 	userCustom, _ := CustomDictPath()
 
-	// 并行执行 5 个独立只读二进制文件的打开与 mmap 映射，在 Windows NTFS / Defender 首次扫描下显著隐藏冷启动 I/O 延迟。
+	// 独立文件并行加载。可选 IMAR 读取失败时仍可使用原联想排序。
 	var (
 		wg       sync.WaitGroup
 		bg       *Bigram
@@ -461,10 +464,17 @@ func (e *Engine) LoadDataDir(dir string) (int, error) {
 		mlpErr   error
 		assoc    *AssocTable
 		assocErr error
+		imar     *AssocRanker
+		imarAux  assocAux
+		imarDiag string
 		rad      *RadicalDict
 		radErr   error
 	)
-	wg.Add(4)
+	wg.Add(5)
+	go func() {
+		defer wg.Done()
+		imar, imarAux, imarDiag = loadOptionalAssocRanker(dir+sep+"imecore_assoc_rank.bin", dir+sep+"imecore_assoc_aux.bin")
+	}()
 	go func() {
 		defer wg.Done()
 		b, err := LoadBigram(biPath)
@@ -562,6 +572,7 @@ func (e *Engine) LoadDataDir(dir string) (int, error) {
 	raceRadical := e.radical
 	e.dict = newDict
 	e.assoc = assoc
+	e.imar.reset(imar, imarAux, imarDiag)
 	e.mlp = mlp
 	e.radical = rad
 	e.dataDir = dir
@@ -774,7 +785,7 @@ func (e *Engine) Associate(prevWord string) []Candidate {
 func (e *Engine) AssociateWithContext(prev2, prevWord string) []Candidate {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	return e.associateWithContextLocked(prev2, prevWord)
+	return e.associateWithContextLocked(prev2, prevWord, nil)
 }
 
 type assocScored struct {
@@ -786,8 +797,10 @@ type assocScored struct {
 }
 
 type assocScratch struct {
-	ranked []assocScored
-	index  map[string]int
+	bi           assocBiCache
+	ranked       []assocScored
+	index        map[string]int
+	personalized bool
 }
 
 var assocScratchPool = sync.Pool{
@@ -804,6 +817,8 @@ func acquireAssocScratch() *assocScratch {
 }
 
 func releaseAssocScratch(sc *assocScratch) {
+	sc.bi.reset()
+	sc.personalized = false
 	if cap(sc.ranked) > 4096 {
 		sc.ranked = make([]assocScored, 0, 128)
 	} else {
@@ -818,13 +833,17 @@ func releaseAssocScratch(sc *assocScratch) {
 	assocScratchPool.Put(sc)
 }
 
-func (e *Engine) associateWithContextLocked(prev2, prevWord string) []Candidate {
+func (e *Engine) associateWithContextLocked(prev2, prevWord string, samples *[]AssocSample) []Candidate {
 	if e == nil || !e.cfg.EnableAssoc || prevWord == "" || e.dict == nil {
 		return nil
 	}
 	user := e.user
-	if e.cfg.DisablePersonalization {
+	if e.cfg.DisablePersonalization || samples != nil {
 		user = nil
+	}
+	var trace *assocTrace
+	if samples != nil {
+		trace = &assocTrace{paths: make(map[string][]AssocSource)}
 	}
 	bg := e.dict.bigram
 	limit := e.cfg.MaxCandidates
@@ -853,15 +872,23 @@ func (e *Engine) associateWithContextLocked(prev2, prevWord string) []Candidate 
 	defer releaseAssocScratch(sc)
 	ranked := sc.ranked[:0]
 	index := sc.index
+	var repeats assocRepeatGuard
+	if e.assoc != nil && e.assoc.avoidRepeats {
+		repeats = repeatGuard(prevWord)
+	}
 
 	addMeta := func(word string, syls []string, src int, score float64) {
-		if word == "" {
+		if word == "" || repeats.blocks(word) {
 			return
 		}
 		// Only boost attested continuations. A few previous selections can
 		// break close ties, but cannot bridge the table/fallback score gap.
 		if count := user.effectiveCount(word); count > 0 {
 			score += 100 * float64(min(count, 4))
+			sc.personalized = true
+		}
+		if trace != nil {
+			trace.record(word, score)
 		}
 		if i, ok := index[word]; ok {
 			if score > ranked[i].score {
@@ -922,31 +949,38 @@ func (e *Engine) associateWithContextLocked(prev2, prevWord string) []Candidate 
 		}
 		var biScore, triScore uint16
 		if e.assoc != nil {
-			biScore = e.assoc.BigramScore(tryWords[0], word)
+			biScore = sc.bi.score(e.assoc, tryWords[0], word)
 			triScore = e.assoc.TrigramScore(prev2, tryWords[0], word)
 			// Long tails such as 先做测试 come from decode-eval sentences, not next-word usage.
 			if assocRuneLen(word) >= 4 && biScore == 0 && triScore == 0 {
 				continue
 			}
 		}
+		trace.from("phrase", tryWords[0], suf.Word)
 		add(word, ent, scoreNext(tryWords[0], word, assocPhraseScore(suf.RawCost, ent.RawCost, assocRuneLen(word)), triScore, biScore, true))
 	}
+	// Before sorting, the first entries in index are exactly the accepted
+	// phrase suffixes, even if a later source wins the max-score merge.
+	phraseCount := len(ranked)
 	if prev2 == "" {
 		if convMap, ok := assocConversationalBoostMap[tryWords[0]]; ok {
 			for next, boost := range convMap {
 				if rc, src, syls, exists := lookupMeta(next); exists && e.dict.assocNextOK(tryWords[0], next, Entry{Word: next, RawCost: rc, Src: src}) {
+					trace.from("conversation", tryWords[0], next)
 					addMeta(next, syls, src, 68000+boost)
 				}
 			}
 		}
 	}
 	exactPhraseCount := len(ranked)
+	exactCovered := false
 	if e.assoc != nil {
 		prev2Keys := assocLookupKeys(prev2)
 		addAssocItem := func(key, word string, triScore, biScore uint16, base float64, suffixDiscount bool) {
 			if word == "" {
 				return
 			}
+			trace.from("imca", key, word)
 			calcScore := func(target string) float64 {
 				if suffixDiscount {
 					table := float64(biScore) + 1.35*float64(triScore)
@@ -961,7 +995,8 @@ func (e *Engine) associateWithContextLocked(prev2, prevWord string) []Candidate 
 			rLen := assocRuneLen(word)
 			if word != key && rLen <= 2 && !strings.HasSuffix(word, "了") && !strings.HasSuffix(word, "没") {
 				rc, src, syls, exists := lookupMeta(word)
-				if !exists || !e.dict.assocNextOK(key, word, Entry{Word: word, RawCost: rc, Src: src}) {
+				standalone := e.assoc.allowsStandalone(prevWord, key, word, biScore)
+				if !exists || !e.dict.assocNextAllowed(key, word, Entry{Word: word, RawCost: rc, Src: src}, standalone) {
 					return
 				}
 				addMeta(word, syls, src, calcScore(word))
@@ -987,7 +1022,7 @@ func (e *Engine) associateWithContextLocked(prev2, prevWord string) []Candidate 
 					e.assoc.ForEachTrigram(p2, key, func(word string, score uint16) bool {
 						triHits++
 						keyHits++
-						addAssocItem(key, word, score, e.assoc.BigramScore(key, word), 1200, suffixDiscount)
+						addAssocItem(key, word, score, sc.bi.score(e.assoc, key, word), 1200, suffixDiscount)
 						return true
 					})
 					if triHits > 0 {
@@ -995,12 +1030,18 @@ func (e *Engine) associateWithContextLocked(prev2, prevWord string) []Candidate 
 					}
 				}
 			}
+			covered := ki == 0 && user == nil && prev2 == "" && trace == nil
 			e.assoc.ForEachBigram(key, func(word string, score uint16) bool {
 				keyHits++
 				addAssocItem(key, word, 0, score, 1100, suffixDiscount)
+				if covered {
+					i, found := index[word]
+					covered = found && ranked[i].score >= 4000+float64(score)
+				}
 				return true
 			})
 			if keyHits > 0 {
+				exactCovered = covered
 				break
 			}
 		}
@@ -1012,6 +1053,9 @@ func (e *Engine) associateWithContextLocked(prev2, prevWord string) []Candidate 
 		prevID, ok := bg.WordID(key)
 		if !ok || prevID <= 0 {
 			continue
+		}
+		if key == prevWord && exactCovered && e.imar.fallbackCannotEnter(prevWord, ranked, limit) {
+			break
 		}
 		added := 0
 		visitRight := func(curID int, cost float64) {
@@ -1026,11 +1070,36 @@ func (e *Engine) associateWithContextLocked(prev2, prevWord string) []Candidate 
 			joined := hasJoinedWord(key, word)
 			var biScore, triScore uint16
 			if e.assoc != nil {
-				biScore = e.assoc.BigramScore(key, word)
+				biScore = sc.bi.score(e.assoc, key, word)
 				triScore = e.assoc.TrigramScore(prev2, key, word)
 			}
+			trace.from("imcb", key, word)
 			addMeta(word, syls, src, scoreNext(key, word, assocBigramScore(rc, cost, joined), triScore, biScore, false))
 			added++
+		}
+		// A suffix may have thousands of IMCB successors even when an
+		// exact IMCA head already filled the page. Probe every possible
+		// high-scoring intersection before deciding whether to scan it.
+		if prev2 == "" && user == nil && trace == nil && e.assoc != nil && bg.HasStaticVocab() && len(bg.dynWordID) == 0 && len(assocConversationalBoostMap[key]) == 0 {
+			if lo, hi, ok := bg.offsetRange(prevID); ok && hi-lo >= 64 {
+				e.assoc.ForEachBigram(key, func(word string, score uint16) bool {
+					if score == 0 {
+						return true
+					}
+					if i, exists := index[word]; exists && ranked[i].score >= 4000+float64(score) {
+						return true
+					}
+					if id, exists := bg.WordID(word); exists {
+						if cost, hit := bg.FindBigramByID(prevID, id); hit {
+							visitRight(id, cost)
+						}
+					}
+					return true
+				})
+				if e.imar.fallbackCannotEnter(key, ranked, limit) {
+					break
+				}
+			}
 		}
 		if ri, hasForEach := any(bg).(rightNeighborIter); hasForEach {
 			ri.ForEachRight(prevID, func(curID int, cost float64) bool {
@@ -1050,19 +1119,23 @@ func (e *Engine) associateWithContextLocked(prev2, prevWord string) []Candidate 
 			break
 		}
 	}
+	repeats = assocRepeatGuard{} // Preserve explicit user continuations.
 	for _, ent := range user.continuations(prevWord) {
+		sc.personalized = true
 		add(ent.Word, ent, ent.Score)
 	}
 	sc.ranked = ranked
 	if len(ranked) == 0 {
 		return nil
 	}
-	sort.Slice(ranked, func(i, j int) bool {
-		if ranked[i].cost != ranked[j].cost {
-			return ranked[i].cost < ranked[j].cost
-		}
-		return ranked[i].word < ranked[j].word
-	})
+	sortAssocCandidates(ranked)
+	if samples != nil {
+		*samples = e.scoreAssocRows(prevWord, sc, phraseCount, trace)
+		return nil
+	}
+	if prev2 == "" && !sc.personalized && e.imar.active() {
+		e.scoreAssocRows(prevWord, sc, phraseCount, nil)
+	}
 	diversifyAssocRanked(ranked, limit)
 	outLen := len(ranked)
 	if limit > 0 && outLen > limit {
@@ -1089,6 +1162,15 @@ func (e *Engine) associateWithContextLocked(prev2, prevWord string) []Candidate 
 	return cloneCandidatesToHeap(out)
 }
 
+func sortAssocCandidates(ranked []assocScored) {
+	sort.Slice(ranked, func(i, j int) bool {
+		if ranked[i].cost != ranked[j].cost {
+			return ranked[i].cost < ranked[j].cost
+		}
+		return ranked[i].word < ranked[j].word
+	})
+}
+
 // diversifyAssocRanked gently caps near-duplicate 3+-rune candidates that share
 // the exact same 2-rune prefix (keeping at most 2 in the primary block and
 // demoting 3rd+ clones behind distinct continuations). Index 0 and 1–2 rune
@@ -1111,26 +1193,8 @@ func diversifyAssocRanked(ranked []assocScored, limit int) {
 	if !hasLong {
 		return
 	}
-	twoRunePrefix := func(w string) (string, bool) {
-		r1, n1 := utf8.DecodeRuneInString(w)
-		if r1 == utf8.RuneError && n1 <= 1 {
-			return "", false
-		}
-		if n1 >= len(w) {
-			return "", false
-		}
-		r2, n2 := utf8.DecodeRuneInString(w[n1:])
-		if r2 == utf8.RuneError && n2 <= 1 {
-			return "", false
-		}
-		if n1+n2 >= len(w) {
-			return "", false
-		}
-		return w[:n1+n2], true
-	}
-
 	prefixCounts := make(map[string]int, 16)
-	if p0, ok := twoRunePrefix(ranked[0].word); ok {
+	if p0, ok := assocTwoRunePrefix(ranked[0].word); ok {
 		prefixCounts[p0] = 1
 	}
 	primary := make([]assocScored, 1, scanEnd)
@@ -1138,7 +1202,7 @@ func diversifyAssocRanked(ranked []assocScored, limit int) {
 	var deferred []assocScored
 	for i := 1; i < scanEnd; i++ {
 		item := ranked[i]
-		if pfx, ok := twoRunePrefix(item.word); ok {
+		if pfx, ok := assocTwoRunePrefix(item.word); ok {
 			if prefixCounts[pfx] >= 2 {
 				deferred = append(deferred, item)
 				continue
@@ -1152,6 +1216,18 @@ func diversifyAssocRanked(ranked []assocScored, limit int) {
 	}
 	n := copy(ranked, primary)
 	copy(ranked[n:], deferred)
+}
+
+func assocTwoRunePrefix(w string) (string, bool) {
+	r1, n1 := utf8.DecodeRuneInString(w)
+	if r1 == utf8.RuneError && n1 <= 1 || n1 >= len(w) {
+		return "", false
+	}
+	r2, n2 := utf8.DecodeRuneInString(w[n1:])
+	if r2 == utf8.RuneError && n2 <= 1 || n1+n2 >= len(w) {
+		return "", false
+	}
+	return w[:n1+n2], true
 }
 
 func assocLookupKeys(prevWord string) []string {
@@ -1496,6 +1572,10 @@ func convertDecodedRaw(keys, prevWord string, contextLen int, dict *Dict, user *
 }
 
 func convertDecodedRawOpts(keys, prevWord string, contextLen int, dict *Dict, user *UserDict, mlp *RerankMLP, cfg Config, alignedOnly bool) []Candidate {
+	return convertDecodedRawInspect(keys, prevWord, contextLen, dict, user, mlp, cfg, alignedOnly, nil)
+}
+
+func convertDecodedRawInspect(keys, prevWord string, contextLen int, dict *Dict, user *UserDict, mlp *RerankMLP, cfg Config, alignedOnly bool, inspect func([3]rerankInput)) []Candidate {
 	syls := normalizeKeys(keys)
 	if syls == "" {
 		return nil
@@ -2051,6 +2131,15 @@ func convertDecodedRawOpts(keys, prevWord string, contextLen int, dict *Dict, us
 		if len(prefix) > auxCap {
 			prefix = prefix[:auxCap]
 			prefixF = prefixF[:auxCap]
+		}
+		// 导出只读重排前的实际候选池，须在归还解码缓冲前完成快照。
+		if inspect != nil {
+			inspect([3]rerankInput{
+				{"exact", exact, exactF},
+				{"cont", cont, contF},
+				{"prefix", prefix, prefixF},
+			})
+			return nil
 		}
 		rerankLayer(exact, exactF, mlp)
 		rerankLayer(cont, contF, mlp)

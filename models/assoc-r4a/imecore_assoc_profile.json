@@ -1,0 +1,12 @@
+{
+  "files": {
+    "imecore_assoc.bin": "fb72255b18306fbda0f8295ac06515268c9e2b867c853a1ea98a7276efb5340b",
+    "imecore_assoc_aux.bin": "b0db624e88b1a3950ab92b0cbbfb16dd7970cf53a613e29ee87725e6d11c96fd",
+    "imecore_assoc_rank.bin": "d2370d3057e392f472c6ad9b3fd48232a4f9cf4869af6ac5cb9d48630f8e62e2",
+    "imecore_bigram.bin": "26aec1582cb338390df1146a8ba8f9c3122b52038efffbfaa05a8a8655e8a3c9",
+    "imecore_dict.bin": "27e33b0caccfb622f04c2458282ce8de2f5711bbf36d3ab97946ac9db1cd45a2"
+  },
+  "limit": 1800,
+  "scale": 1000,
+  "version": 1
+}

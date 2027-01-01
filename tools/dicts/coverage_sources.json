@@ -1,0 +1,73 @@
+{
+  "HanLP": {
+    "commit": "924b1f2aef4a460247ef6faf38b46f97e90b0f01",
+    "files": {
+      "data/dictionary/CoreNatureDictionary.ngram.txt": "9d91147768512f477777546da79f4cb25589a85214999a78d20866746c3c0807",
+      "data/dictionary/CoreNatureDictionary.txt": "f6452b4c61e8cf3746f4dc3ee4299e581639d463057f56198e623657d4ef553d",
+      "data/dictionary/custom/CustomDictionary.txt": "16cfe8e81d7d58eae0fdc5bdeee4908203030bc6602faf5776940b4119003161",
+      "data/dictionary/custom/上海地名.txt": "bc1761be93216fc674405c7b809a7318a834e36bab7dccdce8900def1a5c7e16",
+      "data/dictionary/custom/人名词典.txt": "3dcea96311891f58ae2bebbd0f3ef9a1ccfa642757aca7581a6b12398b9f0314",
+      "data/dictionary/custom/全国地名大全.txt": "2efd9a59b6740898fa2e351f649a2c1f611d64511b9675b1b4a148566a8cc2a5",
+      "data/dictionary/custom/机构名词典.txt": "83b6a13238ca27c4bf382a9599f27b8c2f1567d7e8f0239399a395aa0c09ae18",
+      "data/dictionary/custom/现代汉语补充词库.txt": "2ca5fe828515cfc39443561dddc4838d1eed3dec7179ea8827f774233b8ca1ec",
+      "data/dictionary/pinyin/pinyin.txt": "92ae8a12ebe8057ca09dd516b87f1efb51b82856810b4cb088b65881ab99e92c"
+    },
+    "repo": "hankcs/HanLP"
+  },
+  "OpenCC": {
+    "commit": "b53112dee0e07230b1b8d1bc43d3ed6ce0aa7962",
+    "files": {
+      "data/dictionary/STPhrases.txt": "402ee6b666b61811286d3c1d6a1fe9c3f43e7294f6a36daa8fc34c733a713893",
+      "data/dictionary/TSCharacters.txt": "9ff46a7d30e5765375eb13d33f2b03a34d298913caf2b120380679f33ae1642d"
+    },
+    "repo": "BYVoid/OpenCC"
+  },
+  "THUOCL": {
+    "commit": "a30ce79d895d01ab5132a5c74c29703ff7efb4cc",
+    "files": {
+      "data/THUOCL_IT.txt": "e8cd42c9f5559735fa3bfb91515cbe051f991efd4a803038a1d5c0da85af3526",
+      "data/THUOCL_animal.txt": "bcdc95a32fe713d4bc32957ae26174e3b464908e318e821c9abb295e90249145",
+      "data/THUOCL_caijing.txt": "68e63d2009e59c6f388eeaa789d19b6a681657de3e8e56cc3479b21cd8548542",
+      "data/THUOCL_car.txt": "58ffd756b89e8574852bc72c254276a1d7fa8821342eb3cbf3be73ca33ab921c",
+      "data/THUOCL_chengyu.txt": "c339d5d6e37d4f8ecdcb82f2a02b7fdfc66796f0a5215155f2aff8a77e89a7eb",
+      "data/THUOCL_diming.txt": "ca5574399da5750a2c36dc373f36e31a66ed1f8a4b21646df6ca44ec0b888d89",
+      "data/THUOCL_food.txt": "084caa96ad4f976720003e9420097ba7cb5ddbb17f9f8c8f76bc4b8e0cc777fd",
+      "data/THUOCL_law.txt": "8ef1a5f41052ac95dedde88b167c5031a43b3e0211bf128b6125736cc76ef7b2",
+      "data/THUOCL_lishimingren.txt": "d0e5094016e6db8c55d363dc022f48f7b1753cf6d07e216f63cf522ce8e53605",
+      "data/THUOCL_medical.txt": "a01f39f1677af0b6a620bbc68bf293e8e436f06248b74adb625cd61d9ad7bbcd",
+      "data/THUOCL_poem.txt": "f7045571f57114a3a70d2eaaeec8f991897d536be808f93161709f1289c8108c"
+    },
+    "repo": "thunlp/THUOCL"
+  },
+  "jieba": {
+    "commit": "67fa2e36e72f69d9134b8a1037b83fbb070b9775",
+    "files": {
+      "extra_dict/dict.txt.big": "b16011275c42955ccd81fc1adecc93a59dbb7926af69d93fc95d4943d40f6aad",
+      "jieba/dict.txt": "7197c3211ddd98962b036cdf40324d1ea2bfaa12bd028e68faa70111a88e12a8"
+    },
+    "repo": "fxsjy/jieba"
+  },
+  "phrase-pinyin-data": {
+    "commit": "99b9fa87503f6598c94dd7c083c170b71675410b",
+    "files": {
+      "di.txt": "90f2fcfc6f4bd3d1d6f2367af47162f4312261572c1185ed9bedace2335be323",
+      "overwrite.txt": "ab5f531ad53b2d24ed03a1776549f549ecf83ecd2a59d60244fa802a09bc169a",
+      "pinyin.txt": "8dc18f4d07772759d8a96ca3a0882d5aa8b5db012fe654c71ed5e48a6a457aa8"
+    },
+    "repo": "mozillazg/phrase-pinyin-data"
+  },
+  "pinyin-data": {
+    "commit": "5294a278fbb187bd8fe966b7e83151e0416f22b3",
+    "files": {
+      "kHanyuPinlu.txt": "260ef08aef066ae5e798ed9933e305094d03a87a5d0bcbced6d740cb9084f2f8",
+      "kHanyuPinyin.txt": "edb91d53e81b158242ecc2ea779c70a4ae9391054300eafe7fa60d18ad237504",
+      "kMandarin.txt": "643c38f4a533ac6f25d16390c3b09df41bac8e8f476da88cd18371fdb299198a",
+      "kMandarin_8105.txt": "3538219db8ef4809e8de51c82655aedabacbc54f92acbe6a0e6925156f845f76",
+      "kMandarin_overwrite.txt": "2aeaffe532e90cb7f56af9121a016d2b2041712b0f18bb0e03a5040d78a1ea22",
+      "kTGHZ2013.txt": "83be5ecdfe0b8fcc1202ae45882a2f983c013db87ba68369d94a4dad775382bb",
+      "kXHC1983.txt": "7ade5b5750c92d39dec2151075ebcca323afe6af452349f54438d950b1dd4eeb",
+      "overwrite.txt": "0315577104e148c60f8069d65a45b28f5bea6e83912efc576f64e043a3840e06"
+    },
+    "repo": "mozillazg/pinyin-data"
+  }
+}

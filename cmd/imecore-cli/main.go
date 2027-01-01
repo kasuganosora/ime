@@ -11,6 +11,7 @@ import (
 	"time"
 
 	imecore "github.com/kasuganosora/ime/core"
+	"github.com/kasuganosora/ime/core/assocprofile"
 )
 
 func main() {
@@ -27,6 +28,7 @@ func main() {
 	noRerank := flag.Bool("no-rerank", false, "disable MLP reranking even if model is loaded")
 	bench := flag.Bool("bench", false, "run latency and memory benchmark on normal & typo queries")
 	interactive := flag.Bool("interactive", false, "run interactive Session REPL")
+	associate := flag.Bool("associate", false, "show the association profile and ranked continuations for each previous word")
 	flag.Parse()
 
 	cfg := imecore.Config{
@@ -52,7 +54,7 @@ func main() {
 	}()
 
 	t0 := time.Now()
-	if _, err := eng.LoadDataDir(*dataDir); err != nil {
+	if _, err := assocprofile.LoadDataDir(eng, *dataDir); err != nil {
 		fmt.Fprintf(os.Stderr, "load data-dir %s failed: %v\n", *dataDir, err)
 		os.Exit(1)
 	}
@@ -119,6 +121,19 @@ func main() {
 		return
 	}
 
+	if *associate {
+		status := eng.AssocRankStatus()
+		fmt.Printf("association enabled=%t rank=%t aux=%t\n", status.Mode == imecore.AssocRankEnabled, status.Loaded, status.AuxLoaded)
+		for _, prev := range flag.Args() {
+			choices := eng.Associate(prev)
+			words := make([]string, len(choices))
+			for i, c := range choices {
+				words[i] = c.Word
+			}
+			fmt.Printf("%s\t%s\n", prev, strings.Join(words, "\t"))
+		}
+		return
+	}
 	if *interactive {
 		runInteractive(eng)
 		return

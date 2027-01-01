@@ -9,3 +9,11 @@ Makefile text eol=lf
 packaging/deb/* text eol=lf
 packaging/ja/* text eol=lf
 packaging/rpm/* text eol=lf
+dicts/supplement.dict.yaml text eol=lf
+dicts/coverage.tsv text eol=lf
+dicts/SHA256SUMS text eol=lf
+tools/dicts/cleanup.tsv text eol=lf
+models/assoc-r4a/*.bin binary
+models/assoc-r4a/SHA256SUMS text eol=lf
+# The profile is part of the measured package. Preserve its exact bytes.
+models/assoc-r4a/imecore_assoc_profile.json -text whitespace=cr-at-eol

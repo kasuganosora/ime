@@ -1278,6 +1278,10 @@ def main():
     ap.add_argument("--phrase-pinyin-data", default="/tmp/cleanroom-dicts/phrase-pinyin-data", help="Path to mozillazg/phrase-pinyin-data (MIT files only)")
     ap.add_argument("--corpus", default="/tmp/cleanroom-dicts/apache-corpus", help="Path to Apache-2.0 Chinese sentence corpora for modern frequency & collocation mining")
     ap.add_argument("--supplement", default="dicts/supplement.dict.yaml", help="Path to original supplement YAML")
+    ap.add_argument("--coverage", default=str(pathlib.Path(__file__).resolve().parents[2] / "dicts/coverage.tsv"),
+                    help="Reviewed tail entries added after calibration. Pass an empty string to skip additions.")
+    ap.add_argument("--cleanup", default=str(pathlib.Path(__file__).with_name("cleanup.tsv")),
+                    help="Reviewed base reading edits. Pass an empty string for an unedited build.")
     ap.add_argument("--out-dir", default="dicts", help="Output directory for imecore_dict.bin & imecore_bigram.bin")
     ap.add_argument("--ext-floor", type=int, default=280, help="Min frequency for clean 2-6 char hot-indexed entries (<=1600 rawCost)")
     ap.add_argument("--assoc-bigrams", default="", help="Optional IMCA imecore_assoc.bin path to blend open sentence bigrams into IMCB")
@@ -1653,6 +1657,20 @@ def main():
     for (word, syls), freq in list(entries.items()):
         emit_aliases(word, syls, freq)
 
+    # Apply the same reviewed edits before calibration, bigram assignment and query mining.
+    removed = set()
+    blocked = set()
+    edits = {}
+    if args.cleanup:
+        if __package__:
+            from .clean_dicts import apply_edits, blocked_joins, read_edits
+        else:
+            from clean_dicts import apply_edits, blocked_joins, read_edits
+        edits = read_edits(args.cleanup)
+        removed = apply_edits(entries, edits, strict=False)
+        blocked = blocked_joins(edits, removed)
+        print(f"[dict] removed {len(removed)} reviewed words")
+
     print(
         f"[dict] loaded chars={c_chars} aosp_w={c_aosp_w} hanlp_core={c_hl} hanlp_cust={c_hl_cust} "
         f"jieba={c_jb} jieba_big={c_jb_big} thuocl={c_thu} opencc={c_occ} "
@@ -1725,6 +1743,8 @@ def main():
 
     # 9c. Mine word-level & char-level bigrams from clean permissive phrases
     for w, f in phrase_sources:
+        if w in removed:
+            continue
         wt = math.log1p(f)
         if len(w) == 2:
             id1 = word_to_bid.get(w[0])
@@ -1826,7 +1846,7 @@ def main():
     # This prevents rare hapaxes (cnt=2) from outscoring high-frequency everyday transitions like 我们->是/在/时/事.
     scored_edges = []
     for (id1, id2), cnt in bi_counts.items():
-        if cnt < 2.0:
+        if cnt < 2.0 or (blocked and vocab_ranked[id1 - 1][0] + vocab_ranked[id2 - 1][0] in blocked):
             continue
         p_xy = cnt / total_bi
         p_x = (unigram_left[id1] + 25.0) / total_bi
@@ -1923,9 +1943,21 @@ def main():
     syl_to_id = {s: i for i, s in enumerate(syl_list)}
 
     sorted_entries = sorted(entries.items(), key=lambda kv: (-kv[1], kv[0][0], kv[0][1]))
+    # Keep coverage out of frequency calibration, bigram assignment and training queries.
+    # If an upstream has since added a reading, its original calibrated row wins.
+    extra = []
+    if args.coverage:
+        if __package__:
+            from .extend_dict import DEFAULT_RAW_COST, read_additions
+        else:
+            from extend_dict import DEFAULT_RAW_COST, read_additions
+        extra = sorted(read_additions(pathlib.Path(args.coverage)).difference(entries))
+        if any(key in edits or key[0] in removed for key in extra):
+            raise ValueError("coverage conflicts with reviewed dictionary edits")
+        print(f"[dict] reviewed coverage: {len(extra)} additional readings")
     dict_path = out_dir / "imecore_dict.bin"
     buf = bytearray()
-    buf += struct.pack("<4sIII", b"IMCD", 1, len(syl_list), len(sorted_entries))
+    buf += struct.pack("<4sIII", b"IMCD", 1, len(syl_list), len(sorted_entries) + len(extra))
     for s in syl_list:
         sb = s.encode("ascii")
         buf.append(len(sb))
@@ -1943,10 +1975,17 @@ def main():
             buf += struct.pack("<H", syl_to_id[sy])
         buf += struct.pack("<HI", rc, bid)
 
+    for w, syls in extra:
+        wb = w.encode("utf-8")
+        buf += bytes([len(wb)]) + wb + bytes([len(syls)])
+        for sy in syls:
+            buf += struct.pack("<H", syl_to_id[sy])
+        buf += struct.pack("<HI", DEFAULT_RAW_COST, word_to_bid.get(w, 0))
+
     with dict_path.open("wb") as f:
         f.write(buf)
     print(
-        f"[dict] wrote raw IMCD v1 {dict_path} entries={len(sorted_entries)} "
+        f"[dict] wrote raw IMCD v1 {dict_path} entries={len(sorted_entries) + len(extra)} "
         f"size={dict_path.stat().st_size / (1024*1024):.2f}MB ({time.time()-t_wr:.2f}s)"
     )
 
@@ -1963,6 +2002,8 @@ def main():
     # Canonical targets are restricted to genuinely common words (f >= 15000, rawCost <= 1360) plus
     # synthesized multi-word bigram sentences of common words, preventing rare-target frequency inversion!
     if args.dump_queries:
+        # Compatibility spellings remain usable, but are never positive labels.
+        aliases = {key for key, edit in edits.items() if edit.keep_original}
         rng = random.Random(20261218)
         pool_2 = []
         pool_34 = []
@@ -1972,6 +2013,8 @@ def main():
         # sorted_entries is already sorted descending by frequency, so the first entry per pinyin
         # is guaranteed to be the canonical highest-frequency target.
         for (w, syls), f in sorted_entries:
+            if (w, syls) in aliases:
+                continue
             py = "".join(syls)
             rc = entry_costs[(w, syls)]
             if py in seen_py:
@@ -1994,7 +2037,7 @@ def main():
         # Synthesize natural 2-phrase compound sentences (4..8 chars) from high-freq common words & strong bigrams
         bid_to_best = {}
         for (w, syls), f in sorted_entries:
-            if f < 20000:
+            if f < 20000 or (w, syls) in aliases:
                 continue
             bid = word_to_bid.get(w, 0)
             if bid and bid not in bid_to_best and 2 <= len(w) <= 4:
@@ -2009,7 +2052,7 @@ def main():
             b = bid_to_best.get(id2)
             if a and b and 4 <= len(a[0]) + len(b[0]) <= 8:
                 py = a[1] + b[1]
-                if py not in seen_synth_py and py not in seen_py:
+                if py not in seen_synth_py and py not in seen_py and a[0] + b[0] not in removed:
                     seen_synth_py.add(py)
                     synth.append((py, a[0] + b[0], min(a[2], b[2]), 0))
 

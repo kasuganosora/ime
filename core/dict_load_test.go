@@ -246,7 +246,7 @@ func TestCustomDictYAMLInlineCommentsHugeAndPercentWeights(t *testing.T) {
 
 
 func buildRichIMCDv1Fixture() []byte {
-	syls := []string{"ni", "hao", "ha", "ren", "gong", "zhi", "neng", "wo", "cao", "ma"}
+	syls := []string{"ni", "hao", "ha", "ren", "gong", "zhi", "neng", "bei", "jing", "di", "tie"}
 	var buf []byte
 	buf = append(buf, []byte("IMCD")...)
 	buf = binary.LittleEndian.AppendUint32(buf, 1)
@@ -267,7 +267,7 @@ func buildRichIMCDv1Fixture() []byte {
 		{"人工", []uint16{3, 4}, 520, 4},
 		{"智能", []uint16{5, 6}, 530, 5},
 		{"人工智能", []uint16{3, 4, 5, 6}, 470, 6},
-		{"我草泥马", []uint16{7, 8, 0, 9}, 1850, 0},
+		{"北京地铁", []uint16{7, 8, 9, 10}, 1850, 0},
 	}
 	buf = binary.LittleEndian.AppendUint32(buf, uint32(len(rows)))
 	for _, s := range syls {
@@ -353,7 +353,7 @@ func TestIMCDv2DictCompileMmapUnalignedOverlayAndClose(t *testing.T) {
 	assertEntrySliceEqual(t, "lookupCont(ren gong)", d1.lookupCont([]string{"ren", "gong"}), d2.lookupCont([]string{"ren", "gong"}))
 	assertEntrySliceEqual(t, "LookupInitials(rgzn)", d1.LookupInitials("rgzn"), d2.LookupInitials("rgzn"))
 	assertEntrySliceEqual(t, "LookupInitials(rg pref)", d1.LookupInitials("rg"), d2.LookupInitials("rg"))
-	assertEntrySliceEqual(t, "LookupInitials(wcnm cold tail)", d1.LookupInitials("wcnm"), d2.LookupInitials("wcnm"))
+	assertEntrySliceEqual(t, "LookupInitials(bjdt cold tail)", d1.LookupInitials("bjdt"), d2.LookupInitials("bjdt"))
 	assertEntrySliceEqual(t, "PhraseSuffixes(人工)", d1.PhraseSuffixes("人工", 20), d2.PhraseSuffixes("人工", 20))
 
 	if bid, ok := d2.LookupWordBigramID("人工智能"); !ok || bid != 6 {
@@ -482,19 +482,19 @@ func TestStagedRealIMCDv2DictParityAndFootprint(t *testing.T) {
 	for _, cq := range [][]string{{"ren", "gong"}, {"bei", "jing"}, {"tian", "qi"}, {"zhong"}} {
 		assertEntrySliceEqual(t, "Cont:"+strings.Join(cq, "_"), d1.lookupCont(cq), d2.lookupCont(cq))
 	}
-	for _, ini := range []string{"nh", "zg", "bjdx", "rgzn", "zly", "shrf", "wcnm"} {
+	for _, ini := range []string{"nh", "zg", "bjdx", "rgzn", "zly", "shrf", "bjdt"} {
 		e1 := d1.LookupInitials(ini)
 		e2 := d2.LookupInitials(ini)
-		if ini == "wcnm" {
+		if ini == "bjdt" {
 			found := false
 			for _, e := range e2 {
-				if e.Word == "我草泥马" {
+				if e.Word == "北京地铁" {
 					found = true
 					break
 				}
 			}
 			if !found {
-				t.Fatalf("LookupInitials(wcnm) missing 我草泥马: %+v", e2)
+				t.Fatalf("LookupInitials(bjdt) missing 北京地铁: %+v", e2)
 			}
 			continue
 		}
@@ -515,7 +515,7 @@ func TestStagedRealIMCDv2DictParityAndFootprint(t *testing.T) {
 			}
 		}
 	}
-	for _, w := range []string{"你好", "中国", "人工智能", "天气预报", "深圳市", "忽略", "我草泥马", "不存在的词"} {
+	for _, w := range []string{"你好", "中国", "人工智能", "天气预报", "深圳市", "忽略", "北京地铁", "不存在的词"} {
 		w1, ok1 := d1.LookupWord(w)
 		w2, ok2 := d2.LookupWord(w)
 		if ok1 != ok2 || w1.Word != w2.Word || w1.RawCost != w2.RawCost || w1.BigramID != w2.BigramID {

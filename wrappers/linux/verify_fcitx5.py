@@ -990,7 +990,7 @@ def main():
             return fail(f"input {keys!r} committed {committed!r}, want {[want]!r}")
 
     # v-mode radical decomposition (vhuohuohuo -> 焱 (yàn)), stroke lookup (vszszh -> 凹 (āo)),
-    # '?' single-stroke wildcard (vs?szh -> 凸 (tū)), aux bar hints, pure-Hanzi commit, and vhi->吃 typo fallback.
+    # '?' single-stroke wildcard (vs?szh -> 凹, 凸), aux bar hints, pure-Hanzi commit, and vhi->吃 typo fallback.
     kim_aux.clear()
     committed.clear()
     type_keys("v")
@@ -1021,8 +1021,9 @@ def main():
         press(ord(ch), STATE_SHIFT if ch == "?" else 0)
     if committed:
         return fail(f"'?' wildcard in vs?szh prematurely committed punctuation: {committed!r}")
-    if not kim_tables or len(kim_tables[-1]["texts"]) < 2 or kim_tables[-1]["texts"][0] != "凸 (tū)" or kim_tables[-1]["texts"][1] != "凹 (āo)":
-        return fail(f"vs?szh wildcard candidates = {kim_tables[-1:]!r}, want ['凸 (tū)', '凹 (āo)', ...]")
+    if not kim_tables or kim_tables[-1]["texts"][:2] != ["凹 (āo)", "凸 (tū)"]:
+        return fail(f"vs?szh wildcard candidates = {kim_tables[-1:]!r}, want ['凹 (āo)', '凸 (tū)', ...]")
+    press(KEY_Down)
     type_keys(" ")
     if committed != ["凸"]:
         return fail(f"vs?szh committed {committed!r}, want pure ['凸']")

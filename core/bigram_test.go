@@ -249,6 +249,60 @@ func TestBigramLoadBadFile(t *testing.T) {
 	}
 }
 
+// Reviewed deletions leave empty IMCB v2 slots so surviving IMCD word IDs
+// stay stable. A vacant slot must have neither incoming nor outgoing edges.
+func checkBigramStaticVocab(t *testing.T, b *Bigram) {
+	t.Helper()
+	if !b.HasStaticVocab() {
+		t.Fatal("expected IMCB v2 static vocabulary")
+	}
+	live := make([]bool, b.IDCount()+1)
+	holes, edges := 0, 0
+	for id := 1; id <= b.IDCount(); id++ {
+		word, ok := b.WordByID(id)
+		lo := binary.LittleEndian.Uint32(b.idWordOffsets[id*4:])
+		hi := binary.LittleEndian.Uint32(b.idWordOffsets[(id+1)*4:])
+		if hi < lo || uint64(hi) > uint64(len(b.vocabBlob)) {
+			t.Fatalf("invalid vocabulary offsets at ID %d", id)
+		}
+		if lo == hi {
+			if ok || word != "" {
+				t.Fatalf("vacant ID %d resolves to %q", id, word)
+			}
+			holes++
+			continue
+		}
+		if !ok || word == "" {
+			t.Fatalf("nonempty ID %d did not resolve", id)
+		}
+		if got, found := b.WordID(word); !found || got != id {
+			t.Fatalf("WordID(%q) = (%d, %v), want (%d, true)", word, got, found, id)
+		}
+		live[id] = true
+	}
+	for id := 1; id <= b.IDCount(); id++ {
+		b.ForEachRight(id, func(next int, _ float64) bool {
+			if !live[id] || next <= 0 || next >= len(live) || !live[next] {
+				t.Fatalf("edge %d -> %d references a missing word", id, next)
+			}
+			edges++
+			return true
+		})
+	}
+	if edges != b.EntryCount || holes == b.IDCount() {
+		t.Fatalf("invalid vocabulary or edge count: holes=%d, edges=%d, want %d", holes, edges, b.EntryCount)
+	}
+	t.Logf("verified %d IDs, %d empty slots and %d edges", b.IDCount(), holes, edges)
+}
+
+func TestBigramStaticVocabAndEdges(t *testing.T) {
+	b := loadBigramForTest(t)
+	if !b.HasStaticVocab() {
+		t.Skip("requires IMCB v2")
+	}
+	checkBigramStaticVocab(t, b)
+}
+
 func TestBigramStagedV2FullParityAndZeroAlloc(t *testing.T) {
 	v1Path := filepath.Join("..", "dicts", "imecore_bigram.bin")
 	v2Path := "/tmp/perf-dicts/imecore_bigram.bin"
@@ -276,14 +330,15 @@ func TestBigramStagedV2FullParityAndZeroAlloc(t *testing.T) {
 	if b1.IDCount() != b2.IDCount() || b1.EntryCount != b2.EntryCount {
 		t.Fatalf("header count mismatch: v1=(%d,%d) v2=(%d,%d)", b1.IDCount(), b1.EntryCount, b2.IDCount(), b2.EntryCount)
 	}
-	for id := 1; id <= b2.IDCount(); id += 97 {
+	checkBigramStaticVocab(t, b2)
+	for id := 1; id <= b2.IDCount(); id++ {
 		w, ok := b2.WordByID(id)
-		if !ok || w == "" {
-			t.Fatalf("WordByID(%d) failed on IMCB v2", id)
-		}
-		gotID, ok2 := b2.WordID(w)
-		if !ok2 || gotID != id {
-			t.Fatalf("WordID(%q) = (%d, %v), want (%d, true)", w, gotID, ok2, id)
+		if b1.HasStaticVocab() {
+			if old, found := b1.WordByID(id); found != ok || old != w {
+				t.Fatalf("vocabulary mismatch at ID %d: %q vs %q", id, old, w)
+			}
+		} else if !ok {
+			t.Fatalf("missing ID %d in conversion from a dense v1 table", id)
 		}
 		var r1, r2 []int
 		r1 = b1.RightValues(id)

@@ -145,7 +145,8 @@ install:
 	ln -sf "libimecore.so.$(SONAME_MAJOR).$(VERSION)" "$(DESTDIR)$(LIBDIR)/libimecore.so.$(SONAME_MAJOR)"
 	ln -sf "libimecore.so.$(SONAME_MAJOR)" "$(DESTDIR)$(LIBDIR)/libimecore.so"
 	install -m 644 dicts/imecore_dict.bin dicts/imecore_bigram.bin dicts/imecore_rerank.bin \
-		dicts/imecore_assoc.bin dicts/imecore_assoc_rank.bin dicts/imecore_radical.bin "$(DESTDIR)$(DATADIR)/imecore/"
+		dicts/imecore_assoc.bin dicts/imecore_assoc_rank.bin dicts/imecore_radical.bin \
+		dicts/THIRD_PARTY_NOTICES.md "$(DESTDIR)$(DATADIR)/imecore/"
 	DESTDIR="$(DESTDIR)" cmake --install "$(BUILD_DIR)/fcitx5" --prefix "$(PREFIX)"
 	DESTDIR="$(DESTDIR)" cmake --install "$(BUILD_DIR)/ibus" --prefix "$(PREFIX)"
 	rm -f "$(DESTDIR)$(DATADIR)/fcitx5/inputmethod/imecore.conf"
@@ -191,7 +192,8 @@ uninstall:
 		"$(DESTDIR)$(DATADIR)/imecore"/imecore_rerank.bin \
 		"$(DESTDIR)$(DATADIR)/imecore"/imecore_assoc.bin \
 		"$(DESTDIR)$(DATADIR)/imecore"/imecore_assoc_rank.bin \
-		"$(DESTDIR)$(DATADIR)/imecore"/imecore_radical.bin
+		"$(DESTDIR)$(DATADIR)/imecore"/imecore_radical.bin \
+		"$(DESTDIR)$(DATADIR)/imecore"/THIRD_PARTY_NOTICES.md
 	-@rmdir "$(DESTDIR)$(DATADIR)/imecore" 2>/dev/null
 	@echo "Removed Sora Fcitx5 addon and IBus engine from $(DESTDIR)$(PREFIX)"
 

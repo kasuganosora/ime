@@ -222,9 +222,10 @@ func TestVModeRealDictQueriesRankingsAndAnnotations(t *testing.T) {
 		{"vqingshui", "清", "qing", "qīng", "拆字: 清 (qīng)"},
 		{"vbeiwuwen", "赟", "yun", "yūn", "拆字: 赟 (yūn)"},
 		{"vhuohuoh", "焱", "yan", "yàn", "拆字: 焱 (yàn)"},
-		{"vs?szh", "凸", "tu", "tū", "笔画: 丨一丨𠃍一 · tū"},
+		{"vs?szh", "凹", "ao", "āo", "笔画: 丨𠃍丨𠃍一 · āo"},
 		{"vsz?zh", "凹", "ao", "āo", "笔画: 丨𠃍丨𠃍一 · āo"},
-		{"vshuisz", "泪", "lei", "lèi", "拆字: 泪 (lèi)"},
+		{"vshuisz", "油", "you", "yóu", "拆字: 油 (yóu)"},
+		{"vshuiszhhh", "泪", "lei", "lèi", "拆字: 泪 (lèi)"},
 		{"vmmm", "森", "sen", "sēn", "拆字: 森 (sēn)"},
 		{"vjjj", "鑫", "xin", "xīn", "拆字: 鑫 (xīn)"},
 	}
@@ -341,7 +342,7 @@ func TestVModeSessionPureCommitLearningWildcardTraditionalAndToggle(t *testing.T
 		t.Fatalf("UserDict polluted with raw v-mode input key: %+v", badHits)
 	}
 
-	// 3. '?' wildcard key inside ProcessKey during v-mode stroke composition (vs?szh -> 凸, 凹)
+	// 3. '?' wildcard key inside ProcessKey during v-mode stroke composition (vs?szh -> 凹, 凸)
 	for _, r := range "vs?szh" {
 		res := sess.ProcessKey(uint32(r), r == '?', false)
 		if !res.Handled || res.Done {
@@ -349,20 +350,20 @@ func TestVModeSessionPureCommitLearningWildcardTraditionalAndToggle(t *testing.T
 		}
 	}
 	st = sess.State()
-	if st.RawKeys != "vs?szh" || len(st.Candidates) < 2 || st.Candidates[0].Word != "凸" || st.Candidates[1].Word != "凹" {
+	if st.RawKeys != "vs?szh" || len(st.Candidates) < 2 || st.Candidates[0].Word != "凹" || st.Candidates[1].Word != "凸" {
 		t.Fatalf("vs?szh state = %+v", st)
 	}
-	if !strings.HasPrefix(st.CorrectionHint, "笔画: 丨一丨𠃍一 · tū") {
+	if !strings.HasPrefix(st.CorrectionHint, "笔画: 丨𠃍丨𠃍一 · āo") {
 		t.Fatalf("vs?szh CorrectionHint = %q", st.CorrectionHint)
 	}
-	// Move highlight down to 凹 and check dynamic CorrectionHint update
+	// Move highlight down to 凸 and check dynamic CorrectionHint update
 	sess.ProcessKey(keyDown, false, false)
 	st = sess.State()
-	if st.Highlighted != 1 || !strings.HasPrefix(st.CorrectionHint, "笔画: 丨𠃍丨𠃍一 · āo") {
+	if st.Highlighted != 1 || !strings.HasPrefix(st.CorrectionHint, "笔画: 丨一丨𠃍一 · tū") {
 		t.Fatalf("after Down on vs?szh: Highlighted=%d CorrectionHint=%q", st.Highlighted, st.CorrectionHint)
 	}
-	if res := sess.ProcessKey(' ', false, false); !res.Done || res.Committed != "凹" {
-		t.Fatalf("commit highlighted 凹 = %+v, want pure '凹'", res)
+	if res := sess.ProcessKey(' ', false, false); !res.Done || res.Committed != "凸" {
+		t.Fatalf("commit highlighted 凸 = %+v, want pure '凸'", res)
 	}
 
 	// 4. Glyph fidelity in Traditional mode: decomposing "云" (二+厶 -> versi) must preserve "云" rather than converting to "雲".

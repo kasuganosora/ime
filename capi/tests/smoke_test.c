@@ -221,7 +221,7 @@ static void test_prebuilt_dicts(void) {
     assert(eng != IME_INVALID_HANDLE);
     int32_t count = 0;
     assert(ime_engine_load_data_dir(eng, "dicts", &count) == IME_OK);
-    assert(count >= 2000000);
+    assert(count >= 500000);
 
     const char *cases[][2] = {
         {"nihao", "你好"},

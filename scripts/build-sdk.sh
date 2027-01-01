@@ -156,6 +156,12 @@ done
 if [[ -f dicts/SHA256SUMS ]]; then
   install -m 0644 dicts/SHA256SUMS "$STAGE/dicts/SHA256SUMS"
 fi
+if [[ -f LICENSE ]]; then
+  install -m 0644 LICENSE "$STAGE/LICENSE"
+fi
+if [[ -f dicts/THIRD_PARTY_NOTICES.md ]]; then
+  install -m 0644 dicts/THIRD_PARTY_NOTICES.md "$STAGE/dicts/THIRD_PARTY_NOTICES.md"
+fi
 
 if [[ "$WITH_JA" != "0" ]]; then
   if [[ -z "$JA_PACK_DIR" ]]; then

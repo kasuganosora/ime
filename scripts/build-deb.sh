@@ -131,6 +131,9 @@ make install \
   LIBDIR="$LIBDIR" \
   VERSION="$RAW_VERSION"
 
+install -Dm0644 "$ROOT/LICENSE" "$STAGE/usr/share/doc/sora-ime/copyright"
+install -Dm0644 "$ROOT/dicts/THIRD_PARTY_NOTICES.md" "$STAGE/usr/share/doc/sora-ime/THIRD_PARTY_NOTICES.md"
+
 if command -v desktop-file-validate >/dev/null 2>&1; then
   desktop-file-validate "$STAGE/usr/share/applications/ibus-setup-sora.desktop"
 fi

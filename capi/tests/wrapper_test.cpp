@@ -115,7 +115,7 @@ void test_cpp_real_dicts_multithreaded() {
 
     imecore::Engine eng;
     const int32_t count = eng.load_data_dir("dicts");
-    assert(count >= 2000000);
+    assert(count >= 500000);
     const auto stats = eng.stats();
     assert(stats.has_sys_dict);
 

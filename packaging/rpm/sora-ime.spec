@@ -7,7 +7,7 @@ Name:           sora-ime
 Version:        %{rpm_version}
 Release:        %{rpm_release}
 Summary:        Sora Chinese Pinyin and Japanese input method for Fcitx5 and IBus
-License:        LicenseRef-MITNC-1.0 AND GPL-3.0-or-later AND LGPL-3.0-only AND CC-BY-4.0 AND MIT
+License:        LicenseRef-MITNC-1.0 AND Apache-2.0 AND MIT AND BSD-2-Clause AND Unicode-3.0
 URL:            https://github.com/kasuganosora/ime
 Source0:        %{name}-%{raw_version}.tar.gz
 
@@ -109,8 +109,10 @@ fi
 %{_datadir}/ibus/component/sora.xml
 %{_datadir}/applications/ibus-setup-sora.desktop
 %{_datadir}/icons/hicolor/scalable/apps/*.svg
+%license LICENSE
 %dir %{_datadir}/imecore
 %{_datadir}/imecore/imecore_*.bin
+%license %{_datadir}/imecore/THIRD_PARTY_NOTICES.md
 
 %changelog
 * Thu Dec 31 2026 Sora Contributors <https://github.com/kasuganosora/ime> - 1.5.1-1

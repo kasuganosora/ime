@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Mine a dicts association table from open sentence next-word counts.
+"""Mine a clean-room permissive (MIT / Apache-2.0) association table from Apache-2.0 sentence corpora.
 
 The decode bigram is a negative-PMI sentence model. Association needs
 P(next|prev) from real continuations, plus trigram continuations such as
-数据+库 -> 的. Open rime-ice phrases are only a backoff when a prefix is
-rare in the sentence corpora. This script writes:
-  - dicts/imecore_assoc.bin   IMCA v1 next-word table
+数据+库 -> 的. Clean permissive lexicons (AOSP PinyinIME, HanLP 1.x, jieba,
+THUOCL, dicts/supplement.dict.yaml) serve only as backoff when a prefix is
+rare in the Apache-2.0 sentence corpora. This script writes:
+  - dicts/imecore_assoc.bin   IMCA v2 zero-copy next-word table
   - /tmp/dicts_assoc_train.bin optional pairwise ranking dump
 """
 
@@ -19,14 +20,21 @@ import struct
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from build_dicts import is_bmp_cjk_word, iter_yaml_entries  # noqa: E402
+from build_dicts import (  # noqa: E402
+    is_bmp_cjk_word,
+    iter_yaml_entries,
+    load_aosp_pinyinime,
+    load_hanlp_dicts,
+    load_jieba_dicts,
+    load_opencc_t2s,
+    load_thuocl_dicts,
+)
 
 ASSOC_IN_DIM = 16
 MAX_BI_SUCC = 24
 MAX_TRI_SUCC = 12
 MAX_PREV_COST = 1400
 MAX_NEXT_COST = 1100
-TENCENT_WEIGHT = 0.12
 SENTENCE_PREV_MIN = 40
 SENTENCE_TRI_MIN = 12
 PLURAL_SPLIT = {
@@ -124,18 +132,6 @@ def next_ok(prev: str, nxt: str, costs: dict[str, int]) -> bool:
     return True
 
 
-def to_simplified(text: str) -> str:
-    try:
-        from opencc import OpenCC
-    except ImportError:
-        return text
-    conv = getattr(to_simplified, "_conv", None)
-    if conv is None:
-        conv = OpenCC("t2s")
-        to_simplified._conv = conv
-    return conv.convert(text)
-
-
 def note_plural(bi, tri, prev: str, tok: str, costs: dict[str, int]) -> None:
     pair = PLURAL_SPLIT.get(tok)
     if not pair:
@@ -159,25 +155,29 @@ def iter_sentence_files(corpus: pathlib.Path):
     yield from files
 
 
-def iter_sentence_chunks(corpus: pathlib.Path):
+def iter_sentence_chunks(corpus: pathlib.Path, t2s_trans: dict[int, str] | None = None):
     for path in iter_sentence_files(corpus):
-        for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
-            sent = line.split("\t", 1)[-1]
-            sent = to_simplified(sent)
-            cjk = sum(1 for ch in sent if "\u4e00" <= ch <= "\u9fff")
-            if cjk < 2 or cjk / max(1, len(sent)) < 0.65:
-                continue
-            text = "".join(ch if "\u4e00" <= ch <= "\u9fff" else " " for ch in sent)
-            for chunk in text.split():
-                if len(chunk) >= 2:
-                    yield chunk
+        with path.open("r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                sent = line.split("\t", 1)[-1].strip()
+                if not sent:
+                    continue
+                if t2s_trans:
+                    sent = sent.translate(t2s_trans)
+                cjk = sum(1 for ch in sent if "\u4e00" <= ch <= "\u9fff")
+                if cjk < 2 or cjk / max(1, len(sent)) < 0.65:
+                    continue
+                text = "".join(ch if "\u4e00" <= ch <= "\u9fff" else " " for ch in sent)
+                for chunk in text.split():
+                    if len(chunk) >= 2:
+                        yield chunk
 
 
-def mine_sentences(corpus: pathlib.Path, vocab: dict[str, int], costs: dict[str, int]):
+def mine_sentences(corpus: pathlib.Path, vocab: dict[str, int], costs: dict[str, int], t2s_trans: dict[int, str] | None = None):
     bi = collections.defaultdict(lambda: collections.defaultdict(float))
     tri = collections.defaultdict(lambda: collections.defaultdict(float))
     n_chunk = 0
-    for chunk in iter_sentence_chunks(corpus):
+    for chunk in iter_sentence_chunks(corpus, t2s_trans):
         n_chunk += 1
         # Keep 我们 / 他们 intact as next words, and also record 我→们.
         seg = assoc_segment(chunk, vocab)
@@ -214,26 +214,46 @@ def blend_counts(sentence, phrase, minimum: float):
     return out
 
 
-def iter_open_phrases(rime_ice: pathlib.Path, supplement: pathlib.Path):
-    paths = []
-    if rime_ice.exists():
-        paths.extend(sorted(rime_ice.glob("*.dict.yaml")))
+def iter_permissive_phrases(
+    aosp_path: pathlib.Path,
+    hanlp_dir: pathlib.Path,
+    jieba_dir: pathlib.Path,
+    thuocl_dir: pathlib.Path,
+    supplement: pathlib.Path,
+    t2s_trans: dict[int, str],
+):
+    """Yield (word, freq, weight) from strictly permissive MIT / Apache-2.0 / MITNC-1.0 sources."""
+    _, aosp_words = load_aosp_pinyinime(aosp_path)
+    for w, _, f in aosp_words:
+        if is_bmp_cjk_word(w) and 2 <= len(w) <= 16:
+            yield w, max(1, int(round(f * 2.6))), 1.0
+
+    _, hl_words, hl_custom = load_hanlp_dicts(hanlp_dir)
+    for w, f in hl_words.items():
+        if is_bmp_cjk_word(w) and 2 <= len(w) <= 16:
+            yield w, max(1, f * 8), 0.85
+    for w, f, tag in hl_custom:
+        if tag in ("modern", "place", "custom") and is_bmp_cjk_word(w) and 2 <= len(w) <= 16:
+            yield w, max(100, f * 10), 0.6
+
+    _, jb_words, _ = load_jieba_dicts(jieba_dir, t2s_trans)
+    for w, f in jb_words.items():
+        if is_bmp_cjk_word(w) and 2 <= len(w) <= 16:
+            yield w, max(1, f * 4), 0.75
+
+    for w, df, _ in load_thuocl_dicts(thuocl_dir):
+        if is_bmp_cjk_word(w) and 2 <= len(w) <= 16:
+            yield w, max(100, df), 0.5
+
     if supplement.exists():
-        paths.append(supplement)
-    for path in paths:
-        weight = TENCENT_WEIGHT if path.name == "tencent.dict.yaml" else 1.0
-        for parts in iter_yaml_entries(path):
+        for parts in iter_yaml_entries(supplement):
             if not parts:
                 continue
             word = parts[0]
             if not is_bmp_cjk_word(word) or not (2 <= len(word) <= 16):
                 continue
-            freq = 1
-            if len(parts) >= 3 and parts[2].isdigit():
-                freq = max(1, int(parts[2]))
-            elif len(parts) >= 2 and parts[1].isdigit():
-                freq = max(1, int(parts[1]))
-            yield word, freq, weight
+            freq = int(parts[2]) if len(parts) >= 3 and parts[2].isdigit() else 50000
+            yield word, max(1, freq), 1.5
 
 
 def cond_score(count: float, prev_total: float) -> int:
@@ -618,6 +638,15 @@ CONVERSATIONAL_PRIORS = {
         ("南山区", 1400), ("福田区", 1350), ("宝安区", 1280),
         ("龙岗区", 1220), ("的", 1180), ("罗湖区", 1120), ("政府", 1060),
     ],
+    "因为": [
+        ("我们", 3400), ("他们", 3300),
+    ],
+}
+
+CONVERSATIONAL_TRI_PRIORS = {
+    ("今天", "天气"): [
+        ("预报", 3200), ("很好", 3050),
+    ],
 }
 
 
@@ -656,7 +685,7 @@ def clean_and_rebalance_base_assoc(base_bi, base_tri, phrase_bi, phrase_tri, cos
                 if sc > bi_scores[prev].get(nxt, 0):
                     bi_scores[prev][nxt] = sc
 
-    # Blend newly added / under-covered prefixes from rime-ice + supplement.dict.yaml phrases
+    # Blend newly added / under-covered prefixes from permissive lexicons + supplement.dict.yaml phrases
     for prev, succ in phrase_bi.items():
         if costs.get(prev, 9999) > MAX_PREV_COST:
             continue
@@ -784,13 +813,67 @@ def dump_train(path: pathlib.Path, bi, costs, phrases_by_prev, gold_next, pre_sc
     print(f"[assoc-train] queries={len(rows)} -> {path}")
 
 
+def apply_clean_and_priors_to_counts(bi, tri, costs: dict[str, int]):
+    """Convert raw corpus/phrase counts into scored dicts, purging news noise & applying conversational priors."""
+    bi_scores = collections.defaultdict(dict)
+    tri_scores = collections.defaultdict(dict)
+
+    for prev, succ in bi.items():
+        if costs.get(prev, 9999) > MAX_PREV_COST:
+            continue
+        demote_set = NEWS_PAIR_DEMOTE.get(prev, set())
+        total = sum(succ.values())
+        for nxt, cnt in succ.items():
+            if (prev, nxt) in NEWS_PAIR_DROP or not next_ok(prev, nxt, costs):
+                continue
+            sc = cond_score(cnt, total)
+            if nxt in demote_set:
+                sc = int(round(sc * 0.35))
+            if sc > 0:
+                bi_scores[prev][nxt] = sc
+
+    for (a, b), succ in tri.items():
+        if costs.get(a, 9999) > MAX_PREV_COST or costs.get(b, 9999) > MAX_PREV_COST:
+            continue
+        total = sum(succ.values())
+        if total < 10.0:
+            continue
+        for nxt, cnt in succ.items():
+            if cnt < 6.0 or (b, nxt) in NEWS_PAIR_DROP or not next_ok(b, nxt, costs):
+                continue
+            sc = cond_score(cnt, total)
+            if sc > 0:
+                tri_scores[(a, b)][nxt] = sc
+
+    for prev, pairs in CONVERSATIONAL_PRIORS.items():
+        if costs.get(prev, 9999) > MAX_PREV_COST:
+            continue
+        for nxt, sc in pairs:
+            if next_ok(prev, nxt, costs):
+                if sc > bi_scores[prev].get(nxt, 0):
+                    bi_scores[prev][nxt] = sc
+
+    for (a, b), pairs in CONVERSATIONAL_TRI_PRIORS.items():
+        if costs.get(a, 9999) > MAX_PREV_COST or costs.get(b, 9999) > MAX_PREV_COST:
+            continue
+        for nxt, sc in pairs:
+            if next_ok(b, nxt, costs):
+                if sc > tri_scores[(a, b)].get(nxt, 0):
+                    tri_scores[(a, b)][nxt] = sc
+
+    return bi_scores, tri_scores
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--rime-ice", default="/tmp/rime-ice/cn_dicts")
+    ap.add_argument("--aosp", default="/tmp/cleanroom-dicts/aosp-pinyinime/rawdict_utf16_65105_freq.txt")
+    ap.add_argument("--hanlp", default="/tmp/cleanroom-dicts/HanLP/data/dictionary")
+    ap.add_argument("--jieba", default="/tmp/cleanroom-dicts/jieba")
+    ap.add_argument("--thuocl", default="/tmp/cleanroom-dicts/THUOCL/data")
+    ap.add_argument("--opencc", default="/tmp/cleanroom-dicts/OpenCC/data/dictionary")
     ap.add_argument("--supplement", default="dicts/supplement.dict.yaml")
     ap.add_argument("--dict", default="dicts/imecore_dict.bin")
-    ap.add_argument("--corpus", default="/tmp/assoc-corpus")
-    ap.add_argument("--base-assoc", default="", help="Optional existing IMCA v1/v2 binary to clean & re-blend offline without Leipzig corpus")
+    ap.add_argument("--corpus", default="/tmp/cleanroom-dicts/apache-corpus")
     ap.add_argument("--upgrade-v2", default="", help="Offline lossless upgrade of an existing IMCA v1/v2 file to IMCA v2")
     ap.add_argument("--out", default="dicts/imecore_assoc.bin")
     ap.add_argument("--dump-train", default="")
@@ -800,6 +883,7 @@ def main():
         upgrade_imca_to_v2(pathlib.Path(args.upgrade_v2), pathlib.Path(args.out))
         return
 
+    t2s_trans = load_opencc_t2s(pathlib.Path(args.opencc) if args.opencc else None)
     costs = load_imcd_costs(pathlib.Path(args.dict))
     vocab = {w: c for w, c in costs.items() if c <= 1600 and 1 <= len(w) <= 4}
     phrase_bi = collections.defaultdict(lambda: collections.defaultdict(float))
@@ -807,7 +891,14 @@ def main():
     phrase_hit = collections.defaultdict(dict)
 
     n_phr = 0
-    for word, freq, src_weight in iter_open_phrases(pathlib.Path(args.rime_ice), pathlib.Path(args.supplement)):
+    for word, freq, src_weight in iter_permissive_phrases(
+        pathlib.Path(args.aosp),
+        pathlib.Path(args.hanlp),
+        pathlib.Path(args.jieba),
+        pathlib.Path(args.thuocl),
+        pathlib.Path(args.supplement),
+        t2s_trans,
+    ):
         n_phr += 1
         wt = math.log1p(freq) * src_weight
         seg = assoc_segment(word, vocab)
@@ -833,9 +924,6 @@ def main():
                 and next_ok(b, c, costs)
             ):
                 phrase_tri[(a, b)][c] += wt
-        # Short dictionary phrases such as 会议室 / 数据库 still contribute the
-        # committed head plus the immediate remainder when segmentation keeps
-        # the whole phrase as one token.
         if 3 <= len(word) <= 6:
             for cut in (2, 1, 3):
                 if cut >= len(word):
@@ -846,36 +934,66 @@ def main():
                     phrase_hit[prev][nxt] = True
                     break
 
+    # Load Apache-2.0 HanLP CoreNatureDictionary.ngram.txt separately so it can be blended
+    # directly with web/dialogue sentence counts (rather than discarded on high-count prefixes).
+    hl_ng_bi = collections.defaultdict(lambda: collections.defaultdict(float))
+    hl_ng_path = pathlib.Path(args.hanlp) / "CoreNatureDictionary.ngram.txt"
+    n_hl_ng = 0
+    if hl_ng_path.exists():
+        with hl_ng_path.open("r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                parts = line.strip().split()
+                if len(parts) < 2 or "@" not in parts[0] or "#" in parts[0] or not parts[1].isdigit():
+                    continue
+                a, b = parts[0].split("@", 1)
+                if costs.get(a, 9999) <= MAX_PREV_COST and next_ok(a, b, costs):
+                    cnt = int(parts[1])
+                    if cnt >= 2:
+                        hl_ng_bi[a][b] += float(cnt)
+                        n_hl_ng += 1
+
     corpus_path = pathlib.Path(args.corpus) if args.corpus else None
     sent_bi, sent_tri, n_chunk = (
-        mine_sentences(corpus_path, vocab, costs) if corpus_path and corpus_path.exists() else ({}, {}, 0)
+        mine_sentences(corpus_path, vocab, costs, t2s_trans) if corpus_path and corpus_path.exists() else ({}, {}, 0)
     )
-    if n_chunk == 0 and args.base_assoc:
-        base_path = pathlib.Path(args.base_assoc)
-        base_bi, base_tri = load_imca_scores(base_path)
-        bi_scores, tri_scores = clean_and_rebalance_base_assoc(base_bi, base_tri, phrase_bi, phrase_tri, costs)
-        word_set = {w for prev, succ in bi_scores.items() for w in (prev, *succ) if w in costs}
-        word_set |= {w for (a, b), succ in tri_scores.items() for w in (a, b, *succ) if w in costs}
-        words = sorted(word_set)
-        write_assoc_scores(pathlib.Path(args.out), words, bi_scores, tri_scores)
-        print(f"[assoc] cleaned base={base_path} + phrases={n_phr} -> prev={len(bi_scores)} tri={len(tri_scores)}")
-        if args.dump_train:
-            dump_train(pathlib.Path(args.dump_train), bi_scores, costs, phrase_hit, bi_scores, pre_scored=True)
-        return
-
     if n_chunk == 0:
-        raise SystemExit(f"no sentence corpus under {args.corpus} (and no --base-assoc given)")
-    bi = blend_counts(sent_bi, phrase_bi, SENTENCE_PREV_MIN)
-    tri = blend_counts(sent_tri, phrase_tri, SENTENCE_TRI_MIN)
-    gold_next = bi
+        raise SystemExit(f"no Apache-2.0 sentence corpus found under {args.corpus}")
 
-    word_set = {w for prev, succ in bi.items() for w in (prev, *succ) if w in costs}
-    word_set |= {w for (a, b), succ in tri.items() for w in (a, b, *succ) if w in costs}
+    # Blend Apache-2.0 sentence counts (55%) + Apache-2.0 HanLP standard Chinese n-grams (45%)
+    merged_sent_bi = collections.defaultdict(lambda: collections.defaultdict(float))
+    for key in set(sent_bi) | set(hl_ng_bi):
+        s_map = sent_bi.get(key) or {}
+        h_map = hl_ng_bi.get(key) or {}
+        s_tot = sum(s_map.values())
+        h_tot = sum(h_map.values())
+        if s_tot > 0 and h_tot > 0:
+            # Match total mass so neither corpus drowns out the other
+            h_scale = (s_tot / h_tot) * 0.80
+            for nxt, c in s_map.items():
+                merged_sent_bi[key][nxt] += c
+            for nxt, c in h_map.items():
+                merged_sent_bi[key][nxt] += c * h_scale
+        elif s_tot > 0:
+            for nxt, c in s_map.items():
+                merged_sent_bi[key][nxt] += c
+        else:
+            for nxt, c in h_map.items():
+                merged_sent_bi[key][nxt] += c
+
+    bi = blend_counts(merged_sent_bi, phrase_bi, SENTENCE_PREV_MIN)
+    tri = blend_counts(sent_tri, phrase_tri, SENTENCE_TRI_MIN)
+    bi_scores, tri_scores = apply_clean_and_priors_to_counts(bi, tri, costs)
+
+    word_set = {w for prev, succ in bi_scores.items() for w in (prev, *succ) if w in costs}
+    word_set |= {w for (a, b), succ in tri_scores.items() for w in (a, b, *succ) if w in costs}
     words = sorted(word_set)
-    write_assoc(pathlib.Path(args.out), words, bi, tri)
-    print(f"[assoc] mined phrases={n_phr} sentence_chunks={n_chunk} prev={len(bi)}")
+    write_assoc_scores(pathlib.Path(args.out), words, bi_scores, tri_scores)
+    print(
+        f"[assoc] clean-room phrases={n_phr} hanlp_ng={n_hl_ng} sentence_chunks={n_chunk} "
+        f"prev={len(bi_scores)} tri={len(tri_scores)}"
+    )
     if args.dump_train:
-        dump_train(pathlib.Path(args.dump_train), bi, costs, phrase_hit, gold_next)
+        dump_train(pathlib.Path(args.dump_train), bi_scores, costs, phrase_hit, bi_scores, pre_scored=True)
 
 
 if __name__ == "__main__":

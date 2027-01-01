@@ -1,7 +1,16 @@
 #!/usr/bin/env python3
 """
-build_dicts.py — Build 100% open-source imecore dicts binaries from rime-ice (GPL-3.0)
-                  and dicts/supplement.dict.yaml.
+build_dicts.py — Build 100% permissive (MIT / Apache-2.0 / Unicode-3.0) imecore Chinese
+                  dictionary and bigram binaries from clean-room upstream sources:
+                    - Google AOSP PinyinIME (Apache-2.0): rawdict_utf16_65105_freq.txt
+                    - hankcs/HanLP 1.x (Apache-2.0): CoreNatureDictionary, ngram, custom, pinyin
+                    - fxsjy/jieba (MIT): dict.txt, extra_dict/dict.txt.big
+                    - thunlp/THUOCL (MIT): 11 domain lexicons
+                    - BYVoid/OpenCC (Apache-2.0): STPhrases.txt, TSCharacters.txt
+                    - mozillazg/pinyin-data (MIT + Unicode-3.0, Unihan/MIT files only; NO cc_cedict/zdic)
+                    - mozillazg/phrase-pinyin-data (MIT files only; NO cc_cedict/large_pinyin/zdic)
+                    - Apache-2.0 Chinese text corpora (ChineseWebText2.0, m-a-p/Matrix, OpenAssistant/oasst1+2)
+                    - dicts/supplement.dict.yaml (MITNC-1.0 original hand-curated supplement)
 
 Outputs:
   - dicts/imecore_dict.bin   (IMCD v2 pre-indexed zero-copy mmap binary dictionary, compiled via cmd/dicts-compile; pass --v1-only for raw IMCD v1)
@@ -14,6 +23,7 @@ import collections
 import math
 import pathlib
 import random
+import re
 import struct
 import subprocess
 import time
@@ -104,9 +114,8 @@ IME_FREQ_CAPS = {
     "四要": 2000,
     "仙六": 2000,
 }
-# rime-ice under-weights or inverts a few everyday IME defaults. Raise them
-# after merge so exact 「晚点」 beats fuzzy 「网点」, 「采购」 beats 「才够」,
-# and interrogatives 「哪里」「在哪」 stay ahead of 「那里」「在那」.
+# Everyday IME frequency floors applied after multi-source merge so exact 「晚点」
+# beats fuzzy 「网点」, 「采购」 beats 「才够」, and 「哪里」「在哪」 beat 「那里」「在那」.
 IME_FREQ_FLOORS = {
     "哪里": 560000,
     "在哪": 220000,
@@ -159,11 +168,20 @@ IME_FREQ_FLOORS = {
     "高德地图": 180000,
     "东莞市": 200000,
     "深圳市": 320000,
+    "是吧": 180000,
+    "你先": 160000,
+    "折现": 120000,
+    "路由": 240000,
+    "旅游": 210000,
+    "人事": 90000,
+    "中文": 320000,
+    "效率": 260000,
+    "女孩": 260000,
 }
 # Isolated prefers must enter the common band; top+1 is not enough when
 # Viterbi composition of 「有」+「不是」 still beats a rare 「又不是」.
 IME_PREFER_FLOOR = 140000
-# Isolated-query IME defaults where rime-ice ranks a different homophone first.
+# Isolated-query IME defaults where corpus/lexicon frequencies can rank another homophone first.
 # Applied after frequency repair so the preferred reading wins the same-pinyin group.
 IME_PINYIN_PREFER = {
     "youxian": "有限",
@@ -303,12 +321,16 @@ IME_PINYIN_PREFER = {
     "meine": "没呢",
     "ene": "饿呢",
     "nanimen": "那你们",
+    "shiba": "是吧",
+    "zhexian": "折现",
+    "luyou": "路由",
+    "nixian": "你先",
 }
 PREFER_WORDS = set(IME_PINYIN_PREFER.values()) | set(IME_FREQ_FLOORS.keys()) | KEEP_NUMERAL_WORDS
 
 
 def freq_to_raw_cost(freq: int, wlen: int, max_char_freq: int, max_word_freq: int) -> int:
-    """Calibrate Zipfian rime-ice weights to imecore rawCost in [454, 2046] (smaller = more common)."""
+    """Calibrate unified Zipfian frequencies to imecore rawCost in [454, 2046] (smaller = more common)."""
     f = max(freq, 1)
     if wlen == 1:
         # Single chars have higher raw counts in 8105 (up to 77M). Keep baseline at 475 so
@@ -360,11 +382,11 @@ def is_numeral_junk_word(word: str) -> bool:
 
 
 def repair_anomalous_freqs(entries: dict) -> int:
-    """Raise numeral compounds whose rime-ice weight is far below sibling numerals.
+    """Raise numeral compounds whose merged weight is far below sibling numerals.
 
-    Example: 「十四」 is stored as 1414 while 「十三」「十五」「四十」 are 1e5+, so
-    shisi otherwise ranks 誓死 ahead of 十四. Also demote digit+是/要/... fragments such
-    as 「四是」「四要」, whose rime-ice weight or fuzzy lift otherwise outranks 「四十」「私钥」.
+    Example: 「十四」 can sit far below 「十三」「十五」「四十」, causing
+    shisi to rank 誓死 ahead of 十四. Also demote digit+是/要/... fragments such
+    as 「四是」「四要」, whose raw weight or fuzzy lift otherwise outranks 「四十」「私钥」.
     """
     repaired = 0
     for (word, syls), freq in list(entries.items()):
@@ -453,8 +475,8 @@ def fuzzy_syllables(syl: str) -> list:
 def repair_fuzzy_collisions(entries: dict) -> int:
     """Keep a reasonably common exact reading ahead of a stronger fuzzy neighbor.
 
-    fuzzyEditCost is +400 rawCost, but rime-ice under-weights many exact words
-    such as 「你先」「师傅」「抖音」 so a fuzzy 「离线」「私服」「都应」 still wins.
+    fuzzyEditCost is +400 rawCost, so under-weighted exact words
+    such as 「你先」「师傅」「抖音」 can lose to a fuzzy 「离线」「私服」「都应」.
     Raise the exact pinyin head to the competitor frequency so the exact reading stays first.
     Heads below 4000 are left alone so rare collisions cannot flood the common band.
     """
@@ -531,7 +553,7 @@ def apply_ime_preferences(entries: dict) -> int:
 def assign_discriminative_costs(entries: dict, char_freq: dict, max_char_freq: int, max_word_freq: int) -> dict:
     """Map frequencies to rawCost, then separate same-pinyin homophones.
 
-    rime-ice boosts many everyday words into a narrow ~500k band. After log
+    Everyday high-frequency words cluster in a narrow ~500k band. After log
     compression those homophones collapse onto the same uint16 cost, and the
     dictionary tie-break then falls back to Unicode order (指导 before 知道,
     这时 before 这是). Enforce a minimum cost gap inside each pinyin group so
@@ -564,8 +586,8 @@ def assign_discriminative_costs(entries: dict, char_freq: dict, max_char_freq: i
     return costs
 
 
-# New fill words stay below the common-frequency band so they add coverage
-# without stealing independent-gold heads from rime-ice tuned weights.
+# Coverage fill words stay below the common-frequency band so they add coverage
+# without stealing independent-gold heads from calibrated IME weights.
 FILL_FREQ_FLOOR = 80
 
 _TONE_MAP = str.maketrans({
@@ -591,26 +613,6 @@ def strip_pinyin_tones(py: str) -> list:
     return out
 
 
-def fill_freq(raw) -> int:
-    # Coverage fills must not outrank existing rime-ice phrases. A mid-cap
-    # source weight previously mapped 「回忆事件」 ahead of 「会议时间」.
-    return FILL_FREQ_FLOOR
-
-
-def iter_open_yaml_paths(root: pathlib.Path, relative_globs):
-    if root is None:
-        return
-    root = pathlib.Path(root)
-    if not root.exists():
-        return
-    seen = set()
-    for pattern in relative_globs:
-        for path in sorted(root.glob(pattern)):
-            if path.is_file() and path not in seen:
-                seen.add(path)
-                yield path
-
-
 def is_clean_fill_word(word: str, common_chars: set, min_len: int = 2, max_len: int = 6) -> bool:
     if not is_bmp_cjk_word(word) or not (min_len <= len(word) <= max_len):
         return False
@@ -619,67 +621,343 @@ def is_clean_fill_word(word: str, common_chars: set, min_len: int = 2, max_len: 
     return all(ch in common_chars for ch in word)
 
 
-def parse_raw_weight(raw: str) -> int:
-    s = raw.strip()
-    if s.isdigit():
-        return int(s)
-    return 0
+# Strictly allowlisted Unihan (Unicode-3.0) & MIT files inside mozillazg/pinyin-data.
+# Excludes cc_cedict.txt (CC-BY-SA), zdic.txt, and merged pinyin.txt.
+CLEAN_PINYIN_DATA_FILES = (
+    "kMandarin_overwrite.txt",
+    "kMandarin_8105.txt",
+    "kTGHZ2013.txt",
+    "kMandarin.txt",
+    "overwrite.txt",
+    "kHanyuPinlu.txt",
+    "kXHC1983.txt",
+    "kHanyuPinyin.txt",
+)
+
+# Strictly allowlisted MIT files inside mozillazg/phrase-pinyin-data.
+# Excludes cc_cedict.txt (CC-BY-SA), large_pinyin.txt, zdic_cibs.txt, zdic_cybs.txt.
+CLEAN_PHRASE_PINYIN_FILES = (
+    "overwrite.txt",
+    "di.txt",
+    "pinyin.txt",
+)
+
+_TONE_DIGIT_RE = re.compile(r"[0-9]+$")
 
 
-def add_missing_open_words(
-    paths,
-    add_entry,
-    existing_words,
-    phrase_sources,
-    phrase_py_map,
-    char_py_map,
-    common_chars: set,
-    source_name: str,
-    min_raw_by_file: dict | None = None,
-):
-    """Add clean 2..6-char common-character CJK words that open dictionaries have and dicts still lacks."""
-    added = 0
-    skipped = 0
-    min_raw_by_file = min_raw_by_file or {}
-    for path in paths:
-        min_raw = min_raw_by_file.get(path.name, 0)
-        for parts in iter_yaml_entries(path):
-            if not parts:
+def load_opencc_t2s(opencc_dir: pathlib.Path | None) -> dict[int, str]:
+    """Load Traditional->Simplified char map from BYVoid/OpenCC (Apache-2.0)."""
+    if not opencc_dir:
+        return {}
+    p = opencc_dir / "TSCharacters.txt"
+    if not p.exists():
+        return {}
+    t2s: dict[int, str] = {}
+    for line in p.read_text(encoding="utf-8").splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 2 and len(parts[0]) == 1:
+            tgt = parts[1].split()[0]
+            if len(tgt) == 1 and tgt != parts[0]:
+                t2s[ord(parts[0])] = tgt
+    return str.maketrans(t2s)
+
+
+def _parse_unihan_pinyin_file(path: pathlib.Path) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    if not path.exists():
+        return out
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.split("#")[0].strip()
+        if not line or ":" not in line:
+            continue
+        cp_str, pys_str = line.split(":", 1)
+        cp_str = cp_str.strip()
+        if not cp_str.startswith("U+"):
+            continue
+        try:
+            ch = chr(int(cp_str[2:], 16))
+        except ValueError:
+            continue
+        syls = []
+        for tok in pys_str.split(","):
+            st = strip_pinyin_tones(tok)
+            if st and st[0] in BASE_SYLLABLES and st[0] not in syls:
+                syls.append(st[0])
+        if syls:
+            out[ch] = syls
+    return out
+
+
+def load_clean_pinyin_data(pinyin_data_dir: pathlib.Path):
+    """Load strictly clean Unicode-3.0 + MIT character readings from mozillazg/pinyin-data."""
+    per_file = {fn: _parse_unihan_pinyin_file(pinyin_data_dir / fn) for fn in CLEAN_PINYIN_DATA_FILES}
+    set_8105 = set(per_file["kMandarin_8105.txt"].keys())
+    char_primary: dict[str, str] = {}
+    char_all: dict[str, list[str]] = collections.defaultdict(list)
+    for fn in CLEAN_PINYIN_DATA_FILES:
+        for ch, syls in per_file[fn].items():
+            if not is_cjk_word(ch):
                 continue
-            word = parts[0]
-            if not is_clean_fill_word(word, common_chars, 2, 6):
+            if ch not in char_primary and syls:
+                char_primary[ch] = syls[0]
+            lst = char_all[ch]
+            for s in syls:
+                if s not in lst:
+                    lst.append(s)
+    return set_8105, char_primary, dict(char_all), per_file
+
+
+def load_clean_phrase_pinyin(phrase_pinyin_dir: pathlib.Path | None, hanlp_dir: pathlib.Path | None) -> dict[str, tuple[str, ...]]:
+    """Build disambiguated multi-character pinyin map from MIT phrase-pinyin-data + Apache-2.0 HanLP."""
+    phrase_py: dict[str, tuple[str, ...]] = {}
+
+    # Lower priority first so higher-priority overrides win cleanly:
+    # 1. MIT phrase-pinyin-data/pinyin.txt
+    # 2. Apache-2.0 HanLP data/dictionary/pinyin/pinyin.txt
+    # 3. MIT phrase-pinyin-data/di.txt & overwrite.txt (highest priority)
+    def load_ppd_file(path: pathlib.Path):
+        if not path.exists():
+            return
+        for raw in path.read_text(encoding="utf-8").splitlines():
+            line = raw.split("#")[0].strip()
+            if not line or ":" not in line:
                 continue
-            if word in existing_words:
+            w, py_s = line.split(":", 1)
+            w = w.strip()
+            if not is_cjk_word(w) or len(w) < 2:
+                continue
+            syls = strip_pinyin_tones(py_s)
+            if len(syls) == len(w) and all(s in BASE_SYLLABLES for s in syls):
+                phrase_py[w] = tuple(syls)
+
+    if phrase_pinyin_dir and phrase_pinyin_dir.exists():
+        load_ppd_file(phrase_pinyin_dir / "pinyin.txt")
+
+    if hanlp_dir and (hanlp_dir / "pinyin/pinyin.txt").exists():
+        for raw in (hanlp_dir / "pinyin/pinyin.txt").read_text(encoding="utf-8").splitlines():
+            if "=" not in raw:
+                continue
+            w, py_s = raw.split("=", 1)
+            w = w.strip()
+            if not is_cjk_word(w) or len(w) < 2:
                 continue
             syls = []
-            raw_w = 0
-            freq = FILL_FREQ_FLOOR
-            if len(parts) >= 2 and not parts[1].isdigit():
-                syls = strip_pinyin_tones(parts[1])
-                if len(parts) >= 3:
-                    raw_w = parse_raw_weight(parts[2])
-                    freq = fill_freq(parts[2])
-            elif len(parts) >= 2 and parts[1].isdigit():
-                raw_w = parse_raw_weight(parts[1])
-                freq = fill_freq(parts[1])
-            if min_raw > 0 and raw_w < min_raw:
-                phrase_sources.append((word, freq))
-                skipped += 1
+            for tok in py_s.split(","):
+                s = norm_syl(_TONE_DIGIT_RE.sub("", tok.strip()))
+                if s in BASE_SYLLABLES:
+                    syls.append(s)
+            if len(syls) == len(w):
+                phrase_py[w] = tuple(syls)
+
+    if phrase_pinyin_dir and phrase_pinyin_dir.exists():
+        load_ppd_file(phrase_pinyin_dir / "di.txt")
+        load_ppd_file(phrase_pinyin_dir / "overwrite.txt")
+
+    return phrase_py
+
+
+def load_aosp_pinyinime(aosp_path: pathlib.Path):
+    """Load Google AOSP PinyinIME rawdict_utf16_65105_freq.txt (Apache-2.0)."""
+    char_entries: list[tuple[str, str, float]] = []
+    word_entries: list[tuple[str, tuple[str, ...], float]] = []
+    if not aosp_path.exists():
+        return char_entries, word_entries
+    text = aosp_path.read_bytes().decode("utf-16")
+    for raw in text.splitlines():
+        parts = raw.strip().split()
+        if len(parts) < 4:
+            continue
+        w = parts[0]
+        if not is_cjk_word(w):
+            continue
+        try:
+            freq = float(parts[1])
+        except ValueError:
+            continue
+        syls = [norm_syl(s) for s in parts[3:]]
+        if len(syls) != len(w) or any(s not in BASE_SYLLABLES for s in syls):
+            continue
+        if len(w) == 1:
+            char_entries.append((w, syls[0], freq))
+        else:
+            word_entries.append((w, tuple(syls), freq))
+    return char_entries, word_entries
+
+
+def load_hanlp_dicts(hanlp_dir: pathlib.Path):
+    """Load hankcs/HanLP 1.x Apache-2.0 core & custom dictionaries."""
+    core_chars: dict[str, int] = {}
+    core_words: dict[str, int] = {}
+    custom_words: list[tuple[str, int, str]] = []
+    if not hanlp_dir.exists():
+        return core_chars, core_words, custom_words
+
+    core_path = hanlp_dir / "CoreNatureDictionary.txt"
+    if core_path.exists():
+        for raw in core_path.read_text(encoding="utf-8").splitlines():
+            parts = raw.split("\t")
+            if len(parts) < 3 or "#" in parts[0]:
                 continue
-            if len(syls) != len(word) or any(s not in BASE_SYLLABLES for s in syls):
-                annotated = annotate_word_pinyin(word, phrase_py_map, char_py_map)
-                if not annotated:
-                    skipped += 1
-                    continue
-                syls = list(annotated)
-            if add_entry(word, syls, freq):
-                existing_words.add(word)
-                phrase_sources.append((word, freq))
-                added += 1
-            else:
-                skipped += 1
-    print(f"[dict] fill {source_name} added={added} skipped={skipped}")
-    return added
+            w = parts[0].strip()
+            if not is_bmp_cjk_word(w):
+                continue
+            tot = sum(int(parts[i]) for i in range(2, len(parts), 2) if parts[i].isdigit())
+            if tot <= 0:
+                continue
+            if len(w) == 1:
+                core_chars[w] = max(core_chars.get(w, 0), tot)
+            elif 2 <= len(w) <= 8:
+                core_words[w] = max(core_words.get(w, 0), tot)
+
+    custom_specs = [
+        ("custom/CustomDictionary.txt", "custom"),
+        ("custom/现代汉语补充词库.txt", "modern"),
+        ("custom/全国地名大全.txt", "place"),
+        ("custom/上海地名.txt", "place"),
+        ("custom/机构名词典.txt", "org"),
+        ("custom/人名词典.txt", "person"),
+    ]
+    for rel, tag in custom_specs:
+        p = hanlp_dir / rel
+        if not p.exists():
+            continue
+        for raw in p.read_text(encoding="utf-8", errors="ignore").splitlines():
+            parts = raw.strip().split()
+            if not parts:
+                continue
+            w = parts[0]
+            if not is_bmp_cjk_word(w) or not (2 <= len(w) <= 8):
+                continue
+            f = 1
+            for tok in parts[1:]:
+                if tok.isdigit():
+                    f = max(f, int(tok))
+            custom_words.append((w, f, tag))
+
+    return core_chars, core_words, custom_words
+
+
+def load_jieba_dicts(jieba_dir: pathlib.Path, t2s_trans: dict[int, str]):
+    """Load fxsjy/jieba MIT dictionaries (jieba/dict.txt + extra_dict/dict.txt.big)."""
+    chars: dict[str, int] = {}
+    main_words: dict[str, int] = {}
+    big_words: dict[str, int] = {}
+    if not jieba_dir.exists():
+        return chars, main_words, big_words
+
+    p_main = jieba_dir / "jieba/dict.txt"
+    if p_main.exists():
+        for raw in p_main.read_text(encoding="utf-8").splitlines():
+            parts = raw.strip().split()
+            if len(parts) < 2 or not parts[1].isdigit():
+                continue
+            w, f = parts[0], int(parts[1])
+            if not is_bmp_cjk_word(w):
+                continue
+            if len(w) == 1:
+                chars[w] = max(chars.get(w, 0), f)
+            elif 2 <= len(w) <= 8:
+                main_words[w] = max(main_words.get(w, 0), f)
+
+    p_big = jieba_dir / "extra_dict/dict.txt.big"
+    if p_big.exists():
+        for raw in p_big.read_text(encoding="utf-8").splitlines():
+            parts = raw.strip().split()
+            if len(parts) < 2 or not parts[1].isdigit():
+                continue
+            w_raw, f = parts[0], int(parts[1])
+            w = w_raw.translate(t2s_trans) if t2s_trans else w_raw
+            if is_bmp_cjk_word(w) and 2 <= len(w) <= 6:
+                if f > big_words.get(w, 0):
+                    big_words[w] = f
+
+    return chars, main_words, big_words
+
+
+def load_thuocl_dicts(thuocl_dir: pathlib.Path):
+    """Load thunlp/THUOCL MIT domain lexicons."""
+    out: list[tuple[str, int, str]] = []
+    if not thuocl_dir.exists():
+        return out
+    for p in sorted(thuocl_dir.glob("THUOCL_*.txt")):
+        domain = p.stem.replace("THUOCL_", "")
+        for raw in p.read_text(encoding="utf-8", errors="ignore").splitlines():
+            parts = raw.strip().split()
+            if len(parts) < 2:
+                continue
+            w = parts[0]
+            if not is_bmp_cjk_word(w) or not (2 <= len(w) <= 8):
+                continue
+            df = int(parts[1]) if parts[1].isdigit() else 1
+            out.append((w, df, domain))
+    return out
+
+
+def load_opencc_phrases(opencc_dir: pathlib.Path | None) -> list[str]:
+    """Load BYVoid/OpenCC Apache-2.0 Simplified phrase list (STPhrases.txt)."""
+    if not opencc_dir:
+        return []
+    p = opencc_dir / "STPhrases.txt"
+    if not p.exists():
+        return []
+    words = []
+    for raw in p.read_text(encoding="utf-8").splitlines():
+        parts = raw.split("\t")
+        if parts and is_bmp_cjk_word(parts[0]) and 2 <= len(parts[0]) <= 6:
+            words.append(parts[0])
+    return words
+
+
+_CJK_CHUNK_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
+
+
+def mine_apache_corpus(corpus_dir: pathlib.Path | None, vocab_weight: dict[str, int], common_chars: set):
+    """Stream Apache-2.0 Chinese sentence corpora for modern unigram frequencies, collocations & bigrams."""
+    char_cnt: dict[str, int] = collections.defaultdict(int)
+    word_cnt: dict[str, int] = collections.defaultdict(int)
+    bi_cnt: dict[tuple[str, str], int] = collections.defaultdict(int)
+    if not corpus_dir or not corpus_dir.exists():
+        return char_cnt, word_cnt, bi_cnt, 0
+
+    files = sorted(p for p in corpus_dir.rglob("*.txt") if p.is_file())
+    if not files:
+        return char_cnt, word_cnt, bi_cnt, 0
+
+    # Restrict segmentation dictionary to genuine common words (2..4 chars) so sentences segment naturally
+    seg_vocab = {w for w, f in vocab_weight.items() if 2 <= len(w) <= 4 and f >= 300}
+    n_sent = 0
+    for p in files:
+        with p.open("r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                n_sent += 1
+                for m in _CJK_CHUNK_RE.finditer(line):
+                    chunk = m.group(0)
+                    for ch in chunk:
+                        char_cnt[ch] += 1
+                    # Fast forward maximum matching (prefers 2-char & 3-char natural tokens)
+                    n = len(chunk)
+                    i = 0
+                    prev = ""
+                    while i < n:
+                        tok = ""
+                        # Check 2-char first if 3/4-char is not a strong idiom/entity, else max-match 4..2
+                        for l in (4, 3, 2):
+                            if i + l <= n:
+                                sub = chunk[i : i + l]
+                                if sub in seg_vocab:
+                                    # Avoid swallowing a high-freq 2+2 split into a rare 4-char chunk
+                                    if l == 4 and vocab_weight.get(sub, 0) < 20000 and chunk[i : i + 2] in seg_vocab and chunk[i + 2 : i + 4] in seg_vocab:
+                                        continue
+                                    tok = sub
+                                    break
+                        if not tok:
+                            tok = chunk[i]
+                        word_cnt[tok] += 1
+                        if prev:
+                            bi_cnt[(prev, tok)] += 1
+                        prev = tok
+                        i += len(tok)
+    return char_cnt, word_cnt, bi_cnt, n_sent
 
 
 def fnv64a_bytes(raw: bytes) -> int:
@@ -991,13 +1269,17 @@ def segment_for_bigram(word: str, word_logp: dict, max_wlen: int = 4):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--rime-ice", default="/tmp/rime-ice/cn_dicts", help="Path to rime-ice/cn_dicts")
-    ap.add_argument("--supplement", default="dicts/supplement.dict.yaml", help="Path to supplement YAML")
+    ap.add_argument("--aosp", default="/tmp/cleanroom-dicts/aosp-pinyinime/rawdict_utf16_65105_freq.txt", help="Path to Google AOSP PinyinIME rawdict (Apache-2.0)")
+    ap.add_argument("--hanlp", default="/tmp/cleanroom-dicts/HanLP/data/dictionary", help="Path to hankcs/HanLP 1.x data/dictionary (Apache-2.0)")
+    ap.add_argument("--jieba", default="/tmp/cleanroom-dicts/jieba", help="Path to fxsjy/jieba checkout (MIT)")
+    ap.add_argument("--thuocl", default="/tmp/cleanroom-dicts/THUOCL/data", help="Path to thunlp/THUOCL/data (MIT)")
+    ap.add_argument("--opencc", default="/tmp/cleanroom-dicts/OpenCC/data/dictionary", help="Path to BYVoid/OpenCC data/dictionary (Apache-2.0)")
+    ap.add_argument("--pinyin-data", default="/tmp/cleanroom-dicts/pinyin-data", help="Path to mozillazg/pinyin-data (MIT + Unicode-3.0 clean files only)")
+    ap.add_argument("--phrase-pinyin-data", default="/tmp/cleanroom-dicts/phrase-pinyin-data", help="Path to mozillazg/phrase-pinyin-data (MIT files only)")
+    ap.add_argument("--corpus", default="/tmp/cleanroom-dicts/apache-corpus", help="Path to Apache-2.0 Chinese sentence corpora for modern frequency & collocation mining")
+    ap.add_argument("--supplement", default="dicts/supplement.dict.yaml", help="Path to original supplement YAML")
     ap.add_argument("--out-dir", default="dicts", help="Output directory for imecore_dict.bin & imecore_bigram.bin")
-    ap.add_argument("--ext-floor", type=int, default=280, help="Min frequency for clean 2-6 char rime-ice/ext entries (<=1600 rawCost)")
-    ap.add_argument("--max-tencent", type=int, default=2000000, help="Cap annotated tencent entries; default imports clean 3-6 char phrases")
-    ap.add_argument("--frost", default="/tmp/rime-frost", help="Optional rime-frost checkout used only to fill missing words")
-    ap.add_argument("--wanxiang", default="/tmp/rime-wanxiang", help="Optional rime-wanxiang checkout used only to fill missing words")
+    ap.add_argument("--ext-floor", type=int, default=280, help="Min frequency for clean 2-6 char hot-indexed entries (<=1600 rawCost)")
     ap.add_argument("--assoc-bigrams", default="", help="Optional IMCA imecore_assoc.bin path to blend open sentence bigrams into IMCB")
     ap.add_argument("--max-bigram-vocab", type=int, default=180000, help="Vocab size assigned bigramIDs")
     ap.add_argument("--max-bigrams", type=int, default=3200000, help="Maximum bigram edges stored in IMCB")
@@ -1014,15 +1296,37 @@ def main():
         return
 
     t0 = time.time()
-    cn = pathlib.Path(args.rime_ice)
     out_dir = pathlib.Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    aosp_path = pathlib.Path(args.aosp)
+    hanlp_dir = pathlib.Path(args.hanlp)
+    jieba_dir = pathlib.Path(args.jieba)
+    thuocl_dir = pathlib.Path(args.thuocl)
+    opencc_dir = pathlib.Path(args.opencc) if args.opencc else None
+    pinyin_data_dir = pathlib.Path(args.pinyin_data)
+    phrase_pinyin_dir = pathlib.Path(args.phrase_pinyin_data) if args.phrase_pinyin_data else None
+    corpus_dir = pathlib.Path(args.corpus) if args.corpus else None
+    sup_path = pathlib.Path(args.supplement)
+
     # entries[(word, syls_tuple)] = freq
-    entries = {}
-    char_best = {}       # ch -> (freq, syl)
-    phrase_best = {}     # word -> (freq, syls_tuple) for annotating tencent
-    phrase_sources = []  # (word, weight) for bigram mining
+    entries: dict[tuple[str, tuple[str, ...]], int] = {}
+    char_best: dict[str, tuple[int, str]] = {}
+    phrase_best: dict[str, tuple[int, tuple[str, ...]]] = {}
+    phrase_sources: list[tuple[str, int]] = []
+
+    def emit_aliases(word: str, t: tuple[str, ...], freq: int):
+        aliases = []
+        if any(s in ("lve", "nve") for s in t):
+            aliases.append(tuple("lue" if s == "lve" else ("nue" if s == "nve" else s) for s in t))
+        if any(s in ("lue", "nue") for s in t):
+            aliases.append(tuple("lve" if s == "lue" else ("nve" if s == "nue" else s) for s in t))
+        if len(word) >= 2 and word.endswith("得") and t[-1] == "dei":
+            aliases.append(t[:-1] + ("de",))
+        for alias in aliases:
+            akey = (word, alias)
+            if freq > entries.get(akey, 0):
+                entries[akey] = freq
 
     def add_entry(word: str, syls_list, freq: int, allow_lve_alias: bool = True):
         if not is_cjk_word(word) or len(syls_list) != len(word):
@@ -1045,176 +1349,314 @@ def main():
             prev = phrase_best.get(word)
             if prev is None or freq > prev[0]:
                 phrase_best[word] = (freq, t)
-        # Emit lue/nue aliases alongside rime-ice's lve/nve so both input habits match!
-        if allow_lve_alias and any(s in ("lve", "nve") for s in t):
-            alias = tuple("lue" if s == "lve" else ("nue" if s == "nve" else s) for s in t)
-            akey = (word, alias)
-            if freq > entries.get(akey, 0):
-                entries[akey] = freq
-        # rime-ice stores 「也得」「就得」 as dei; everyday typing uses de.
-        if allow_lve_alias and len(word) >= 2 and word.endswith("得") and t[-1] == "dei":
-            alias = t[:-1] + ("de",)
-            akey = (word, alias)
-            if freq > entries.get(akey, 0):
-                entries[akey] = freq
+        if allow_lve_alias:
+            emit_aliases(word, t, freq)
         return True
 
-    # 1. Load 8105 standard chars & build common character set for clean fill filtering
-    c8105 = 0
-    common_chars = set()
-    for parts in iter_yaml_entries(cn / "8105.dict.yaml"):
-        if len(parts) >= 3 and parts[2].isdigit():
-            f = max(int(parts[2]), 1)
-            if f >= 50:
-                common_chars.add(parts[0])
-            if add_entry(parts[0], parts[1].split(), f):
-                c8105 += 1
+    # 1. Load clean Unicode-3.0 + MIT character pinyin tables & OpenCC t2s
+    t2s_trans = load_opencc_t2s(opencc_dir)
+    set_8105, char_primary_py, char_all_pys, per_unihan = load_clean_pinyin_data(pinyin_data_dir)
+    common_chars = set(set_8105)
+    print(f"[dict] clean pinyin-data: 8105={len(set_8105)} total_chars={len(char_all_pys)}")
 
-    # 2. Load 41448 extended chars (only fill missing single-char readings with low weight=1)
-    c41448 = 0
-    for parts in iter_yaml_entries(cn / "41448.dict.yaml"):
-        if len(parts) >= 2 and len(parts[0]) == 1:
-            syls = parts[1].split()
-            if len(syls) == 1:
-                ns = norm_syl(syls[0])
-                if ns in BASE_SYLLABLES and (parts[0], (ns,)) not in entries:
-                    if add_entry(parts[0], [ns], 1):
-                        c41448 += 1
+    # 2. Load disambiguated multi-character pinyin map (MIT phrase-pinyin-data + Apache-2.0 HanLP + AOSP)
+    phrase_py_map = load_clean_phrase_pinyin(phrase_pinyin_dir, hanlp_dir)
+    aosp_chars, aosp_words = load_aosp_pinyinime(aosp_path)
 
-    # 3. Load base.dict.yaml (real tuned corpus frequencies!)
-    cbase = 0
-    for parts in iter_yaml_entries(cn / "base.dict.yaml"):
-        if len(parts) >= 3 and parts[2].isdigit():
-            w, py, f = parts[0], parts[1].split(), max(int(parts[2]), 1)
-            if add_entry(w, py, f):
-                cbase += 1
-                if 2 <= len(w) <= 8:
-                    phrase_sources.append((w, f))
+    # AOSP multi-char highest-freq readings also serve as IME-grade pinyin disambiguation
+    aosp_word_best: dict[str, tuple[float, tuple[str, ...]]] = {}
+    for w, syls, f in aosp_words:
+        prev = aosp_word_best.get(w)
+        if prev is None or f > prev[0]:
+            aosp_word_best[w] = (f, syls)
+    for w, (_, syls) in aosp_word_best.items():
+        if w not in phrase_py_map:
+            phrase_py_map[w] = syls
 
-    # 4. Load ext.dict.yaml: lift clean 2-6 char common-char phrases to args.ext_floor (rawCost <= 1600)
-    #    so genuine rime-ice/ext words enter prefix/continuation/association/jianpin indexes while base stays primary.
-    cext = 0
-    for parts in iter_yaml_entries(cn / "ext.dict.yaml"):
-        if len(parts) >= 2:
-            w, py = parts[0], parts[1].split()
-            f = int(parts[2]) if len(parts) >= 3 and parts[2].isdigit() else 100
-            floor = args.ext_floor if is_clean_fill_word(w, common_chars, 2, 6) else 80
-            eff_f = max(f, floor)
-            if add_entry(w, py, eff_f):
-                cext += 1
-                if 2 <= len(w) <= 8:
-                    phrase_sources.append((w, eff_f))
-
-    # 5. Load supplement.dict.yaml (fills missing modern terms & colloquial readings!)
-    csup = 0
-    sup_path = pathlib.Path(args.supplement)
+    # Pre-seed supplement readings into phrase_py_map so modern polyphones are always annotated cleanly
+    sup_entries_raw: list[tuple[str, list[str], int]] = []
     if sup_path.exists():
         for parts in iter_yaml_entries(sup_path):
             if len(parts) >= 3 and parts[2].isdigit():
                 w, py, f = parts[0], parts[1].split(), int(parts[2])
-                if add_entry(w, py, f):
-                    csup += 1
-                    if 2 <= len(w) <= 8:
-                        phrase_sources.append((w, f))
+                sup_entries_raw.append((w, py, f))
+                if len(w) >= 2 and len(py) == len(w):
+                    normed = [norm_syl(s) for s in py]
+                    if all(s in BASE_SYLLABLES for s in normed):
+                        phrase_py_map[w] = tuple(normed)
 
-    # Build lookup dicts for annotating unannotated entries (others + tencent)
-    phrase_py_map = {w: t for w, (_, t) in phrase_best.items()}
-    char_py_map = {c: s for c, (_, s) in char_best.items()}
+    # 3. Load HanLP 1.x (Apache-2.0), jieba (MIT), THUOCL (MIT), OpenCC (Apache-2.0)
+    hl_chars, hl_words, hl_custom = load_hanlp_dicts(hanlp_dir)
+    jb_chars, jb_words, jb_big = load_jieba_dicts(jieba_dir, t2s_trans)
+    thu_words = load_thuocl_dicts(thuocl_dir)
+    occ_phrases = load_opencc_phrases(opencc_dir)
+
+    # Build initial vocabulary weight map for Apache-2.0 modern sentence corpus segmentation
+    # Dampen dated 2009 / newspaper outliers before blending with modern corpus
+    AOSP_DATED_CAPS = {"呵呵": 45000}
+    HANLP_NEWS_CAPS = {"记者": 55000, "新华社": 35000, "本报": 35000, "本报讯": 25000, "电": 45000}
+
+    def scale_aosp_word(f: float) -> int:
+        return int(round((max(f, 1.0) ** 1.07) * 4.2))
+
+    prior_word_freq: dict[str, int] = collections.defaultdict(int)
+    for w, syls, f in aosp_words:
+        if not is_bmp_cjk_word(w):
+            continue
+        sc = scale_aosp_word(f)
+        if w in AOSP_DATED_CAPS:
+            sc = min(sc, AOSP_DATED_CAPS[w])
+        if sc > prior_word_freq[w]:
+            prior_word_freq[w] = sc
+    for w, f in hl_words.items():
+        sc = int(round(f * 8.0))
+        if w in HANLP_NEWS_CAPS:
+            sc = min(sc, HANLP_NEWS_CAPS[w])
+        if sc > prior_word_freq[w]:
+            prior_word_freq[w] = sc
+    for w, f in jb_words.items():
+        sc = int(round(f * 4.5))
+        if f >= 25 and is_clean_fill_word(w, common_chars, 2, 6):
+            sc = max(sc, args.ext_floor)
+        if sc > prior_word_freq[w]:
+            prior_word_freq[w] = sc
+    for w, df, dom in thu_words:
+        if dom in ("IT", "chengyu", "diming"):
+            sc = min(3500, int(round(120 + 240 * math.log1p(df))))
+        else:
+            sc = min(600, int(round(90 + 70 * math.log1p(df))))
+        if sc > prior_word_freq[w]:
+            prior_word_freq[w] = sc
+    for w, f, tag in hl_custom:
+        if tag in ("modern", "place", "custom"):
+            sc = min(3200, max(args.ext_floor if f >= 20 else 90, f * 10))
+        else:
+            sc = min(600, max(80, f * 2))
+        if sc > prior_word_freq[w]:
+            prior_word_freq[w] = sc
+    for w, py, f in sup_entries_raw:
+        if len(w) >= 2 and f > prior_word_freq[w]:
+            prior_word_freq[w] = f
+
+    # 4. Stream Apache-2.0 modern Chinese corpora for modern unigram calibration, collocation mining & bigrams
+    t_corp = time.time()
+    corp_chars, corp_words, corp_bi, n_corp_sent = mine_apache_corpus(corpus_dir, prior_word_freq, common_chars)
+    print(
+        f"[dict] apache-corpus sentences={n_corp_sent:,} uniq_chars={len(corp_chars):,} "
+        f"uniq_words={len(corp_words):,} bigrams={len(corp_bi):,} ({time.time()-t_corp:.1f}s)"
+    )
+
+    # Dynamic scaling of Apache-2.0 corpus frequencies to match unified scale (~550k at top-20 words, ~75M at top standalone char)
+    corp_multi_counts = sorted((cnt for w, cnt in corp_words.items() if len(w) >= 2), reverse=True)
+    corp_word_scale = (520000.0 / corp_multi_counts[20]) if len(corp_multi_counts) > 20 else 60.0
+    corp_standalone_char_max = max((cnt for w, cnt in corp_words.items() if len(w) == 1), default=1)
+    corp_standalone_char_scale = 75000000.0 / max(1, corp_standalone_char_max)
+
+    # 5. Assemble single-character entries using standalone IME frequencies (AOSP + segmented standalone tokens)
+    #    rather than raw unsegmented compound counts, so bound morphemes (联/员/决/持) never drown out standalone chars (连/原/觉/吃).
+    aosp_char_by_ch: dict[str, list[tuple[str, float]]] = collections.defaultdict(list)
+    for ch, syl, f in aosp_chars:
+        aosp_char_by_ch[ch].append((syl, f))
+
+    c_chars = 0
+    all_single_chars = set(char_all_pys.keys()) | set(aosp_char_by_ch.keys()) | set(hl_chars.keys()) | set(jb_chars.keys())
+    for ch in all_single_chars:
+        if not is_cjk_word(ch):
+            continue
+        aosp_list = aosp_char_by_ch.get(ch, [])
+        aosp_sum = sum(f for _, f in aosp_list)
+        corp_sa = int(round(corp_words.get(ch, 0) * corp_standalone_char_scale))
+        if aosp_list and aosp_sum > 0:
+            aosp_total = int(round(aosp_sum * 16.0))
+            # Trust AOSP standalone IME frequency (75%) blended gently with segmented standalone modern corpus (25%)
+            blended_total = int(round(0.75 * aosp_total + 0.25 * corp_sa)) if corp_sa > 0 else aosp_total
+            for syl, f in aosp_list:
+                share = f / aosp_sum
+                eff = int(round(blended_total * share))
+                if ch in set_8105:
+                    eff = max(eff, 50)
+                if add_entry(ch, [syl], max(eff, 1)):
+                    c_chars += 1
+        else:
+            if ch in set_8105:
+                fallback_total = max(
+                    min(int(round(hl_chars.get(ch, 0) * 15.0)), 12000),
+                    min(int(round(jb_chars.get(ch, 0) * 4.0)), 4000),
+                    min(corp_sa, 30000),
+                )
+            else:
+                # Non-8105 characters absent from AOSP (including rare jieba zg entries like 勪/岄)
+                # remain searchable in the tail without displacing common GB/8105 characters.
+                fallback_total = max(
+                    min(hl_chars.get(ch, 0), 80),
+                    min(jb_chars.get(ch, 0) // 10, 40),
+                    min(corp_sa // 20, 120),
+                )
+            if fallback_total > 0 and ch in char_primary_py:
+                if add_entry(ch, [char_primary_py[ch]], max(fallback_total, 50 if ch in set_8105 else 1)):
+                    c_chars += 1
+
+        # Guarantee every 8105 standard reading and extended Unicode-3.0 char is present
+        unihan_pys = char_all_pys.get(ch, [])
+        if unihan_pys:
+            base_ref = char_best.get(ch, (0, ""))[0]
+            for idx, syl in enumerate(unihan_pys):
+                if (ch, (syl,)) not in entries:
+                    if ch in set_8105:
+                        f_fallback = max(200, int(base_ref * 0.20)) if idx == 0 else (40 if syl in per_unihan["kTGHZ2013.txt"].get(ch, []) else 5)
+                    else:
+                        f_fallback = 1
+                    if add_entry(ch, [syl], f_fallback):
+                        c_chars += 1
+
+    # Ensure char_py_map uses authoritative primary Mandarin readings (kMandarin_8105 / kMandarin / AOSP)
+    char_py_map = dict(char_primary_py)
+    for ch, (_, sy) in char_best.items():
+        if ch not in char_py_map:
+            char_py_map[ch] = sy
+
+    # 6. Assemble multi-character words with modern corpus blending
+    c_aosp_w = 0
+    for w, syls, f in aosp_words:
+        if not is_bmp_cjk_word(w):
+            continue
+        prior = scale_aosp_word(f)
+        if w in AOSP_DATED_CAPS:
+            prior = min(prior, AOSP_DATED_CAPS[w])
+        c_cnt = corp_words.get(w, 0)
+        if c_cnt >= 3:
+            c_scaled = int(round(c_cnt * corp_word_scale))
+            if prior > 100000:
+                eff = int(round(0.55 * c_scaled + 0.45 * prior))
+            else:
+                eff = max(prior, c_scaled)
+        else:
+            eff = prior
+        if add_entry(w, list(syls), max(eff, 100)):
+            c_aosp_w += 1
+            phrase_sources.append((w, max(eff, 100)))
+
+    def register_word(w: str, prior_f: int, allow_floor: int = 80) -> bool:
+        if not is_bmp_cjk_word(w) or not (2 <= len(w) <= 8):
+            return False
+        syls = phrase_py_map.get(w)
+        if syls is None:
+            syls = annotate_word_pinyin(w, phrase_py_map, char_py_map)
+        if not syls:
+            return False
+        c_cnt = corp_words.get(w, 0)
+        if c_cnt >= 3:
+            c_scaled = int(round(c_cnt * corp_word_scale))
+            eff = max(prior_f, c_scaled)
+        else:
+            eff = prior_f
+        eff = max(eff, allow_floor)
+        if add_entry(w, list(syls), eff):
+            phrase_sources.append((w, eff))
+            return True
+        return False
+
+    c_hl = 0
+    for w, f in hl_words.items():
+        sc = int(round(f * 8.0))
+        if w in HANLP_NEWS_CAPS:
+            sc = min(sc, HANLP_NEWS_CAPS[w])
+        floor = args.ext_floor if (f >= 15 and is_clean_fill_word(w, common_chars, 2, 6)) else FILL_FREQ_FLOOR
+        if register_word(w, sc, floor):
+            c_hl += 1
+
+    c_jb = 0
+    for w, f in jb_words.items():
+        sc = int(round(f * 4.5))
+        floor = args.ext_floor if (f >= 25 and is_clean_fill_word(w, common_chars, 2, 6)) else FILL_FREQ_FLOOR
+        if register_word(w, sc, floor):
+            c_jb += 1
+
+    c_thu = 0
+    for w, df, dom in thu_words:
+        if dom in ("IT", "chengyu", "diming"):
+            sc = min(3500, int(round(120 + 240 * math.log1p(df))))
+            floor = args.ext_floor if (df >= 200 and is_clean_fill_word(w, common_chars, 2, 6)) else FILL_FREQ_FLOOR
+        else:
+            sc = min(600, int(round(90 + 70 * math.log1p(df))))
+            floor = FILL_FREQ_FLOOR
+        if register_word(w, sc, floor):
+            c_thu += 1
+
     existing_words = {w for (w, _) in entries.keys()}
-
-    # 6. Load others.dict.yaml (annotate missing pinyin)
-    coth = 0
-    for parts in iter_yaml_entries(cn / "others.dict.yaml"):
-        w = parts[0]
-        if not is_cjk_word(w):
+    c_hl_cust = 0
+    for w, f, tag in hl_custom:
+        if not is_clean_fill_word(w, common_chars, 2, 6):
             continue
-        if len(parts) >= 2 and not parts[1].isdigit():
-            f = int(parts[2]) if len(parts) >= 3 and parts[2].isdigit() else 200
-            if add_entry(w, parts[1].split(), f):
-                coth += 1
+        if tag in ("modern", "place", "custom"):
+            floor = args.ext_floor if f >= 20 else FILL_FREQ_FLOOR
+            sc = min(3200, max(floor, f * 10))
+            if register_word(w, sc, floor):
+                existing_words.add(w)
+                c_hl_cust += 1
         elif w not in existing_words:
-            py = annotate_word_pinyin(w, phrase_py_map, char_py_map)
-            if py and add_entry(w, list(py), 150):
+            if register_word(w, min(600, max(FILL_FREQ_FLOOR, f * 2)), FILL_FREQ_FLOOR):
                 existing_words.add(w)
-                coth += 1
+                c_hl_cust += 1
 
-    # 7. Annotate tencent.dict.yaml: keep clean 3-6 char common-char collocations not already in base/ext,
-    #    and ALSO use ALL 2-8 char tencent phrases for bigram mining!
-    cten_added = 0
-    cten_bi = 0
-    for parts in iter_yaml_entries(cn / "tencent.dict.yaml"):
-        w = parts[0]
-        if not is_cjk_word(w):
+    c_jb_big = 0
+    for w, f in jb_big.items():
+        if w not in existing_words and is_clean_fill_word(w, common_chars, 2, 6):
+            if register_word(w, min(1500, max(FILL_FREQ_FLOOR, f)), FILL_FREQ_FLOOR):
+                existing_words.add(w)
+                c_jb_big += 1
+
+    c_occ = 0
+    for w in occ_phrases:
+        if w not in existing_words and is_clean_fill_word(w, common_chars, 2, 6):
+            if register_word(w, FILL_FREQ_FLOOR, FILL_FREQ_FLOOR):
+                existing_words.add(w)
+                c_occ += 1
+
+    # 7. Mine high-PMI modern 3..6 char collocations directly from Apache-2.0 Chinese corpora
+    c_colloc = 0
+    total_toks = sum(corp_words.values()) + 1.0
+    BAD_COLLOC_START = set("的了着过吗呢吧啊呀哦嘛么")
+    BAD_COLLOC_END = set("的着与及或而被把向从")
+    for (a, b), cnt in corp_bi.items():
+        if cnt < 18:
             continue
-        if 2 <= len(w) <= 8:
-            phrase_sources.append((w, 120))
-            cten_bi += 1
-        if cten_added < args.max_tencent and w not in existing_words and is_clean_fill_word(w, common_chars, 3, 6):
-            py = annotate_word_pinyin(w, phrase_py_map, char_py_map)
-            if py and add_entry(w, list(py), 90):
-                existing_words.add(w)
-                cten_added += 1
+        joined = a + b
+        if joined in existing_words or not is_clean_fill_word(joined, common_chars, 3, 6):
+            continue
+        if joined[0] in BAD_COLLOC_START or joined[-1] in BAD_COLLOC_END:
+            continue
+        ca = corp_words.get(a, 1)
+        cb = corp_words.get(b, 1)
+        pmi = math.log(max((cnt * total_toks) / (ca * cb), 1e-9))
+        if pmi < 2.2 and cnt < 100:
+            continue
+        syls = phrase_py_map.get(joined) or annotate_word_pinyin(joined, phrase_py_map, char_py_map)
+        if not syls:
+            continue
+        f_col = max(args.ext_floor, min(120000, int(round(cnt * corp_word_scale * 0.40))))
+        if add_entry(joined, list(syls), f_col):
+            existing_words.add(joined)
+            phrase_sources.append((joined, f_col))
+            c_colloc += 1
 
-    # Fill remaining lexical gaps from curated open IME dictionaries (clean 2-6 char common-char words only;
-    # skip Wubi/shorthand 4-code tables and ultra-noisy synthetic bigrams).
-    frost_root = pathlib.Path(args.frost) if args.frost else None
-    wanxiang_root = pathlib.Path(args.wanxiang) if args.wanxiang else None
-    frost_paths = list(iter_open_yaml_paths(frost_root, [
-        "cn_dicts/base.dict.yaml",
-        "cn_dicts/ext.dict.yaml",
-        "cn_dicts/others.dict.yaml",
-        "cn_dicts_common/chengyu.dict.yaml",
-        "cn_dicts_common/word.dict.yaml",
-        "cn_dicts_cell/computer.dict.yaml",
-        "cn_dicts_cell/exthot.dict.yaml",
-        "cn_dicts_cell/food.dict.yaml",
-        "cn_dicts_cell/geography.dict.yaml",
-        "cn_dicts_cell/history.dict.yaml",
-        "cn_dicts_cell/idiom.dict.yaml",
-        "cn_dicts_cell/industry_product.dict.yaml",
-        "cn_dicts_cell/inputmethod.dict.yaml",
-        "cn_dicts_cell/literature.dict.yaml",
-        "cn_dicts_cell/place.dict.yaml",
-        "cn_dicts_cell/shulihua.dict.yaml",
-        "cn_dicts_cell/sport.dict.yaml",
-    ]))
-    wanxiang_paths = list(iter_open_yaml_paths(wanxiang_root, [
-        "dicts/duoyin.dict.yaml",
-        "dicts/diming.dict.yaml",
-        "dicts/jichu.dict.yaml",
-    ]))
-    cfrost = add_missing_open_words(
-        frost_paths, add_entry, existing_words, phrase_sources, phrase_py_map, char_py_map, common_chars, "frost"
-    ) if frost_paths else 0
-    cwx = add_missing_open_words(
-        wanxiang_paths,
-        add_entry,
-        existing_words,
-        phrase_sources,
-        phrase_py_map,
-        char_py_map,
-        common_chars,
-        "wanxiang",
-        min_raw_by_file={"jichu.dict.yaml": 500},
-    ) if wanxiang_paths else 0
+    # 8. Load original hand-curated supplement.dict.yaml (MITNC-1.0)
+    csup = 0
+    for w, py, f in sup_entries_raw:
+        if add_entry(w, py, f):
+            csup += 1
+            if 2 <= len(w) <= 8:
+                phrase_sources.append((w, f))
 
     n_repaired = repair_anomalous_freqs(entries)
-    # Keep numeral aliases such as lue/lve and dei/de in sync after frequency repair.
+    # Keep bidirectional lue/lve, nue/nve, and dei/de aliases in sync after frequency repair.
     for (word, syls), freq in list(entries.items()):
-        aliases = []
-        if any(s in ("lve", "nve") for s in syls):
-            aliases.append(tuple("lue" if s == "lve" else ("nue" if s == "nve" else s) for s in syls))
-        if len(word) >= 2 and word.endswith("得") and syls and syls[-1] == "dei":
-            aliases.append(syls[:-1] + ("de",))
-        for alias in aliases:
-            akey = (word, alias)
-            if freq > entries.get(akey, 0):
-                entries[akey] = freq
+        emit_aliases(word, syls, freq)
 
     print(
-        f"[dict] loaded 8105={c8105} 41448_new={c41448} base={cbase} ext={cext} "
-        f"supp={csup} others={coth} tencent_new={cten_added} frost_new={cfrost} "
-        f"wanxiang_new={cwx} repaired={n_repaired} "
+        f"[dict] loaded chars={c_chars} aosp_w={c_aosp_w} hanlp_core={c_hl} hanlp_cust={c_hl_cust} "
+        f"jieba={c_jb} jieba_big={c_jb_big} thuocl={c_thu} opencc={c_occ} "
+        f"corpus_colloc={c_colloc} supp={csup} repaired={n_repaired} "
         f"=> total_entries={len(entries)} ({time.time()-t0:.2f}s)"
     )
 
@@ -1244,16 +1686,50 @@ def main():
     unigram_left = collections.defaultdict(float)
     unigram_right = collections.defaultdict(float)
 
-    # Mine word-level & char-level bigrams from all open-source phrases
+    # 9a. Load Apache-2.0 HanLP CoreNatureDictionary.ngram.txt (2.93M real Chinese word-pair bigrams!)
+    hl_ng_added = 0
+    hl_ng_path = hanlp_dir / "CoreNatureDictionary.ngram.txt"
+    if hl_ng_path.exists():
+        with hl_ng_path.open("r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                parts = line.strip().split()
+                if len(parts) < 2 or "@" not in parts[0] or "#" in parts[0] or not parts[1].isdigit():
+                    continue
+                w1, w2 = parts[0].split("@", 1)
+                id1 = word_to_bid.get(w1)
+                id2 = word_to_bid.get(w2)
+                if id1 and id2:
+                    c = int(parts[1])
+                    wt = (c ** 0.55) * 1.2
+                    bi_counts[(id1, id2)] += wt
+                    unigram_left[id1] += wt
+                    unigram_right[id2] += wt
+                    hl_ng_added += 1
+        print(f"[bigram] loaded {hl_ng_added:,} Apache-2.0 HanLP ngram edges")
+
+    # 9b. Add modern sentence bigrams mined from Apache-2.0 corpora
+    corp_bi_added = 0
+    for (w1, w2), cnt in corp_bi.items():
+        if cnt < 2:
+            continue
+        id1 = word_to_bid.get(w1)
+        id2 = word_to_bid.get(w2)
+        if id1 and id2:
+            wt = (cnt ** 0.55) * 1.4
+            bi_counts[(id1, id2)] += wt
+            unigram_left[id1] += wt
+            unigram_right[id2] += wt
+            corp_bi_added += 1
+    if corp_bi_added:
+        print(f"[bigram] added {corp_bi_added:,} Apache-2.0 modern corpus sentence edges")
+
+    # 9c. Mine word-level & char-level bigrams from clean permissive phrases
     for w, f in phrase_sources:
-        # Sublinear frequency weight prevents extreme single outliers from drowning normal collocations
         wt = math.log1p(f)
         if len(w) == 2:
             id1 = word_to_bid.get(w[0])
             id2 = word_to_bid.get(w[1])
             if id1 and id2:
-                # Frequent 2-char words are the main source of character transitions
-                # such as 想→订 / 订→票, which decide sentence homophones.
                 boost = 2.4 if f >= 20000 else 1.0
                 bi_counts[(id1, id2)] += wt * boost
                 unigram_left[id1] += wt * boost
@@ -1268,7 +1744,6 @@ def main():
                     bi_counts[(id1, id2)] += wt * 1.5
                     unigram_left[id1] += wt * 1.5
                     unigram_right[id2] += wt * 1.5
-        # Also record adjacent 2-char splits for 3-4 char words (e.g. ABCD -> (AB, CD), ABC -> (AB, C), (A, BC))
         if len(w) == 3:
             for a, b in ((w[:2], w[2:]), (w[:1], w[1:])):
                 id1, id2 = word_to_bid.get(a), word_to_bid.get(b)
@@ -1282,8 +1757,6 @@ def main():
                 bi_counts[(id1, id2)] += wt * 1.0
                 unigram_left[id1] += wt * 1.0
                 unigram_right[id2] += wt * 1.0
-        # Adjacent character transitions keep function-word collocations such as
-        # 今天→的 even when phrase segmentation prefers a longer chunk.
         if 2 <= len(w) <= 8:
             for i in range(len(w) - 1):
                 id1 = word_to_bid.get(w[i])
@@ -1293,7 +1766,7 @@ def main():
                     unigram_left[id1] += wt * 0.7
                     unigram_right[id2] += wt * 0.7
 
-    # Optional: blend open sentence next-word bigrams/trigrams from IMCA (imecore_assoc.bin)
+    # 9d. Optional: blend open sentence next-word bigrams/trigrams from IMCA (imecore_assoc.bin)
     assoc_blended = 0
     if args.assoc_bigrams:
         assoc_path = pathlib.Path(args.assoc_bigrams)
@@ -1305,7 +1778,7 @@ def main():
                 id1 = word_to_bid.get(prev_w)
                 id2 = word_to_bid.get(nxt_w)
                 if id1 and id2:
-                    wt = min(28.0, sc / 140.0)
+                    wt = min(35.0, sc / 100.0)
                     bi_counts[(id1, id2)] += wt
                     unigram_left[id1] += wt
                     unigram_right[id2] += wt
@@ -1317,7 +1790,7 @@ def main():
                 id1 = word_to_bid.get(joined_prev)
                 id2 = word_to_bid.get(nxt_w)
                 if id1 and id2:
-                    wt = min(24.0, sc / 150.0)
+                    wt = min(28.0, sc / 120.0)
                     bi_counts[(id1, id2)] += wt
                     unigram_left[id1] += wt
                     unigram_right[id2] += wt
@@ -1349,46 +1822,64 @@ def main():
     total_bi = sum(bi_counts.values()) + 1.0
     fallback_cost = 400
 
-    # Score transitions by smoothed negative PMI + conditional log-prob, mapped into [-360, 380]
+    # Score transitions by smoothed PMI (p_y^0.75 + Laplace damping) + conditional log-prob into [-360, 380].
+    # This prevents rare hapaxes (cnt=2) from outscoring high-frequency everyday transitions like 我们->是/在/时/事.
     scored_edges = []
     for (id1, id2), cnt in bi_counts.items():
         if cnt < 2.0:
             continue
         p_xy = cnt / total_bi
-        p_x = (unigram_left[id1] + 5.0) / total_bi
-        p_y = (unigram_right[id2] + 5.0) / total_bi
-        pmi = math.log(max(p_xy / (p_x * p_y), 1e-9))
-        p_cond = cnt / (unigram_left[id1] + 10.0)
+        p_x = (unigram_left[id1] + 25.0) / total_bi
+        p_y = (unigram_right[id2] + 40.0) / total_bi
+        pmi = math.log(max(p_xy / (p_x * (p_y ** 0.75)), 1e-9))
+        p_cond = cnt / (unigram_left[id1] + 25.0)
         # Higher strength => lower transition cost
-        strength = 0.55 * pmi + 0.45 * (math.log(max(p_cond, 1e-9)) + 10.0)
-        # Wider range than the first dicts build so strong collocations can
-        # overcome unigram gaps such as 定 vs 订 inside a sentence.
-        cost = int(round(360.0 - strength * 78.0))
+        strength = 0.42 * pmi + 0.58 * (math.log(max(p_cond, 1e-9)) + 10.0)
+        # Wider range so strong collocations overcome unigram gaps (e.g. 定 vs 订, 公司+人事 vs 认识).
+        cost = int(round(340.0 - strength * 68.0))
         cost = max(-360, min(380, cost))
-        scored_edges.append((cost, id1, id2))
+        scored_edges.append((cost, id1, id2, cnt))
 
-    # Keep globally strong edges, plus each word's best successors so common
-    # collocations such as 今天→的 / 中国→人民 survive the global cap.
-    per_prev_keep = 32
+    # Tiered per-prev reservation by frequency rank (id1=1 is most frequent) so reserved edges
+    # stay strictly under args.max_bigrams and high-frequency words keep BOTH their top-PMI
+    # collocations AND their highest-count everyday continuations (e.g. 我们->是/在/的/时/事/试).
     by_prev = collections.defaultdict(list)
-    for cost, id1, id2 in scored_edges:
-        by_prev[id1].append((cost, id1, id2))
+    for edge in scored_edges:
+        by_prev[edge[1]].append(edge)
     reserved = set()
     kept = []
-    for id1, lst in by_prev.items():
+    for id1 in sorted(by_prev.keys()):
+        lst = by_prev[id1]
+        if id1 <= 5000:
+            k_cost, k_cnt = 48, 32
+        elif id1 <= 30000:
+            k_cost, k_cnt = 20, 8
+        elif id1 <= 100000:
+            k_cost, k_cnt = 8, 0
+        else:
+            k_cost, k_cnt = 3, 0
         lst.sort(key=lambda x: x[0])
-        for edge in lst[:per_prev_keep]:
-            reserved.add((edge[1], edge[2]))
-            kept.append(edge)
+        for cost, a, b, _ in lst[:k_cost]:
+            key = (a, b)
+            if key not in reserved:
+                reserved.add(key)
+                kept.append((cost, a, b))
+        if k_cnt > 0:
+            lst.sort(key=lambda x: -x[3])
+            for cost, a, b, _ in lst[:k_cnt]:
+                key = (a, b)
+                if key not in reserved:
+                    reserved.add(key)
+                    kept.append((cost, a, b))
     scored_edges.sort(key=lambda x: x[0])
-    for edge in scored_edges:
+    for cost, a, b, _ in scored_edges:
         if len(kept) >= args.max_bigrams:
             break
-        key = (edge[1], edge[2])
+        key = (a, b)
         if key in reserved:
             continue
         reserved.add(key)
-        kept.append(edge)
+        kept.append((cost, a, b))
     if len(kept) > args.max_bigrams:
         kept.sort(key=lambda x: x[0])
         kept = kept[: args.max_bigrams]

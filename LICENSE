@@ -92,14 +92,22 @@ is furnished to do so, subject to the following conditions:
 Third-Party Dictionary & Data Notice
 
 This MIT + NO CLAUDE License (MITNC-1.0) applies to the original Sora source
-code and documentation in this repository. Pre-compiled third-party dictionary
-datasets distributed alongside the Work are separate data files and remain
-subject to their respective upstream licenses:
+code, documentation, supplement dictionaries, build/training pipelines, and
+trained reranker/association weights in this repository. Pre-compiled dictionary
+binaries distributed alongside the Work incorporate data exclusively from
+permissive, commercial- and closed-source-compatible upstream sources (zero
+GPL/LGPL/CC-BY/ShareAlike dependencies; full attribution and pinned commit SHAs
+are listed in `dicts/THIRD_PARTY_NOTICES.md`):
 
-- Chinese dictionary binaries under `dicts/` (see `dicts/README.md`): compiled
-  from iDvel/rime-ice (GPL-3.0), rime-frost (GPL-3.0), rime-wanxiang (CC-BY-4.0),
-  mirtlecn/rime-radical-pinyin (GPL-3.0), YQ-YSY/stroke-seq_MB (GPL-3.0+),
-  rime/rime-stroke (LGPL-3.0), yi-bai/ids (MIT), and mozillazg/pinyin-data (MIT).
+- Chinese dictionary binaries under `dicts/` (see `dicts/README.md` and
+  `dicts/THIRD_PARTY_NOTICES.md`): compiled from Google AOSP PinyinIME
+  (Apache-2.0), hankcs/HanLP 1.x (Apache-2.0), fxsjy/jieba (MIT),
+  thunlp/THUOCL (MIT), BYVoid/OpenCC (Apache-2.0), mozillazg/pinyin-data
+  (MIT + Unicode-3.0 Unihan subset only), mozillazg/phrase-pinyin-data
+  (MIT subset only), CASIA-LM/ChineseWebText2.0 (Apache-2.0), m-a-p/Matrix
+  (Apache-2.0), OpenAssistant oasst1/oasst2 (Apache-2.0), yi-bai/ids (MIT),
+  yefeijiang/Chinese-characters-code-table (BSD-2-Clause), and
+  theajack/cnchar (MIT).
 - Optional Japanese dictionary data pack (`sora-ime-ja` / `dicts/ja/`, see
   `packaging/ja/copyright` and `packaging/ja/NOTICE`): compiled from
   azooKey/azooKey_dictionary_storage (Apache-2.0).

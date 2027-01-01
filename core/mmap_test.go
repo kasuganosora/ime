@@ -178,7 +178,7 @@ func TestFullDictsSuiteLoadLatencyAndPrivateMemory(t *testing.T) {
 	}
 
 	st := eng.Stats()
-	if n < 2000000 || !st.HasSysDict || st.BigramEntries == 0 || !st.HasMLP || !st.HasRadical {
+	if n < 500000 || !st.HasSysDict || st.BigramEntries == 0 || !st.HasMLP || !st.HasRadical {
 		_ = eng.Close()
 		t.Fatalf("unexpected loaded stats: n=%d stats=%+v", n, st)
 	}

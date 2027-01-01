@@ -1,22 +1,23 @@
-# dicts — Open-Source Zero-Copy `mmap` Dictionary, Bigram, Association & Rerank Models
+# dicts — Permissive Zero-Copy `mmap` Dictionary, Bigram, Association & Rerank Models
 
-`dicts/` is the open-source data pack for `imecore`, built from [iDvel/rime-ice](https://github.com/iDvel/rime-ice) (雾凇拼音, **GPL-3.0**) plus a hand-curated modern/colloquial supplement (`dicts/supplement.dict.yaml`) and a Wide&Deep `101 -> 168 -> 168 -> 1` reranker MLP. Missing word forms are filled from other open dictionaries: the full rime-ice `tencent` list, [rime-frost](https://github.com/gaboolic/rime-frost) (**GPL-3.0**), and [rime-wanxiang](https://github.com/amzxyz/rime-wanxiang) (**CC-BY-4.0**). Existing rime-ice frequencies stay primary; fill sources only add absent word forms.
+`dicts/` is the 100% permissive (zero GPL, zero LGPL, zero CC-BY/ShareAlike) Chinese data pack for `imecore`, built clean-room from commercial- and closed-source-compatible upstream sources (**Apache-2.0**, **MIT**, **BSD-2-Clause**, **Unicode-3.0**) plus Sora's original supplement (`dicts/supplement.dict.yaml`) and freshly trained Wide&Deep `101 -> 168 -> 168 -> 1` reranker and `16 -> 32 -> 16 -> 1` association ranker MLPs. Full upstream commit SHAs, allowlisted file scopes, and copyright notices are maintained in [`dicts/THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
-All large tables (`IMCD v2`, `IMCB v2`, `IMCA v2`) are pre-indexed, hardware-aligned, pointer-free binary images mapped directly via read-only `mmap` (`PROT_READ, MAP_SHARED`), enabling **sub-millisecond `Engine.LoadDataDir("dicts")` startup (`< 1 ms`)** and **`< 10 MB` private `RssAnon`** while remaining backward-compatible with legacy `v1` files.
+All large tables (`IMCD v2`, `IMCB v2`, `IMCA v2`, `IMCR v1`) are pre-indexed, hardware-aligned, pointer-free binary images mapped directly via read-only `mmap` (`PROT_READ, MAP_SHARED`), enabling **sub-millisecond `Engine.LoadDataDir("dicts")` startup (`< 0.5 ms`)** and **`< 10 MB` private `RssAnon`** while remaining backward-compatible with legacy `v1` files.
 
-The compiled binaries in this directory are committed to the repository (each strictly `< 95 MB` without Git LFS). Clone the repo and load `dicts/` directly. Rebuilding is only needed when the dictionary or models change. Checksums are in `SHA256SUMS`.
+The compiled binaries in this directory are committed to the repository (total ~`65.5 MiB`, each strictly `< 95 MB` without Git LFS). Clone the repo and load `dicts/` directly. Rebuilding is only needed when the dictionary or models change. Checksums are in `SHA256SUMS`.
 
 ## Contents
 
 | File | Format | Size / Scale | Description |
 |------|--------|--------------|-------------|
-| `supplement.dict.yaml` | Rime YAML | 440+ lines | Hand-curated modern terms (Linux/IBus/developer/systems/AI/cloud, prefecture cities & urban districts, everyday apps/brands, cross-phrase conversational collocations, and missing single-syllable/colloquial readings such as `俩 lia`, `拽 zhuai`, `嗯 hm`, `那 nei`, `谁 shei`, `命令行 ming ling xing`). |
-| `imecore_dict.bin` | `IMCD` v2 | 85.97 MiB / 90.14 MB (`2,277,877` entries, `2,267,019` unique words, `628,575` hot indexed `rawCost <= 1600`) | Pre-indexed 64B-aligned zero-copy `mmap` dictionary compiled from `rime-ice` (`8105`, `41448`, `base`, `ext` lifted via `--ext-floor 280` for clean 2–6 char phrases, `others`, clean 3–6 char `tencent` collocations) + `supplement.dict.yaml` + clean 2–6 char common-char missing-word fills from `rime-frost` and `rime-wanxiang` + automatic `lve/nve -> lue/nue` and `得 dei -> de` aliases. Includes substring-deduplicated `WordBlob`, inline/variable-byte `SylIDs`, and pre-built CSR indexes for exact pinyin, best-word lookup, proper last-syllable prefixes, continuations, hot/cold initials, and phrase suffixes. |
-| `imecore_bigram.bin` | `IMCB` v2 | 22.80 MiB / 23.90 MB (`180,000` vocab IDs, `3,200,000` edges) | Zero-copy `mmap` CSR binary bigram table (cost range `[-360, 380]`, fallback `400`) with an embedded self-contained `Word <-> BigramID` lookup section (zero Go maps), combining negative-PMI phrase transitions with open sentence transitions (`--assoc-bigrams`) and administrative place-stem propagation (`市/省/区` compounds such as `我在 -> 深圳市`). |
-| `imecore_rerank.bin` | `IMCM` v1 | 183,212 B (`101 -> 168 -> 168 -> 1`) | Native Wide&Deep MLP reranker trained on zero-skew `Engine.ExtractAlignedSamples` features using frequency-monotonic pairwise `RankNet` (unbiased tail negative weighting, counterfactual common-vs-rare pairs, and monotonic wide skip-weight projection). |
-| `imecore_assoc.bin` | `IMCA` v2 | 7.13 MiB / 7.47 MB (`78,301` words, `857,475` bigrams, `53,296` trigrams / `90,736` edges) | Pre-indexed 4/8B-aligned zero-copy `mmap` next-word association table mined from open Chinese sentence corpora (Leipzig news, Wikipedia, and simplified web sentences) with offensive/fragment/press-conference noise cleaned, conversational 1-char function prefixes (`在/是/了/的`) rebalanced, and `rime-ice` + `supplement.dict.yaml` backoff (`--base-assoc`). |
-| `imecore_assoc_rank.bin` | `IMAR` v1 | 4,376 B (`16 -> 32 -> 16 -> 1`) | Compact association ranker trained via vectorized mini-batch Adam on open next-token labels. |
-| `imecore_radical.bin` | `IMCR` v1 | 6.03 MiB / 6.32 MB (`40,596` Hanzi, `5,870` components, `77,277` decompositions, `69,983` stroke entries) | Pre-indexed 64B-aligned zero-copy `mmap` radical decomposition, `GB13000.1` + `rime-stroke` `h/s/p/n/z` stroke-order, and tone-marked reading table for `v`-mode lookup (`vhuohuo -> 炎 (yán)`, `vszszh -> 凹 (āo)`). |
+| `supplement.dict.yaml` | Rime YAML | 450+ lines | Original Sora hand-curated modern terms (Linux/IBus/developer/systems/AI/cloud, prefecture cities & urban districts, everyday apps/brands, cross-phrase conversational collocations, and missing single-syllable/colloquial readings such as `俩 lia`, `拽 zhuai`, `嗯 hm`, `那 nei`, `谁 shei`, `命令行 ming ling xing`). |
+| `THIRD_PARTY_NOTICES.md` | Markdown | Attribution & SBOM | Pinned upstream commit SHAs, exact allowlisted files, exclusions, and copyright/license notices for commercial/closed-source embedding. |
+| `imecore_dict.bin` | `IMCD` v2 | 32.32 MiB / 33.89 MB (`764,957` entries, `755,278` unique words) | Pre-indexed 64B-aligned zero-copy `mmap` dictionary compiled clean-room from Google AOSP PinyinIME (**Apache-2.0**), `hankcs/HanLP 1.x` (**Apache-2.0**), `fxsjy/jieba` (**MIT**), `thunlp/THUOCL` (**MIT**), `BYVoid/OpenCC` (**Apache-2.0**), strictly clean Unihan/MIT subsets of `mozillazg/pinyin-data` & `phrase-pinyin-data` (**MIT + Unicode-3.0**, excluding `cc_cedict`/`zdic`), modern **Apache-2.0** Chinese sentence corpora (`CASIA-LM/ChineseWebText2.0`, `m-a-p/Matrix`, `OpenAssistant/oasst1+2`) for unigram calibration & high-PMI 3–6 char collocation mining, plus `supplement.dict.yaml` and bidirectional `lve/nve <-> lue/nue` & `得 dei -> de` aliases. |
+| `imecore_bigram.bin` | `IMCB` v2 | 22.90 MiB / 24.01 MB (`180,000` vocab IDs, `3,200,000` edges) | Zero-copy `mmap` CSR binary bigram table (cost range `[-360, 380]`, fallback `400`) with an embedded self-contained `Word <-> BigramID` lookup section (zero Go maps), blending `HanLP CoreNatureDictionary.ngram.txt` (**Apache-2.0**, `2.29M` edges), modern **Apache-2.0** sentence transitions (`2.00M` edges), `IMCA` transitions (`--assoc-bigrams`), internal phrase transitions, and administrative place-stem propagation (`市/省/区`). |
+| `imecore_rerank.bin` | `IMCM` v1 | 183,212 B (`101 -> 168 -> 168 -> 1`) | Native Wide&Deep MLP reranker trained from scratch on zero-skew `Engine.ExtractAlignedSamples` features using frequency-monotonic pairwise `RankNet`. |
+| `imecore_assoc.bin` | `IMCA` v2 | 4.88 MiB / 5.12 MB (`41,896` words, `617,716` bigrams, `37,249` trigrams / `57,714` edges) | Pre-indexed 4/8B-aligned zero-copy `mmap` next-word association table mined clean-room from **Apache-2.0** modern Chinese corpora (`ChineseWebText2.0`, `Matrix`, `oasst1+2`) proportionally blended with **Apache-2.0** `HanLP CoreNatureDictionary.ngram.txt`, offensive/fragment noise cleaned, and conversational priors applied. |
+| `imecore_assoc_rank.bin` | `IMAR` v1 | 4,376 B (`16 -> 32 -> 16 -> 1`) | Compact association ranker trained from scratch via vectorized mini-batch Adam on clean next-token labels. |
+| `imecore_radical.bin` | `IMCR` v1 | 5.23 MiB / 5.49 MB (`44,395` Hanzi, `5,849` components, `62,161` decompositions, `20,944` stroke entries) | Pre-indexed 64B-aligned zero-copy `mmap` radical decomposition, `h/s/p/n/z` stroke-order, and tone-marked reading table for `v`-mode lookup (`vhuohuo -> 炎 (yán)`, `vszszh -> 凹 (āo)`), compiled strictly from `yi-bai/ids` (**MIT**), `yefeijiang/Chinese-characters-code-table` (**BSD-2-Clause**), `theajack/cnchar` (**MIT**), and clean Unihan/MIT `pinyin-data` files. |
 
 ## Binary Format Specifications (Little-Endian)
 
@@ -84,88 +85,98 @@ The binaries in `dicts/` are prebuilt; a normal checkout does not need the rebui
 
 ## Rebuilding & Retraining From Scratch
 
-Skip this section unless you are regenerating the committed binaries.
+Skip this section unless you are regenerating the committed binaries. All commands below use strictly permissive (**Apache-2.0 / MIT / BSD-2-Clause / Unicode-3.0**) upstream repositories; pinned commit SHAs are documented in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
 ```bash
-# 1. Clone upstream open dictionaries
-git clone --depth 1 https://github.com/iDvel/rime-ice.git /tmp/rime-ice
-git clone --depth 1 https://github.com/gaboolic/rime-frost.git /tmp/rime-frost
-git clone --depth 1 -b wanxiang https://github.com/amzxyz/rime-wanxiang.git /tmp/rime-wanxiang
+# 1. Fetch permissive upstream repositories (zero GPL/LGPL/CC-BY)
+mkdir -p /tmp/cleanroom-dicts
+git clone --depth 1 -b 1.x https://github.com/hankcs/HanLP.git /tmp/cleanroom-dicts/HanLP
+git clone --depth 1 https://github.com/fxsjy/jieba.git /tmp/cleanroom-dicts/jieba
+git clone --depth 1 https://github.com/thunlp/THUOCL.git /tmp/cleanroom-dicts/THUOCL
+git clone --depth 1 https://github.com/BYVoid/OpenCC.git /tmp/cleanroom-dicts/OpenCC
+git clone --depth 1 https://github.com/mozillazg/pinyin-data.git /tmp/cleanroom-dicts/pinyin-data
+git clone --depth 1 https://github.com/mozillazg/phrase-pinyin-data.git /tmp/cleanroom-dicts/phrase-pinyin-data
+git clone --depth 1 https://github.com/yi-bai/ids.git /tmp/cleanroom-dicts/yi-bai-ids
+git clone --depth 1 https://github.com/theajack/cnchar.git /tmp/cleanroom-dicts/cnchar
+git clone --depth 1 https://github.com/yefeijiang/Chinese-characters-code-table.git /tmp/cleanroom-dicts/code-table
+mkdir -p /tmp/cleanroom-dicts/aosp-pinyinime
+curl -fsSL "https://android.googlesource.com/platform/packages/inputmethods/PinyinIME/+/refs/heads/main/jni/data/rawdict_utf16_65105_freq.txt?format=TEXT" \
+  | base64 -d > /tmp/cleanroom-dicts/aosp-pinyinime/rawdict_utf16_65105_freq.txt
+# Populate /tmp/cleanroom-dicts/apache-corpus/*.txt with Simplified Chinese sentences
+# sampled from Apache-2.0 HuggingFace datasets:
+#   - CASIA-LM/ChineseWebText2.0 (Apache-2.0)
+#   - m-a-p/Matrix cc_zh (Apache-2.0)
+#   - OpenAssistant/oasst1 & OpenAssistant/oasst2 zh messages (Apache-2.0)
 
 # 2. Pass 1: Build raw IMCD v1 (--v1-only) so build_assoc.py can inspect unigram costs
 python3 tools/dicts/build_dicts.py \
-  --rime-ice /tmp/rime-ice/cn_dicts \
+  --aosp /tmp/cleanroom-dicts/aosp-pinyinime/rawdict_utf16_65105_freq.txt \
+  --hanlp /tmp/cleanroom-dicts/HanLP/data/dictionary \
+  --jieba /tmp/cleanroom-dicts/jieba \
+  --thuocl /tmp/cleanroom-dicts/THUOCL/data \
+  --opencc /tmp/cleanroom-dicts/OpenCC/data/dictionary \
+  --pinyin-data /tmp/cleanroom-dicts/pinyin-data \
+  --phrase-pinyin-data /tmp/cleanroom-dicts/phrase-pinyin-data \
+  --corpus /tmp/cleanroom-dicts/apache-corpus \
   --supplement dicts/supplement.dict.yaml \
-  --frost /tmp/rime-frost \
-  --wanxiang /tmp/rime-wanxiang \
   --ext-floor 280 \
   --v1-only \
-  --out-dir dicts
+  --out-dir /tmp/cleanroom-dicts/out-pass1
 
-# 3. Clean & re-blend imecore_assoc.bin (emits aligned IMCA v2; offline via --base-assoc or from /tmp/assoc-corpus)
-# Optional fresh Leipzig download (CC-BY 4.0; convert traditional lines with OpenCC):
-#   curl -LO https://downloads.wortschatz-leipzig.de/corpora/zho_news_2020_300K.tar.gz
-#   curl -LO https://downloads.wortschatz-leipzig.de/corpora/zho_wikipedia_2018_300K.tar.gz
-#   curl -LO https://downloads.wortschatz-leipzig.de/corpora/zho-cn_web_2015_300K.tar.gz
+# 3. Mine imecore_assoc.bin (IMCA v2) & train imecore_assoc_rank.bin from scratch
 python3 tools/dicts/build_assoc.py \
-  --rime-ice /tmp/rime-ice/cn_dicts \
+  --aosp /tmp/cleanroom-dicts/aosp-pinyinime/rawdict_utf16_65105_freq.txt \
+  --hanlp /tmp/cleanroom-dicts/HanLP/data/dictionary \
+  --jieba /tmp/cleanroom-dicts/jieba \
+  --thuocl /tmp/cleanroom-dicts/THUOCL/data \
+  --opencc /tmp/cleanroom-dicts/OpenCC/data/dictionary \
   --supplement dicts/supplement.dict.yaml \
-  --dict dicts/imecore_dict.bin \
-  --corpus /tmp/assoc-corpus \
-  --base-assoc dicts/imecore_assoc.bin \
+  --dict /tmp/cleanroom-dicts/out-pass1/imecore_dict.bin \
+  --corpus /tmp/cleanroom-dicts/apache-corpus \
   --out dicts/imecore_assoc.bin \
-  --dump-train /tmp/dicts_assoc_train.bin
+  --dump-train /tmp/cleanroom-dicts/assoc_train.bin
 
 python3 tools/dicts/train_assoc.py \
-  --data /tmp/dicts_assoc_train.bin \
+  --data /tmp/cleanroom-dicts/assoc_train.bin \
   --out dicts/imecore_assoc_rank.bin
 
 # 4. Pass 2: Blend sentence bigrams (--assoc-bigrams) into IMCB v2, compile IMCD v2 in-place via
 #    cmd/dicts-compile (< 95 MB), and dump common training queries
 python3 tools/dicts/build_dicts.py \
-  --rime-ice /tmp/rime-ice/cn_dicts \
+  --aosp /tmp/cleanroom-dicts/aosp-pinyinime/rawdict_utf16_65105_freq.txt \
+  --hanlp /tmp/cleanroom-dicts/HanLP/data/dictionary \
+  --jieba /tmp/cleanroom-dicts/jieba \
+  --thuocl /tmp/cleanroom-dicts/THUOCL/data \
+  --opencc /tmp/cleanroom-dicts/OpenCC/data/dictionary \
+  --pinyin-data /tmp/cleanroom-dicts/pinyin-data \
+  --phrase-pinyin-data /tmp/cleanroom-dicts/phrase-pinyin-data \
+  --corpus /tmp/cleanroom-dicts/apache-corpus \
   --supplement dicts/supplement.dict.yaml \
-  --frost /tmp/rime-frost \
-  --wanxiang /tmp/rime-wanxiang \
   --ext-floor 280 \
   --assoc-bigrams dicts/imecore_assoc.bin \
   --out-dir dicts \
-  --dump-queries /tmp/dicts_queries.tsv
-
-# (Optional offline format-only v1 -> v2 compilers without re-cloning upstream corpora):
-#   go run ./cmd/dicts-compile -in <imcd_v1.bin> -out dicts/imecore_dict.bin
-#   python3 tools/dicts/build_dicts.py --upgrade-bigram-v2 <imcb_v1.bin> --dict dicts/imecore_dict.bin --out dicts/imecore_bigram.bin
-#   python3 tools/dicts/build_assoc.py --upgrade-v2 <imca_v1.bin> --out dicts/imecore_assoc.bin
+  --dump-queries /tmp/cleanroom-dicts/queries.tsv
 
 # 5. Extract exact aligned 101-dim features from Go Engine (zero train/serve skew)
 go run ./cmd/dicts-dump \
   -data-dir dicts \
-  -queries /tmp/dicts_queries.tsv \
-  -out /tmp/dicts_train.bin \
+  -queries /tmp/cleanroom-dicts/queries.tsv \
+  -out /tmp/cleanroom-dicts/train.bin \
   -limit 18000
 
 # 6. Train frequency-monotonic Wide&Deep MLP and export imecore_rerank.bin
 python3 tools/dicts/train_rerank.py \
-  --data /tmp/dicts_train.bin \
+  --data /tmp/cleanroom-dicts/train.bin \
   --out dicts/imecore_rerank.bin \
   --epochs 24
 
 # 7. Compile IMCR v1 radical decomposition, stroke-order & tone table (imecore_radical.bin)
-git clone --depth 1 https://github.com/mirtlecn/rime-radical-pinyin.git /tmp/rime-radical-pinyin
-git clone --depth 1 https://github.com/kfcd/chaizi.git /tmp/chaizi
-git clone --depth 1 https://github.com/yi-bai/ids.git /tmp/yi-bai-ids
-git clone --depth 1 https://github.com/YQ-YSY/stroke-seq_MB.git /tmp/stroke-seq_MB
-git clone --depth 1 https://github.com/rime/rime-stroke.git /tmp/rime-stroke
-git clone --depth 1 https://github.com/mozillazg/pinyin-data.git /tmp/pinyin-data
 python3 tools/dicts/build_radical.py \
   --dict dicts/imecore_dict.bin \
-  --rime-ice /tmp/rime-ice/cn_dicts \
-  --radical-pinyin /tmp/rime-radical-pinyin \
-  --chaizi /tmp/chaizi \
-  --yibai-ids /tmp/yi-bai-ids \
-  --gb-strokes /tmp/stroke-seq_MB/单字码表/单字_笔顺码_20988个.txt \
-  --rime-stroke /tmp/rime-stroke/stroke.dict.yaml \
-  --pinyin-data /tmp/pinyin-data \
+  --yibai-ids /tmp/cleanroom-dicts/yi-bai-ids \
+  --code-table /tmp/cleanroom-dicts/code-table/全部汉字码表.TXT \
+  --cnchar /tmp/cleanroom-dicts/cnchar \
+  --pinyin-data /tmp/cleanroom-dicts/pinyin-data \
   --out dicts/imecore_radical.bin
 
 # 8. Update & verify SHA256SUMS
@@ -174,14 +185,24 @@ python3 tools/dicts/build_radical.py \
 
 ## License & Attribution
 
-- Upstream lexical corpus: [iDvel/rime-ice](https://github.com/iDvel/rime-ice) licensed under **GPL-3.0**.
-- Missing-word fills: [rime-frost](https://github.com/gaboolic/rime-frost) (**GPL-3.0**) and [rime-wanxiang](https://github.com/amzxyz/rime-wanxiang) (**CC-BY-4.0**).
-- Radical decompositions, stroke orders, and tone readings (`dicts/imecore_radical.bin`):
-  - [mirtlecn/rime-radical-pinyin](https://github.com/mirtlecn/rime-radical-pinyin) (**GPL-3.0**)
-  - [kfcd/chaizi](https://github.com/kfcd/chaizi) (漢語拆字字典, **CC-BY-3.0**)
+All compiled binaries in `dicts/` contain **zero GPL / LGPL / CC-BY / ShareAlike** data and are safe for embedding (including encrypted/packed distribution) in commercial closed-source applications and games. See [`dicts/THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for pinned commit SHAs, file allowlists, and complete attribution text:
+
+- **Lexical & N-gram base (`imecore_dict.bin`, `imecore_bigram.bin`)**:
+  - [Google AOSP PinyinIME](https://android.googlesource.com/platform/packages/inputmethods/PinyinIME) (**Apache-2.0**)
+  - [hankcs/HanLP (`1.x`)](https://github.com/hankcs/HanLP) (**Apache-2.0**)
+  - [fxsjy/jieba](https://github.com/fxsjy/jieba) (**MIT**)
+  - [thunlp/THUOCL](https://github.com/thunlp/THUOCL) (**MIT**)
+  - [BYVoid/OpenCC](https://github.com/BYVoid/OpenCC) (**Apache-2.0**)
+  - [mozillazg/pinyin-data](https://github.com/mozillazg/pinyin-data) (**MIT + Unicode-3.0**, strictly Unihan/MIT files only; excludes `cc_cedict.txt`, `zdic.txt`, and merged `pinyin.txt`)
+  - [mozillazg/phrase-pinyin-data](https://github.com/mozillazg/phrase-pinyin-data) (**MIT**, strictly `overwrite.txt`, `di.txt`, `pinyin.txt`; excludes `cc_cedict.txt`, `large_pinyin.txt`, and `zdic_*`)
+- **Modern sentence corpora (`imecore_dict.bin`, `imecore_bigram.bin`, `imecore_assoc.bin`)**:
+  - [CASIA-LM/ChineseWebText2.0](https://huggingface.co/datasets/CASIA-LM/ChineseWebText2.0) (**Apache-2.0**)
+  - [m-a-p/Matrix](https://huggingface.co/datasets/m-a-p/Matrix) (`cc_zh`, **Apache-2.0**)
+  - [OpenAssistant/oasst1 & oasst2](https://huggingface.co/datasets/OpenAssistant/oasst2) (**Apache-2.0**)
+- **Radical decompositions, stroke orders, and tone readings (`imecore_radical.bin`)**:
   - [yi-bai/ids](https://github.com/yi-bai/ids) (**MIT**)
-  - [YQ-YSY/stroke-seq_MB](https://github.com/YQ-YSY/stroke-seq_MB) (`GB13000.1` stroke orders, **GPL-3.0+**)
-  - [rime/rime-stroke](https://github.com/rime/rime-stroke) (五筆畫, **LGPL-3.0**)
-  - [mozillazg/pinyin-data](https://github.com/mozillazg/pinyin-data) (**MIT**)
-- Supplement (`dicts/supplement.dict.yaml`), build/training scripts (`tools/dicts/`, `cmd/dicts-compile`), and native zero-copy binary loaders (`core/nativedict.go`, `core/bigram.go`, `core/mlp.go`, `core/assocdict.go`, `core/radicaldict.go`) belong to this repository.
-- Association sentence counts: Leipzig Corpora Collection `zho_news_2020_300K`, `zho_wikipedia_2018_300K`, and `zho-cn_web_2015_300K` (**CC-BY 4.0**).
+  - [yefeijiang/Chinese-characters-code-table](https://github.com/yefeijiang/Chinese-characters-code-table) (**BSD-2-Clause**)
+  - [theajack/cnchar](https://github.com/theajack/cnchar) (**MIT**)
+  - [mozillazg/pinyin-data](https://github.com/mozillazg/pinyin-data) (**MIT + Unicode-3.0**, Unihan/MIT subset only)
+- **Original Sora components (`MITNC-1.0`)**:
+  - Supplement (`dicts/supplement.dict.yaml`), build/training scripts (`tools/dicts/`, `cmd/dicts-compile`), trained MLP weights (`imecore_rerank.bin`, `imecore_assoc_rank.bin`), and native zero-copy binary loaders (`core/nativedict.go`, `core/bigram.go`, `core/mlp.go`, `core/assocdict.go`, `core/radicaldict.go`).

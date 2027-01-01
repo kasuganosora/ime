@@ -1,12 +1,12 @@
 # imecore dicts supplement dictionary
-# License: MIT / CC0 (original hand-curated open supplement for rime-ice)
+# License: MITNC-1.0 / CC0 (original hand-curated supplement for Sora IME)
 # Format: word<TAB>pinyin<TAB>weight
 ---
 name: imecore_supplement
-version: "2026-12-25"
+version: "2026-12-31"
 sort: by_weight
 ...
-# Colloquial readings omitted by rime-ice
+# Everyday colloquial single-char & erhua readings
 那	nei	250000
 哪	nei	120000
 谁	shei	1100000
@@ -14,7 +14,7 @@ sort: by_weight
 个儿	ge er	30000
 一块儿	yi kuai er	40000
 
-# Modern AI / Engineering / Cloud terms missing or underweight in rime-ice
+# Modern AI / Engineering / Cloud terms
 大语言模型	da yu yan mo xing	180000
 大模型	da mo xing	260000
 智能体	zhi neng ti	180000
@@ -438,6 +438,8 @@ sort: by_weight
 我想吃饭	wo xiang chi fan	160000
 请把名字	qing ba ming zi	140000
 请把文件	qing ba wen jian	140000
+你先	ni xian	160000
+去旅游	qu lv you	260000
 我在深圳市	wo zai shen zhen shi	150000
 在深圳市	zai shen zhen shi	160000
 很好吃	hen hao chi	120000

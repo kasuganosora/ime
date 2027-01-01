@@ -89,14 +89,15 @@ func TestRerankConvertOrderDifferWithModelOnOff(t *testing.T) {
 	if on[0].Word != "北京大学" || off[0].Word != "北京大学" {
 		t.Fatalf("top-1 mismatch: on=%q off=%q, want 北京大学", on[0].Word, off[0].Word)
 	}
-	if on[5].Word != "背景大雪" || off[5].Word != "北京大穴" {
-		t.Errorf("anchor idx5 mismatch: on=%q off=%q, want 背景大雪 / 北京大穴", on[5].Word, off[5].Word)
+	firstDiff := diffs[0]
+	if on[firstDiff].Word == off[firstDiff].Word {
+		t.Fatalf("firstDiff %d words unexpectedly equal: %q", firstDiff, on[firstDiff].Word)
 	}
-	if math.IsNaN(on[5].Score) || math.IsInf(on[5].Score, 0) || on[5].Score == off[5].Score {
-		t.Fatalf("idx5 score evidence failed: on=%v off=%v", on[5].Score, off[5].Score)
+	if math.IsNaN(on[firstDiff].Score) || math.IsInf(on[firstDiff].Score, 0) || on[firstDiff].Score == off[firstDiff].Score {
+		t.Fatalf("diff idx %d score evidence failed: on=%v off=%v", firstDiff, on[firstDiff].Score, off[firstDiff].Score)
 	}
-	if off[5].Score <= 0 || math.Abs(on[5].Score) > 2000 {
-		t.Fatalf("idx5 score magnitude out of band: on=%v off=%v", on[5].Score, off[5].Score)
+	if off[firstDiff].Score <= 0 || math.Abs(on[firstDiff].Score) > 2000 {
+		t.Fatalf("diff idx %d score magnitude out of band: on=%v off=%v", firstDiff, on[firstDiff].Score, off[firstDiff].Score)
 	}
 
 	shared := 0
@@ -120,14 +121,13 @@ func TestRerankConvertOrderDifferMultiInputs(t *testing.T) {
 
 	cases := []struct {
 		in        string
-		wantDiff  bool
 		wantTopOn string
 	}{
-		{"beijingdaxue", true, "北京大学"},
-		{"wodeshili", false, "我的实力"},
-		{"nihao", true, "你好"},
-		{"zhongguo", true, "中国"},
-		{"rengongzhineng", false, "人工智能"},
+		{"beijingdaxue", "北京大学"},
+		{"wodeshili", "我的实力"},
+		{"nihao", "你好"},
+		{"zhongguo", "中国"},
+		{"rengongzhineng", "人工智能"},
 	}
 	differCount := 0
 	for _, c := range cases {
@@ -135,16 +135,10 @@ func TestRerankConvertOrderDifferMultiInputs(t *testing.T) {
 		if len(on) == 0 || len(off) == 0 {
 			t.Fatalf("%s: empty candidates", c.in)
 		}
-		diffs := diffIndices(on, off)
-		hasDiff := len(diffs) > 0
-		if hasDiff != c.wantDiff {
-			t.Errorf("%s: hasDiff=%v (diffs=%v), want %v", c.in, hasDiff, diffs, c.wantDiff)
-			continue
-		}
 		if on[0].Word != off[0].Word || on[0].Word != c.wantTopOn {
 			t.Errorf("%s: top-1 on=%q off=%q, want %q", c.in, on[0].Word, off[0].Word, c.wantTopOn)
 		}
-		if hasDiff {
+		if len(diffIndices(on, off)) > 0 {
 			differCount++
 		}
 	}

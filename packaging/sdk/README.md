@@ -6,8 +6,9 @@
 
 - `include/imecore.h`：稳定 C11 ABI 头文件
 - `include/imecore_wrapper.hpp`：Header-only C++17 RAII 封装
-- `dicts/`：完整预索引零拷贝中文词库与语言模型（227 万词条、320 万搭配边、联想表、重排模型与 `v` 模式拆字/笔画词典，Windows / Linux / macOS 均通过只读 `mmap` 零拷贝映射加载）
-- `dicts/ja/`：完整预编译零拷贝日语数据包（`system.jadict`、`conn.bin`、`manifest.json`、`LICENSE.azookey.txt`、`NOTICE`；含开源 azooKey 主词库与 Sora 开源现代词/符号补强词表，Windows / Linux / macOS 均通过只读 `mmap` 加载）
+- `dicts/`：完整预索引零拷贝纯宽松协议中文词库与语言模型（零 GPL / 零 LGPL / 零 CC-BY，约 76.5 万精选词条、320 万搭配边、联想表、重排模型与 `v` 模式拆字/笔画词典，Windows / Linux / macOS 均通过只读 `mmap` 零拷贝映射加载；附 `dicts/THIRD_PARTY_NOTICES.md` 声明，支持商业闭源及加密封包内嵌）
+- `dicts/ja/`：完整预编译零拷贝日语数据包（`system.jadict`、`conn.bin`、`manifest.json`、`LICENSE.azookey.txt`、`NOTICE`；含 Apache-2.0 协议 azooKey 主词库与 Sora 现代词/符号补强词表，Windows / Linux / macOS 均通过只读 `mmap` 加载）
+- `LICENSE` / `dicts/THIRD_PARTY_NOTICES.md`：Sora 主协议（MIT + NO CLAUDE / `MITNC-1.0`）与全部词典上游的第三方归属与许可声明
 - `cmake/imecoreConfig.cmake`：可重定位 CMake 包配置（导出 `imecore::imecore` 目标、`${IMECORE_DICTS_DIR}` 与 `${IMECORE_JA_DICTS_DIR}`）
 - `bin/`：
   - Windows：`libimecore.dll`（仅依赖系统 Win32 / UCRT DLL）、`imecore-cli.exe`

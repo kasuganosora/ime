@@ -68,9 +68,9 @@ func TestAssociateNextWordQuality(t *testing.T) {
 		{"可以", []string{"通过", "在", "说", "用"}, []string{"吗"}},
 		{"软件", []string{"开发", "的"}, []string{"园"}},
 		{"晚上", []string{"的", "在"}, nil},
-		{"就", []string{"一定", "进一步"}, []string{"业"}},
-		{"都", []string{"非常", "十分"}, nil},
-		{"也", []string{"逐渐", "提出"}, nil},
+		{"就", []string{"会", "可以", "在", "一定", "进一步"}, []string{"业"}},
+		{"都", []string{"是", "有", "非常", "十分"}, nil},
+		{"也", []string{"是", "有", "会", "逐渐", "提出"}, nil},
 		{"我", []string{"们"}, nil},
 	}
 	for _, tc := range cases {

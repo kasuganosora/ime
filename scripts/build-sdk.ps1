@@ -182,6 +182,14 @@ try {
         if (Test-Path $sumsFile) {
             Copy-Item $sumsFile (Join-Path $Stage "dicts\SHA256SUMS")
         }
+        $licenseFile = Join-Path $Root "LICENSE"
+        if (Test-Path $licenseFile) {
+            Copy-Item $licenseFile (Join-Path $Stage "LICENSE")
+        }
+        $noticesFile = Join-Path $Root "dicts\THIRD_PARTY_NOTICES.md"
+        if (Test-Path $noticesFile) {
+            Copy-Item $noticesFile (Join-Path $Stage "dicts\THIRD_PARTY_NOTICES.md")
+        }
 
         if ($IncludeJa) {
             $resolvedJa = $JaPackDir

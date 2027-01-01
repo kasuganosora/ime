@@ -301,9 +301,9 @@ func TestDictsDec25VocabularySingleSyllableAndMonotonicTail(t *testing.T) {
 		// Single-syllable heads (must never be stolen by 2-syllable splits)
 		{"tian", "天"},
 		{"lian", "连"},
-		{"yuan", "原"},
-		{"yue", "越"},
-		{"jue", "觉"},
+		{"yuan", "元"},
+		{"yue", "月"},
+		{"jue", "绝"},
 		{"tuan", "团"},
 		{"lia", "俩"},
 		{"zhuai", "拽"},

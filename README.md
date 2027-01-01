@@ -2,7 +2,7 @@
 
 Sora 是一套开箱即用的跨平台中文拼音与日语输入法，Linux 桌面原生支持 **Fcitx5** 与 **IBus**，同时提供可嵌入游戏引擎、PCVR 与桌面应用的 `libimecore` C/C++ 动态库 SDK：
 
-- **中文拼音（Sora）**：仓库内置预索引完成的开源词典与语言模型（227 万词条、320 万搭配边、下一词联想表与 4 万余汉字 `v` 模式拆字/笔画词典），通过只读零拷贝 `mmap` 直接映射文件页，核心词库加载不到 `1 ms`，进程私有常驻内存（`RssAnon`）低于 `10 MB`，安装后即可直接打字。
+- **中文拼音（Sora）**：仓库内置预索引完成的纯宽松协议中文词典与语言模型（零 GPL / 零 LGPL / 零 CC-BY，76 万余精选词条、320 万搭配边、下一词联想表与 4.4 万汉字 `v` 模式拆字/笔画词典，总包体积约 `65.5 MiB`），通过只读零拷贝 `mmap` 直接映射文件页，核心词库加载不到 `1 ms`，进程私有常驻内存（`RssAnon`）低于 `10 MB`，安装后即可直接打字，并支持直接内嵌到商业闭源软件与游戏中。
 - **日语输入（Sora 日本語）**：独立日语转换引擎（可选数据包 `sora-ime-ja`，基于公开 Apache-2.0 azooKey 快照与开源补充词表编译的 56.2 万词条、29.8 万读音键与 `1319×1319` 连接矩阵），同样采用只读 `mmap` 零拷贝加载（约 `1.3 ms`，常驻匿名内存增量约 `1.1 MB`），支持前向 Viterbi + 反向 A* 整句解码（逐键响应 `p50 ≈ 0.2 ms`，64 假名长段落约 `3.1 ms`）、文节边界伸缩、无空格长句联想、实时前缀预测与跨分句同音词搭配消歧。
 
 在输入法列表中切换到 **Sora**，输入 `nihao`，按空格上屏「你好」；也可以按 `1`–`9`（或小键盘数字键）直接选中当前页的候选词。切换到 **Sora 日本語**（安装 `sora-ime-ja` 数据包后），输入 `nihongo`，按空格转换、回车上屏「日本語」；未安装日语数据包时该输入源仍安全可见，聚焦输入框会提示数据缺失并让按键直通，中文输入不受任何影响。Fcitx5 与 IBus 引擎均在 `30 ms` 内完成异步冷启动（无词库加载盲窗），并在系统顶栏、状态区（StatusArea / Kimpanel）或语言栏提供实时状态菜单与矢量图标。
@@ -411,8 +411,8 @@ sudo zypper remove sora-ime   # openSUSE
 
 本项目源代码与文档采用 **[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)**（`SPDX-License-Identifier: LicenseRef-MITNC-1.0`，源自 [the-shop/mitnc](https://github.com/the-shop/mitnc)）：除条款中明确排除的 Anthropic, PBC 及其关联方、爬虫与训练/评测管线外，任何个人与组织均可按 MIT 风格免费使用、复制、修改、分发、再许可或商用。
 
-随仓库或安装包分发的第三方词典数据仍遵循其各自上游开源许可证：
-- 中文词典数据（[dicts/README.md](dicts/README.md)）：编译自 `rime-ice`（GPL-3.0）、`rime-frost`（GPL-3.0）、`rime-wanxiang`（CC-BY-4.0）、`rime-radical-pinyin`（GPL-3.0）、`stroke-seq_MB`（GPL-3.0+）、`rime-stroke`（LGPL-3.0）、`ids`（MIT）与 `pinyin-data`（MIT）。
-- 可选日语词典数据包（[packaging/ja/copyright](packaging/ja/copyright)）：编译自 `azooKey/azooKey_dictionary_storage`（Apache-2.0）。
+随仓库或安装包分发的预编译词典数据均已采用**零 GPL / 零 LGPL / 零 CC-BY** 的纯宽松商业闭源友好上游构建（详见 [dicts/THIRD_PARTY_NOTICES.md](dicts/THIRD_PARTY_NOTICES.md)），可直接内嵌（含加密封包）到商业闭源软件与游戏中：
+- 中文词典与模型数据（[dicts/README.md](dicts/README.md)）：仅编译自 `Apache-2.0`（Google AOSP PinyinIME、HanLP 1.x、OpenCC、ChineseWebText 2.0、MAP-Neo Matrix、OpenAssistant oasst1/oasst2）、`MIT`（jieba、THUOCL、`yi-bai/ids`、`cnchar`、`pinyin-data`/`phrase-pinyin-data` 纯 MIT/Unihan 子集）、`BSD-2-Clause`（`Chinese-characters-code-table`）与 `Unicode-3.0`（Unihan）。
+- 可选日语词典数据包（[packaging/ja/copyright](packaging/ja/copyright)）：编译自 `azooKey/azooKey_dictionary_storage`（`Apache-2.0`）。
 
 

@@ -88,7 +88,7 @@ func TestKeyboardTypoCorrectionCoversPublicEditTypes(t *testing.T) {
 		{"dianao", "点拗", "电脑"},
 		{"xianza", "闲杂", "现在"},
 		{"zhdiao", "摘掉", "知道"},
-		{"shanghaai", "赏罚爱", "上海"},
+		{"shanghaai", "商法爱", "上海"},
 	}
 	for _, tc := range cases {
 		cands := eng.Convert(tc.keys)

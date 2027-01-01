@@ -2,19 +2,20 @@
 """
 build_radical.py — Compile dicts/imecore_radical.bin (IMCR v1 zero-copy mmap radical, stroke & tone table).
 
-All upstream sources are 100% open-source and GPL-3.0 compatible:
-  - mirtlecn/rime-radical-pinyin (GPL-3.0): src/dict/radical.yaml
-  - kfcd/chaizi (CC-BY-3.0): chaizi-jt.txt, chaizi-ft.txt
-  - yi-bai/ids (MIT): ids_lv1.txt, ids_lv0.txt
-  - YQ-YSY/stroke-seq_MB (GPL-3.0+): 单字码表/单字_笔顺码_20988个.txt (GB13000.1 standard stroke orders)
-  - rime/rime-stroke (LGPL-3.0): stroke.dict.yaml (CJK Ext-A..J stroke orders & variants)
-  - mozillazg/pinyin-data (MIT): kMandarin.txt, kTGHZ2013.txt, kMandarin_8105.txt, zdic.txt, pinyin.txt
-  - iDvel/rime-ice (GPL-3.0): cn_dicts/8105.dict.yaml, cn_dicts/41448.dict.yaml
+All upstream sources are 100% permissive (MIT / BSD-2-Clause / Unicode-3.0), zero GPL/LGPL/CC-BY:
+  - yi-bai/ids (MIT): ids_lv1.txt, ids_lv0.txt (Hanzi IDS radical decompositions)
+  - yefeijiang/Chinese-characters-code-table (BSD-2-Clause): 全部汉字码表.TXT (20,899 CJK GB13000.1 stroke orders)
+  - theajack/cnchar (MIT): stroke-order-jian.json, stroke-table.json (6,939 simplified stroke-order cross-check)
+  - mozillazg/pinyin-data (MIT + Unicode-3.0, strictly clean Unihan/MIT files only; NO cc_cedict/zdic/merged pinyin.txt):
+      kMandarin_8105.txt, kTGHZ2013.txt, kMandarin.txt, kMandarin_overwrite.txt,
+      kHanyuPinlu.txt, kXHC1983.txt, kHanyuPinyin.txt, overwrite.txt
 """
 from __future__ import annotations
 
 import argparse
 import itertools
+import json
+import re
 import struct
 import time
 import unicodedata
@@ -243,45 +244,6 @@ def read_imcd_v2_single_chars(path: Path):
     return entry_cnt, uniq_word_cnt, char_best_cost, char_syls
 
 
-def parse_rime_char_dict(path: Path):
-    chars: dict[str, list[tuple[int, str]]] = defaultdict(list)
-    in_body = False
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not in_body:
-            if line == "...":
-                in_body = True
-            continue
-        if not line or line.startswith("#"):
-            continue
-        parts = line.split("\t")
-        ch = parts[0].strip()
-        if len(ch) != 1:
-            continue
-        py = parts[1].strip() if len(parts) > 1 else ""
-        wt = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 1
-        chars[ch].append((wt, py))
-    return chars
-
-
-def parse_tab_splits(path: Path):
-    splits: dict[str, list[list[str]]] = defaultdict(list)
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        parts = line.split("\t")
-        if len(parts) < 2:
-            continue
-        ch = parts[0].strip()
-        if len(ch) == 1:
-            for u in parts[1:]:
-                comps = u.strip().split()
-                if comps:
-                    splits[ch].append(comps)
-    return splits
-
-
 def parse_yibai_ids(path: Path):
     idc = set("⿰⿱⿲⿳⿴⿵⿶⿷⿸⿹⿺⿻⿼⿽⿾⿿")
     ids_map: dict[str, list[list[str]]] = defaultdict(list)
@@ -298,45 +260,63 @@ def parse_yibai_ids(path: Path):
                 seq = item.split("(")[0].strip()
                 if not seq or seq == ch or "{" in seq or "#" in seq:
                     continue
-                comps = [c for c in seq if c not in idc and not c.isspace()]
-                if len(comps) >= 2:
+                comps = [c for c in seq if c not in idc and not c.isspace() and not c.isascii()]
+                if len(comps) >= 2 and comps not in ids_map[ch]:
                     ids_map[ch].append(comps)
     return ids_map
 
 
-def parse_rime_stroke(path: Path):
-    strokes: dict[str, list[str]] = defaultdict(list)
-    in_body = False
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not in_body:
-            if line == "...":
-                in_body = True
-            continue
-        if not line or line.startswith("#"):
-            continue
-        parts = line.split("\t")
-        if len(parts) < 2:
-            continue
-        ch, code = parts[0].strip(), parts[1].strip()
-        if len(ch) == 1 and code and all(c in "hspnz" for c in code):
-            if code not in strokes[ch]:
-                strokes[ch].append(code)
-    return strokes
-
-
-def parse_gb13000_strokes(path: Path):
+def parse_code_table_strokes(path: Path) -> dict[str, str]:
+    """Parse yefeijiang/Chinese-characters-code-table (BSD-2-Clause, GB18030) 1..5 stroke orders -> h/s/p/n/z."""
     trans = str.maketrans("12345", "hspnz")
     out: dict[str, str] = {}
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        parts = raw.strip().split("\t")
-        if len(parts) >= 2 and len(parts[0]) == 1 and all(c in "12345" for c in parts[1]):
-            out[parts[0]] = parts[1].translate(trans)
+    if not path.exists():
+        return out
+    raw = path.read_bytes()
+    try:
+        text = raw.decode("gb18030")
+    except UnicodeDecodeError:
+        text = raw.decode("utf-8", errors="ignore")
+    for line in text.splitlines():
+        s = line.strip()
+        if not s or not ("\u4e00" <= s[0] <= "\u9fff"):
+            continue
+        toks = s.split()
+        if toks and re.fullmatch(r"[1-5]+", toks[-1]):
+            out[s[0]] = toks[-1].translate(trans)
+    return out
+
+
+# Map theajack/cnchar (MIT) stroke-table.json letters to GB13000.1 5-stroke h/s/p/n/z codes:
+#   横(j)/提(i) -> h; 竖(f)/竖钩(g) -> s; 撇(s) -> p; 点(k,d)/捺(l) -> n; all 折笔 -> z
+_CNCHAR_TO_5STROKE = {
+    "j": "h", "i": "h",
+    "f": "s", "g": "s",
+    "s": "p",
+    "k": "n", "l": "n", "d": "n",
+}
+
+
+def parse_cnchar_strokes(cnchar_dir: Path) -> dict[str, str]:
+    """Parse theajack/cnchar (MIT) stroke-order-jian.json into h/s/p/n/z sequences."""
+    out: dict[str, str] = {}
+    p = cnchar_dir / "src/cnchar/plugin/order/dict/stroke-order-jian.json"
+    if not p.exists():
+        return out
+    data = json.loads(p.read_text(encoding="utf-8"))
+    for ch, seq in data.items():
+        if len(ch) != 1 or not isinstance(seq, str) or not seq:
+            continue
+        mapped = "".join(_CNCHAR_TO_5STROKE.get(c, "z") for c in seq if c.isalpha())
+        if mapped:
+            out[ch] = mapped
     return out
 
 
 def parse_pinyin_data_file(path: Path):
     out: dict[str, list[str]] = {}
+    if not path.exists():
+        return out
     for raw in path.read_text(encoding="utf-8").splitlines():
         line = raw.split("#")[0].strip()
         if not line or ":" not in line:
@@ -417,56 +397,56 @@ def encode_v2_hash_csr(postings_by_h64: dict[int, list[int]]) -> tuple[bytes, in
 def build_imcr(args: argparse.Namespace) -> None:
     t0 = time.time()
     dict_path = Path(args.dict)
-    rime_ice_dir = Path(args.rime_ice)
-    rad_dir = Path(args.radical_pinyin)
-    chaizi_dir = Path(args.chaizi)
     yibai_dir = Path(args.yibai_ids)
-    gb_stroke_path = Path(args.gb_strokes)
-    rime_stroke_path = Path(args.rime_stroke)
+    code_table_path = Path(args.code_table)
+    cnchar_dir = Path(args.cnchar)
     pinyin_data_dir = Path(args.pinyin_data)
     out_path = Path(args.out)
 
     _, _, imcd_costs, imcd_syls = read_imcd_v2_single_chars(dict_path)
-    c8105 = parse_rime_char_dict(rime_ice_dir / "8105.dict.yaml")
-    c41448 = parse_rime_char_dict(rime_ice_dir / "41448.dict.yaml")
-    set_8105 = set(c8105.keys())
-    set_41448 = set(c41448.keys())
+
+    # Strictly clean Unicode-3.0 + MIT files from mozillazg/pinyin-data (excludes cc_cedict/zdic/merged pinyin.txt)
+    km8105 = parse_pinyin_data_file(pinyin_data_dir / "kMandarin_8105.txt")
+    ktghz = parse_pinyin_data_file(pinyin_data_dir / "kTGHZ2013.txt")
+    kmand_ov = parse_pinyin_data_file(pinyin_data_dir / "kMandarin_overwrite.txt")
+    kmand = parse_pinyin_data_file(pinyin_data_dir / "kMandarin.txt")
+    kpinlu = parse_pinyin_data_file(pinyin_data_dir / "kHanyuPinlu.txt")
+    kxhc = parse_pinyin_data_file(pinyin_data_dir / "kXHC1983.txt")
+    khanyu = parse_pinyin_data_file(pinyin_data_dir / "kHanyuPinyin.txt")
+    pov = parse_pinyin_data_file(pinyin_data_dir / "overwrite.txt")
+
+    clean_py_sources = (kmand_ov, km8105, ktghz, kmand, pov, kpinlu, kxhc, khanyu)
+    set_8105 = set(km8105.keys())
+    all_unihan_chars: set[str] = set()
+    for src in clean_py_sources:
+        all_unihan_chars.update(src.keys())
+
     all_target_chars = sorted(
-        set_8105 | set_41448 | set(imcd_costs.keys()),
+        set_8105 | all_unihan_chars | set(imcd_costs.keys()),
         key=lambda c: (imcd_costs.get(c, 2200), ord(c)),
     )
 
-    rad_src = parse_tab_splits(rad_dir / "src/dict/radical.yaml")
-    chaizi_jt = parse_tab_splits(chaizi_dir / "chaizi-jt.txt")
-    chaizi_ft = parse_tab_splits(chaizi_dir / "chaizi-ft.txt")
     yibai_lv1 = parse_yibai_ids(yibai_dir / "ids_lv1.txt")
     yibai_lv0 = parse_yibai_ids(yibai_dir / "ids_lv0.txt")
-    gb_strokes = parse_gb13000_strokes(gb_stroke_path)
-    rime_strokes = parse_rime_stroke(rime_stroke_path)
-
-    km8105 = parse_pinyin_data_file(pinyin_data_dir / "kMandarin_8105.txt")
-    ktghz = parse_pinyin_data_file(pinyin_data_dir / "kTGHZ2013.txt")
-    kmand = parse_pinyin_data_file(pinyin_data_dir / "kMandarin.txt")
-    zdic = parse_pinyin_data_file(pinyin_data_dir / "zdic.txt")
-    pyall = parse_pinyin_data_file(pinyin_data_dir / "pinyin.txt")
+    ct_strokes = parse_code_table_strokes(code_table_path)
+    cn_strokes = parse_cnchar_strokes(cnchar_dir)
 
     # Build canonical syllable vocabulary (excluding 1-letter non-vowel interjections m/n)
     syl_set: set[str] = set()
     for lst in imcd_syls.values():
         for _, sy in lst:
             syl_set.add(sy)
-    for src_d in (c8105, c41448):
-        for lst in src_d.values():
-            for _, sy in lst:
-                if sy:
-                    syl_set.add(sy.replace("ü", "v"))
+    for src in clean_py_sources:
+        for pys in src.values():
+            for p in pys:
+                st = strip_tone(p)
+                if st and st.isalpha():
+                    syl_set.add(st)
     for lst in SPECIAL_COMP_READINGS.values():
         syl_set.update(lst)
 
     comp_readings: dict[str, list[str]] = {}
-    all_known_glyphs = (
-        set(imcd_syls) | set(c8105) | set(c41448) | set(kmand) | set(zdic) | set(SPECIAL_COMP_READINGS)
-    )
+    all_known_glyphs = set(imcd_syls) | all_unihan_chars | set(SPECIAL_COMP_READINGS)
     for ch in all_known_glyphs:
         if ch in SPECIAL_COMP_READINGS:
             comp_readings[ch] = list(dict.fromkeys(SPECIAL_COMP_READINGS[ch]))[:3]
@@ -476,7 +456,7 @@ def build_imcr(args: argparse.Namespace) -> None:
             if sy not in rs and len(rs) < 3:
                 rs.append(sy)
         if not rs:
-            for src in (kmand, ktghz, km8105, zdic, pyall):
+            for src in clean_py_sources:
                 for p in src.get(ch, []):
                     st = strip_tone(p)
                     if st and st.isalpha() and st not in rs:
@@ -500,7 +480,7 @@ def build_imcr(args: argparse.Namespace) -> None:
     syl_to_id = {s: i for i, s in enumerate(syl_list)}
 
     raw_ids_lookup: dict[str, list[str]] = {}
-    for src in (rad_src, yibai_lv1, yibai_lv0, chaizi_jt, chaizi_ft):
+    for src in (yibai_lv1, yibai_lv0):
         for ch, sps in src.items():
             if ch not in raw_ids_lookup and sps:
                 raw_ids_lookup[ch] = sps[0]
@@ -524,18 +504,15 @@ def build_imcr(args: argparse.Namespace) -> None:
     for ch in all_target_chars:
         if imcd_costs.get(ch, 2100) <= 1050 or ch in GLYPH_TO_RADTAG:
             continue
-        for src in (rad_src, chaizi_jt, yibai_lv1):
-            for sp in src.get(ch, []):
-                if len(sp) == 2 and all(
-                    c in comp_readings
-                    and c not in RAW_STROKE_GLYPHS
-                    and c in set_8105
-                    and imcd_costs.get(c, 2100) <= 1450
-                    for c in sp
-                ):
-                    sub_expand[ch] = sp
-                    break
-            if ch in sub_expand:
+        for sp in yibai_lv1.get(ch, []):
+            if len(sp) == 2 and all(
+                c in comp_readings
+                and c not in RAW_STROKE_GLYPHS
+                and c in set_8105
+                and imcd_costs.get(c, 2100) <= 1450
+                for c in sp
+            ):
+                sub_expand[ch] = sp
                 break
 
     char_records = []
@@ -554,9 +531,9 @@ def build_imcr(args: argparse.Namespace) -> None:
                 learn_syl = sy
                 break
         if not learn_syl:
-            for src_d in (c8105, c41448):
-                for _, sy in src_d.get(ch, []):
-                    sy_norm = sy.replace("ü", "v")
+            for src in clean_py_sources:
+                for p in src.get(ch, []):
+                    sy_norm = strip_tone(p)
                     if sy_norm in syl_to_id:
                         learn_syl = sy_norm
                         break
@@ -566,7 +543,7 @@ def build_imcr(args: argparse.Namespace) -> None:
             learn_syl = comp_readings.get(ch, ["a"])[0]
 
         pool: list[str] = []
-        for src in (kmand, ktghz, km8105, zdic, pyall):
+        for src in clean_py_sources:
             for p in src.get(ch, []):
                 if p not in pool:
                     pool.append(p)
@@ -599,21 +576,21 @@ def build_imcr(args: argparse.Namespace) -> None:
                     if len(cand_disp.encode("utf-8")) <= 32:
                         primary_tone = cand_disp
 
-        p_stroke = gb_strokes.get(ch, "")
-        r_list = rime_strokes.get(ch, [])
-        if not p_stroke and r_list:
-            p_stroke = r_list[0]
+        p_stroke = ct_strokes.get(ch, "")
+        cn_s = cn_strokes.get(ch, "")
+        if not p_stroke and cn_s:
+            p_stroke = cn_s
+        var_strokes = [cn_s] if (cn_s and cn_s != p_stroke) else []
 
         yb = yibai_lv1.get(ch)
         is_simplex_or_smod = (not yb) or any(any(c in RAW_STROKE_GLYPHS for c in sp) for sp in yb)
-        is_stroke_target = in_8105 and is_simplex_or_smod and (1050 <= raw_cost <= 1700)
+        is_stroke_target = in_8105 and is_simplex_or_smod and (1150 <= raw_cost <= 1700)
 
         if p_stroke:
             eff = raw_cost + (0 if in_8105 else 600) - (740 if (len(p_stroke) >= 3 and is_stroke_target) else 0)
             stroke_entries.append((p_stroke, False, eff, cidx))
-            for rv in r_list:
-                if rv != p_stroke:
-                    stroke_entries.append((rv, True, eff + 350, cidx))
+            for rv in var_strokes:
+                stroke_entries.append((rv, True, eff + 350, cidx))
 
         seen_splits: dict[tuple[str, ...], int] = {}
 
@@ -630,30 +607,23 @@ def build_imcr(args: argparse.Namespace) -> None:
             if t not in seen_splits or pen < seen_splits[t]:
                 seen_splits[t] = pen
 
-        yb_chars = {c for ysp in yibai_lv1.get(ch, []) for c in ysp}
-
-        def has_fake_full_radical(sp: list[str]) -> bool:
-            for side_g, full_g in [("扌", "手"), ("龵", "手"), ("氵", "水"), ("亻", "人"), ("忄", "心"), ("灬", "火")]:
-                if full_g in sp and side_g in yb_chars and full_g not in yb_chars:
-                    return True
-            return False
-
         for sp in yibai_lv1.get(ch, []):
             add_split(sp, 0)
-        for sp in rad_src.get(ch, []):
-            if not has_fake_full_radical(sp):
-                add_split(sp, 0)
-        for sp in chaizi_jt.get(ch, []):
-            if not has_fake_full_radical(sp):
-                add_split(sp, 20)
         if not seen_splits:
-            for sp in yibai_lv0.get(ch, []) + chaizi_ft.get(ch, []):
+            for sp in yibai_lv0.get(ch, []):
                 add_split(sp, 30)
 
         base_items = list(seen_splits.items())
         for sp_t, pen in base_items:
             sp = list(sp_t)
             if len(sp) == 2:
+                # Structural triple-glyph rule: A + AA -> A + A + A (e.g. 森->木林->木木木, 焱->火炏->火火火, 鑫->金鍂->金金金)
+                b_sub = raw_ids_lookup.get(sp[1])
+                if b_sub and len(b_sub) == 2 and b_sub[0] == sp[0] and b_sub[1] == sp[0]:
+                    add_split([sp[0], sp[0], sp[0]], pen)
+                a_sub = raw_ids_lookup.get(sp[0])
+                if a_sub and len(a_sub) == 2 and a_sub[0] == sp[1] and a_sub[1] == sp[1]:
+                    add_split([sp[1], sp[1], sp[1]], pen)
                 if sp[0] in sub_expand and len(sub_expand[sp[0]]) + 1 <= 6:
                     add_split(list(sub_expand[sp[0]]) + [sp[1]], pen + 60)
                 if sp[1] in sub_expand and 1 + len(sub_expand[sp[1]]) <= 6:
@@ -703,7 +673,7 @@ def build_imcr(args: argparse.Namespace) -> None:
         s1 = syl_to_id[rs[1]] if len(rs) > 1 else 0xFFFF
         s2 = syl_to_id[rs[2]] if len(rs) > 2 else 0xFFFF
         rtag = GLYPH_TO_RADTAG.get(g, 0)
-        g_stroke = gb_strokes.get(g, rime_strokes.get(g, [""])[0])
+        g_stroke = ct_strokes.get(g, cn_strokes.get(g, ""))
         slen = min(len(g_stroke), 63)
         is_raw = 1 if (g in RAW_STROKE_GLYPHS or len(g_stroke) == 1) else 0
         cflags = is_raw | (slen << 1)
@@ -888,19 +858,16 @@ def build_imcr(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Compile dicts/imecore_radical.bin (IMCR v1)")
+    ap = argparse.ArgumentParser(description="Compile dicts/imecore_radical.bin (IMCR v1, MIT/BSD-2-Clause/Unicode-3.0)")
     ap.add_argument("--dict", default="dicts/imecore_dict.bin", help="Path to IMCD v2 imecore_dict.bin")
-    ap.add_argument("--rime-ice", default="/tmp/vmode-probe/rime-ice/cn_dicts", help="Path to rime-ice cn_dicts")
-    ap.add_argument("--radical-pinyin", default="/tmp/vmode-probe/rime-radical-pinyin", help="Path to rime-radical-pinyin repo")
-    ap.add_argument("--chaizi", default="/tmp/vmode-probe/chaizi", help="Path to kfcd/chaizi repo")
-    ap.add_argument("--yibai-ids", default="/tmp/vmode-probe/yi-bai-ids", help="Path to yi-bai/ids repo")
+    ap.add_argument("--yibai-ids", default="/tmp/cleanroom-dicts/yi-bai-ids", help="Path to yi-bai/ids repo (MIT)")
     ap.add_argument(
-        "--gb-strokes",
-        default="/tmp/vmode-probe/stroke-seq_MB/单字码表/单字_笔顺码_20988个.txt",
-        help="Path to YQ-YSY/stroke-seq_MB GB13000.1 stroke order table",
+        "--code-table",
+        default="/tmp/cleanroom-dicts/code-table/全部汉字码表.TXT",
+        help="Path to yefeijiang/Chinese-characters-code-table 全部汉字码表.TXT (BSD-2-Clause)",
     )
-    ap.add_argument("--rime-stroke", default="/tmp/vmode-probe/rime-stroke/stroke.dict.yaml", help="Path to rime-stroke stroke.dict.yaml")
-    ap.add_argument("--pinyin-data", default="/tmp/vmode-probe/pinyin-data", help="Path to mozillazg/pinyin-data repo")
+    ap.add_argument("--cnchar", default="/tmp/cleanroom-dicts/cnchar", help="Path to theajack/cnchar repo (MIT)")
+    ap.add_argument("--pinyin-data", default="/tmp/cleanroom-dicts/pinyin-data", help="Path to mozillazg/pinyin-data repo (MIT + Unicode-3.0 clean files only)")
     ap.add_argument("--out", default="dicts/imecore_radical.bin", help="Output IMCR v1 binary path")
     build_imcr(ap.parse_args())
 
